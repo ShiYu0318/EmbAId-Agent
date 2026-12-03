@@ -67,6 +67,29 @@ def chat_model(ctx: dict[str, Any] | None, project: Project) -> Any | None:
         return None
 
 
+def ocr_model(ctx: dict[str, Any] | None, project: Project) -> Any:
+    """The chat model that transcribes scanned PDF pages.
+
+    OCR_PROVIDER and OCR_MODEL override the project's chat provider and model; empty values
+    reuse them. Raises OcrUnavailableError when the provider has no credentials.
+    """
+    override = _resolve(ctx, "ocr_model")
+    if override is not None:
+        return override
+
+    from ..config import get_settings
+    from ..providers.registry import ProviderNotConfiguredError, build_chat_model
+    from .ocr import OcrUnavailableError
+
+    settings = get_settings()
+    provider = settings.ocr_provider or project.chat_provider
+    model = settings.ocr_model or project.chat_model
+    try:
+        return build_chat_model(provider, model, streaming=False)
+    except ProviderNotConfiguredError as exc:
+        raise OcrUnavailableError(f"OCR model {provider}/{model} is not configured: {exc}") from exc
+
+
 def storage(ctx: dict[str, Any] | None = None) -> ObjectStorage:
     override = _resolve(ctx, "storage")
     return override if override is not None else get_storage()
