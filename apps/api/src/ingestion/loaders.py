@@ -101,6 +101,12 @@ def _read_pdf(data: bytes) -> tuple[str, str | None]:
     except PdfReadError as exc:
         raise DocumentParseError(f"could not read pdf: {exc}") from exc
 
+    if pages and not any(page.strip() for page in pages):
+        raise DocumentParseError(
+            f"none of the {len(pages)} page(s) has a text layer; this looks like a scanned PDF, "
+            "which needs OCR and is not supported yet"
+        )
+
     title: str | None = None
     try:
         metadata = reader.metadata
