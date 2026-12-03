@@ -730,6 +730,7 @@ to point it elsewhere, copy `apps/dashboard/.env.example` to `apps/dashboard/.en
 ```bash
 uv sync --extra dev --extra rerank    # cross-encoder reranking (downloads a model on first use)
 uv sync --extra dev --extra crawl     # headless-browser fallback for JavaScript-heavy websites
+uv sync --extra dev --extra ocr       # render scanned PDF pages for OCR (set OCR_ENABLED=true)
 uv run playwright install chromium    # once, after adding the crawl extra
 ```
 
@@ -911,6 +912,9 @@ values live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `RERANK_PROVIDER` | `local` (the cross-encoder above), or `cohere` / `jina` for their hosted rerank APIs with `COHERE_API_KEY` / `JINA_API_KEY`. Hosted reranking needs no extra install, but sends each question's candidate passages to that service. |
 | `RERANK_API_MODEL` | Model for the hosted reranker; defaults to `rerank-v3.5` (Cohere) or `jina-reranker-v2-base-multilingual` (Jina). |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | LLM-written locating sentence per chunk at index time: better retrieval, one model call per chunk. |
+| `OCR_ENABLED` | Transcribe PDF pages without a text layer (scanned PDFs) with a vision-capable chat model, one model call per page. Off by default; needs the `ocr` extra. When off, a fully scanned PDF fails with an explanation. |
+| `OCR_PROVIDER`, `OCR_MODEL` | Chat provider and model used for OCR; empty reuses the project's chat model. The model must accept images. Scanned pages are sent to that provider. |
+| `OCR_MAX_PAGES` | Upper limit of scanned pages OCR will process in one document (default `50`); larger documents fail instead of running up model costs. |
 | `DOCUMENT_STALENESS_DAYS` | Age after which a document is treated as stale and down-weighted. |
 
 ### Server, security, and sign-in

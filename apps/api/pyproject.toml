@@ -57,6 +57,9 @@ vertex = [
 qdrant = [
     "qdrant-client>=1.12",
 ]
+ocr = [
+    "pypdfium2>=4.30",
+]
 
 [build-system]
 requires = ["hatchling"]
