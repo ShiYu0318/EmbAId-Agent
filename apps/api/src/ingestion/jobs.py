@@ -26,7 +26,8 @@ from . import runtime
 from .chunking import chunk_text
 from .connectors import build_connector
 from .contextual import contextualize, embedding_inputs
-from .loaders import load_document
+from .loaders import LoadedDocument, join_pages, load_document
+from .ocr import OcrUnavailableError, merge_pages, render_pages, transcribe_pages
 from .web import crawl_site, expand_sitemap, fetch_page
 
 EMBED_BATCH_SIZE = 64
@@ -91,7 +92,7 @@ async def ingest_document(
             return {"status": "missing", "document_id": document_id}
 
         try:
-            text, title = await _document_text(ctx, document)
+            text, title = await _document_text(ctx, document, project)
         except Exception as exc:
             document.status = "failed"
             document.error = _truncate(f"{type(exc).__name__}: {exc}")
@@ -125,11 +126,16 @@ async def ingest_document(
         return {"status": "ready", "document_id": document_id, "chunks": chunk_count}
 
 
-async def _document_text(ctx: dict[str, Any], document: Document) -> tuple[str, str]:
+async def _document_text(
+    ctx: dict[str, Any], document: Document, project: Project
+) -> tuple[str, str]:
     if document.storage_key:
         store = runtime.storage(ctx)
         data = await store.get(document.storage_key)
-        loaded = load_document(data, filename=document.storage_key)
+        ocr_enabled = get_settings().ocr_enabled
+        loaded = load_document(data, filename=document.storage_key, allow_scanned=ocr_enabled)
+        if ocr_enabled and loaded.scanned_pages:
+            return await _ocr_scanned_pages(ctx, project, data, loaded), loaded.title
         return loaded.text, loaded.title
 
     if document.url:
@@ -137,6 +143,23 @@ async def _document_text(ctx: dict[str, Any], document: Document) -> tuple[str, 
         return page.text, page.title
 
     raise ValueError("document has neither stored content nor a url")
+
+
+async def _ocr_scanned_pages(
+    ctx: dict[str, Any], project: Project, data: bytes, loaded: LoadedDocument
+) -> str:
+    limit = get_settings().ocr_max_pages
+    scanned = loaded.scanned_pages
+    if len(scanned) > limit:
+        raise OcrUnavailableError(
+            f"{len(scanned)} scanned pages exceed OCR_MAX_PAGES={limit}; raise the limit to "
+            "OCR this document"
+        )
+    model = runtime.ocr_model(ctx, project)
+    images = await asyncio.to_thread(render_pages, data, scanned)
+    recognized = await transcribe_pages(model, images)
+    pages = merge_pages(loaded.page_texts, dict(zip(scanned, recognized, strict=True)))
+    return join_pages(pages)
 
 
 async def _index_document(
