@@ -28,7 +28,7 @@ from .connectors import build_connector
 from .contextual import contextualize, embedding_inputs
 from .crawl_errors import CrawlFailure, format_source_error
 from .loaders import LoadedDocument, join_pages, load_document
-from .ocr import OcrUnavailableError, merge_pages, render_pages, transcribe_pages
+from .ocr import OcrUnavailableError, merge_pages, ocr_pages
 from .web import (
     DEFAULT_MAX_PAGES,
     FetchedPage,
@@ -178,9 +178,8 @@ async def _ocr_scanned_pages(
             "OCR this document"
         )
     model = runtime.ocr_model(ctx, project)
-    images = await asyncio.to_thread(render_pages, data, scanned)
-    recognized = await transcribe_pages(model, images)
-    pages = merge_pages(loaded.page_texts, dict(zip(scanned, recognized, strict=True)))
+    recognized = await ocr_pages(model, data, scanned)
+    pages = merge_pages(loaded.page_texts, recognized)
     return join_pages(pages)
 
 

@@ -69,7 +69,7 @@ jobs:
           enable-cache: true
       # qdrant and bedrock so their backend and provider tests run too
       # --frozen: test exactly what uv.lock pins, and fail if the lockfile is out of date
-      - run: uv sync --frozen --extra dev --extra qdrant --extra bedrock
+      - run: uv sync --frozen --extra dev --extra qdrant --extra bedrock --extra ocr
       - run: uv run --frozen ruff check .
       - run: uv run --frozen pytest -q -rs
 
