@@ -1,0 +1,1 @@
+"""Environment Doctor shared core."""

@@ -13,6 +13,22 @@ on:
   pull_request:
 
 jobs:
+  doctor:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.13", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          cache-dependency-glob: tools/setup_cli/uv.lock
+      - run: uv sync --project tools/setup_cli --locked --python ${{ matrix.python-version }}
+      - run: uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s tools/setup_cli/tests -v
+
   api:
     runs-on: ubuntu-latest
     defaults:

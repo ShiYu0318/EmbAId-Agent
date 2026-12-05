@@ -1,0 +1,49 @@
+import platform
+
+from setup_cli.core.models import CheckResult, Status
+
+
+class DarwinPlatformAdapter:
+    """Reports host information and the currently supported Darwin profile."""
+
+    name = "darwin"
+
+    def identify(self) -> tuple[dict[str, str | bool], CheckResult]:
+        system = platform.system()
+        machine = platform.machine().lower()
+        is_supported = system == "Darwin" and machine in {"arm64", "aarch64"}
+        details: dict[str, str | bool] = {
+            "operating_system": system,
+            "os_release": platform.mac_ver()[0]
+            if system == "Darwin"
+            else platform.release(),
+            "architecture": machine,
+            "python_architecture": platform.architecture()[0],
+            "python_version": platform.python_version(),
+            "supported": is_supported,
+        }
+        if is_supported:
+            check = CheckResult(
+                "platform.support",
+                "platform",
+                Status.PASS,
+                "Supported: macOS Apple Silicon.",
+                required=True,
+                message_key="platform.supported",
+            )
+        else:
+            check = CheckResult(
+                "platform.support",
+                "platform",
+                Status.WARNING,
+                "This host is outside the currently supported macOS Apple Silicon scope.",
+                "Use macOS on Apple Silicon for the supported local Ollama configuration.",
+                required=True,
+                message_key="platform.unsupported",
+            )
+        return details, check
+
+
+def identify() -> tuple[dict[str, str | bool], CheckResult]:
+    """Backward-compatible function for existing callers."""
+    return DarwinPlatformAdapter().identify()

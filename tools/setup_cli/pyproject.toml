@@ -1,0 +1,15 @@
+[project]
+name = "embaid-environment-doctor"
+version = "0.1.0"
+description = "Read-only environment diagnostics for EmbAId Agent"
+requires-python = ">=3.13"
+dependencies = ["rich>=13.9"]
+
+[project.scripts]
+doctor = "setup_cli.doctor:main"
+
+[tool.uv]
+package = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
