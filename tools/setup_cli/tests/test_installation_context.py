@@ -1,0 +1,739 @@
+import os
+import tempfile
+import unittest
+import venv
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import patch
+
+from setup_cli.core.commands import CommandResult, _child_environment, run_command
+from setup_cli.core.models import CheckResult, Status
+from setup_cli.deployments.local import (
+    _api_dependencies,
+    _api_venv_python,
+    _find_python,
+    _frontend_dependencies,
+    _provider_installation_check,
+    _python_tool_check,
+    run_diagnostics,
+)
+from setup_cli.installation.context import ExecutionContext
+from setup_cli.providers.ollama import check_installation_in_context
+
+
+def prepare_venv_structure(venv_path: Path) -> None:
+    venv_path.mkdir(parents=True, exist_ok=True)
+    base_executable = Path(getattr(os.sys, "_base_executable", os.sys.executable))
+    (venv_path / "pyvenv.cfg").write_text(
+        f"home = {base_executable.parent}\n", encoding="utf-8"
+    )
+
+
+class RecordingOllamaProvider:
+    name = "ollama"
+
+    def __init__(self):
+        self.environment = None
+        self.executable = None
+
+    def check_installation(self, required=False, environment=None):
+        self.environment = environment
+        return CheckResult("ollama.installed", "provider", Status.PASS, "ok")
+
+    def check_installation_in_context(self, required, environment, executable):
+        self.environment = environment
+        self.executable = executable
+        return CheckResult("ollama.installed", "provider", Status.PASS, "ok")
+
+    def check_service(self, base_url):
+        return CheckResult("ollama.service", "service", Status.PASS, "ok"), [
+            "chat:latest"
+        ]
+
+    def check_model(self, model, installed, check_id, category):
+        return CheckResult(check_id, category, Status.PASS, "ok")
+
+
+class ExecutionContextTests(unittest.TestCase):
+    def test_real_temporary_venv_probe_validates_identity_and_package_search(self):
+        package_names = ("fastapi", "uvicorn", "pydantic", "sqlalchemy", "faiss")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "complete"
+            venv_path = root / "apps/api/.venv"
+            venv.EnvBuilder(with_pip=False).create(venv_path)
+            python = _api_venv_python(root)
+            self.assertIsNotNone(python)
+            if os.name == "nt":
+                correct_site = venv_path / "Lib/site-packages"
+            else:
+                correct_site = (
+                    venv_path
+                    / "lib"
+                    / f"python{os.sys.version_info.major}.{os.sys.version_info.minor}"
+                    / "site-packages"
+                )
+            correct_site.mkdir(parents=True, exist_ok=True)
+            for name in package_names:
+                (correct_site / name).mkdir()
+            complete = _api_dependencies(root)
+            self.assertEqual(complete.status, Status.PASS)
+            required_python = f"{os.sys.version_info.major}.{os.sys.version_info.minor}"
+            self.assertEqual(
+                _python_tool_check(root, required_python).status, Status.PASS
+            )
+
+            wrong_home = Path(temp) / "unrelated-python-home"
+            wrong_home.mkdir()
+            (venv_path / "pyvenv.cfg").write_text(
+                f"home = {wrong_home}\n", encoding="utf-8"
+            )
+            self.assertEqual(_api_dependencies(root).status, Status.ERROR)
+            self.assertEqual(
+                _python_tool_check(root, required_python).status, Status.ERROR
+            )
+
+            mismatch_root = Path(temp) / "wrong-minor"
+            mismatch_venv = mismatch_root / "apps/api/.venv"
+            venv.EnvBuilder(with_pip=False).create(mismatch_venv)
+            if os.name == "nt":
+                wrong_site = mismatch_venv / "Lib/site-packages"
+            else:
+                other_minor = os.sys.version_info.minor + 1
+                wrong_site = (
+                    mismatch_venv
+                    / "lib"
+                    / f"python{os.sys.version_info.major}.{other_minor}"
+                    / "site-packages"
+                )
+            if os.name == "posix":
+                wrong_site.mkdir(parents=True)
+                for name in package_names:
+                    (wrong_site / name).mkdir()
+                mismatch = _api_dependencies(mismatch_root)
+                self.assertEqual(mismatch.status, Status.FAIL)
+
+    def test_real_venv_interpreter_from_another_environment_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            expected_venv = root / "apps/api/.venv"
+            other_venv = root / "other-venv"
+            venv.EnvBuilder(with_pip=False).create(expected_venv)
+            venv.EnvBuilder(with_pip=False).create(other_venv)
+            wrong_python = _api_venv_python(root, other_venv / "bin/python", other_venv)
+            if os.name == "nt":
+                wrong_python = other_venv / "Scripts/python.exe"
+            self.assertEqual(
+                _api_dependencies(
+                    root,
+                    api_python_path=wrong_python,
+                    api_venv_path=expected_venv,
+                ).status,
+                Status.ERROR,
+            )
+
+    def test_find_python_does_not_search_parent_path_for_injected_missing_or_empty_path(
+        self,
+    ):
+        original = dict(os.environ)
+        for environment in ({}, {"PATH": ""}, {"PATH": os.pathsep}):
+            with (
+                self.subTest(environment=environment),
+                patch("setup_cli.deployments.local.shutil.which") as which,
+            ):
+                self.assertIsNone(_find_python(environment))
+                which.assert_not_called()
+        self.assertEqual(dict(os.environ), original)
+
+    def test_find_python_preserves_default_lookup_and_anchors_injected_relative_path(
+        self,
+    ):
+        with patch(
+            "setup_cli.deployments.local.shutil.which",
+            side_effect=("python3", None),
+        ) as which:
+            self.assertEqual(_find_python(), os.path.abspath("python3"))
+        which.assert_called_once_with("python3", path=None)
+
+        relative_path = "synthetic-tools"
+        with patch(
+            "setup_cli.deployments.local.shutil.which",
+            side_effect=("synthetic-tools/python3", None),
+        ) as which:
+            selected = _find_python({"PATH": relative_path})
+        self.assertEqual(selected, os.path.abspath("synthetic-tools/python3"))
+        which.assert_called_once_with("python3", path=os.path.abspath(relative_path))
+
+    def test_paths_are_anchored_under_repo_root_without_creating_state(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo space-測試"
+            root.mkdir()
+            context = ExecutionContext(
+                repo_root=root,
+                node_path=Path(".setup/bin/node"),
+                api_python_path=Path(".venv/bin/python"),
+                api_venv_path=Path(".venv"),
+                path_entries=(Path("local tools"),),
+            )
+            self.assertEqual(context.node_path, root / ".setup/bin/node")
+            self.assertEqual(context.api_venv_path, root / ".venv")
+            self.assertFalse((root / ".setup").exists())
+
+    def test_selected_tools_precede_explicit_and_inherited_path_deduplicated(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            selected = root / "private tools/node"
+            tools = selected.parent
+            extra = root / "extra"
+            inherited = root / "system"
+            context = ExecutionContext(
+                repo_root=root,
+                node_path=selected,
+                path_entries=(extra, tools),
+            )
+            supplied = {
+                "PATH": os.pathsep.join((str(inherited), str(extra))),
+                "TOKEN": "secret",
+            }
+            before = dict(supplied)
+            original_env = dict(os.environ)
+            cwd = Path.cwd()
+            child = context.subprocess_environment(supplied)
+            entries = child["PATH"].split(os.pathsep)
+            self.assertEqual(entries, [str(tools), str(extra), str(inherited)])
+            self.assertEqual(supplied, before)
+            self.assertEqual(dict(os.environ), original_env)
+            self.assertEqual(Path.cwd(), cwd)
+            self.assertEqual(child["TOKEN"], "secret")
+
+    def test_unselected_tools_are_none_and_absolute_path_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shim = root / "shim with space"
+            context = ExecutionContext(repo_root=root, pnpm_path=shim)
+            self.assertIsNone(context.node_path)
+            self.assertEqual(context.pnpm_path, shim)
+
+    def test_relative_path_uses_repo_anchor_and_does_not_dereference_symlink(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "real-node"
+            target.touch()
+            shim = root / "node-shim"
+            try:
+                shim.symlink_to(target)
+            except (OSError, NotImplementedError):
+                self.skipTest("host does not permit symlink creation")
+            context = ExecutionContext(repo_root=root, node_path=Path("node-shim"))
+            self.assertEqual(context.node_path, shim)
+            self.assertNotEqual(context.node_path, target)
+
+    def test_frontend_probe_uses_selected_node_and_target_root(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo space"
+            root.mkdir()
+            node = root / ".setup/bin/node"
+            environment = {"PATH": "/system/bin"}
+            with patch(
+                "setup_cli.deployments.local.run_command",
+                return_value=CommandResult("node", 0),
+            ) as command:
+                self.assertEqual(
+                    _frontend_dependencies(root, environment, node).status,
+                    Status.PASS,
+                )
+            argv = command.call_args.args[0]
+            self.assertEqual(argv[0], str(node))
+            self.assertEqual(command.call_args.kwargs["cwd"], root)
+            self.assertIs(command.call_args.kwargs["env"], environment)
+
+    def test_api_dependency_probe_uses_context_python_and_venv(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            venv = root / ".setup/api-python"
+            prepare_venv_structure(venv)
+            python = venv / "bin/python"
+            site = venv / "lib/python3.13/site-packages"
+            python.parent.mkdir(parents=True)
+            site.mkdir(parents=True)
+            python.touch()
+            with patch(
+                "setup_cli.deployments.local.run_command",
+                return_value=CommandResult(
+                    str(python), 0, '{"venv_valid":true,"missing":[]}\n'
+                ),
+            ) as command:
+                result = _api_dependencies(
+                    root,
+                    environment={"PATH": "/isolated/bin"},
+                    api_python_path=python,
+                    api_venv_path=venv,
+                )
+            self.assertEqual(result.status, Status.PASS)
+            argv = command.call_args.args[0]
+            self.assertEqual(argv[0], str(python))
+            self.assertIn(str(site), argv[-1])
+            self.assertEqual(command.call_args.kwargs["env"], {"PATH": "/isolated/bin"})
+
+    def test_doctor_consumes_injected_context_without_global_environment_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "package.json").write_text(
+                '{"engines":{"node":">=20"},"packageManager":"pnpm@10.33.0"}',
+                encoding="utf-8",
+            )
+            (root / "apps/api").mkdir(parents=True)
+            (root / "apps/api/pyproject.toml").write_text(
+                'requires-python = ">=3.13"\n', encoding="utf-8"
+            )
+            (root / "api-python").touch()
+            selected = {
+                name: root / "isolated tools" / name
+                for name in ("node", "pnpm", "uv", "ollama")
+            }
+            selected["api_python"] = root / "api-python"
+            context = ExecutionContext(
+                repo_root=root,
+                node_path=selected["node"],
+                pnpm_path=selected["pnpm"],
+                uv_path=selected["uv"],
+                api_python_path=selected["api_python"],
+                ollama_path=selected["ollama"],
+            )
+            environment_before = dict(os.environ)
+            expected = {
+                "node": "v20.1.0",
+                "pnpm": "10.33.0",
+                "uv": "uv 0.8.0",
+                "api-python": "Python 3.13.1",
+                "brew": "Homebrew 4.0.0",
+            }
+
+            def command_result(command, **kwargs):
+                return CommandResult(command[0], 0, expected[Path(command[0]).name])
+
+            with (
+                patch(
+                    "setup_cli.deployments.local.run_command",
+                    side_effect=command_result,
+                ) as run,
+                patch("setup_cli.deployments.local._frontend_dependencies"),
+                patch("setup_cli.deployments.local._api_dependencies"),
+                patch(
+                    "setup_cli.deployments.local._config_check",
+                    return_value=(
+                        CheckResult("config.env", "configuration", Status.PASS, "ok"),
+                        [
+                            CheckResult(
+                                "config.required", "configuration", Status.PASS, "ok"
+                            ),
+                            CheckResult(
+                                "config.provider", "configuration", Status.PASS, "ok"
+                            ),
+                        ],
+                        {
+                            "DEFAULT_CHAT_PROVIDER": "ollama",
+                            "DEFAULT_EMBEDDING_PROVIDER": "openai",
+                            "DEFAULT_CHAT_MODEL": "chat:latest",
+                        },
+                    ),
+                ),
+                patch("setup_cli.deployments.local._service"),
+            ):
+                provider = RecordingOllamaProvider()
+                _, checks = run_diagnostics(
+                    root,
+                    provider=provider,
+                    platform_adapter=type(
+                        "Platform",
+                        (),
+                        {
+                            "identify": lambda self: (
+                                {"supported": True},
+                                CheckResult(
+                                    "platform.support",
+                                    "platform",
+                                    Status.PASS,
+                                    "ok",
+                                    required=True,
+                                ),
+                            )
+                        },
+                    )(),
+                    execution_context=context,
+                )
+            commands = [call.args[0][0] for call in run.call_args_list]
+            for tool in ("node", "pnpm", "uv", "api_python"):
+                self.assertIn(str(selected[tool]), commands)
+            for call in run.call_args_list:
+                self.assertIn(
+                    str((root / "isolated tools").absolute()),
+                    call.kwargs["env"]["PATH"],
+                )
+            self.assertIn(str(selected["ollama"].parent), provider.environment["PATH"])
+            self.assertEqual(provider.executable, selected["ollama"])
+            self.assertEqual(dict(os.environ), environment_before)
+            self.assertEqual(len(checks), 17)
+
+    def test_ollama_probe_uses_explicit_executable_despite_path_precedence(self):
+        selected = Path("/selected/ollama/ollama")
+        environment = {"PATH": "/other/ollama:/selected/ollama"}
+        with patch(
+            "setup_cli.providers.ollama.run_command",
+            return_value=CommandResult(str(selected), 0, "ollama version is 0.5.1"),
+        ) as command:
+            result = check_installation_in_context(True, environment, selected)
+        self.assertEqual(result.status, Status.PASS)
+        self.assertEqual(command.call_args.args[0], [str(selected), "--version"])
+        self.assertIs(command.call_args.kwargs["env"], environment)
+
+    def test_ollama_explicit_missing_path_does_not_fall_back(self):
+        selected = Path("/selected/ollama/ollama")
+        with patch(
+            "setup_cli.providers.ollama.run_command",
+            return_value=CommandResult(str(selected), None, error="not_found"),
+        ) as command:
+            result = check_installation_in_context(
+                True, {"PATH": "/other/bin"}, selected
+            )
+        self.assertEqual(result.status, Status.FAIL)
+        self.assertEqual(command.call_args.args[0][0], str(selected))
+
+    def test_legacy_provider_is_compatible_without_context_but_rejected_with_it(self):
+        class LegacyProvider:
+            def __init__(self):
+                self.calls = []
+
+            def check_installation(self, required=False):
+                self.calls.append(required)
+                return CheckResult("ollama.installed", "provider", Status.PASS, "ok")
+
+        provider = LegacyProvider()
+        ordinary = _provider_installation_check(provider, None, None)
+        self.assertEqual(ordinary.status, Status.PASS)
+        self.assertEqual(provider.calls, [True])
+
+        injected = _provider_installation_check(provider, {"PATH": "/selected"}, None)
+        self.assertEqual(injected.status, Status.ERROR)
+        self.assertEqual(provider.calls, [True])
+
+    def test_context_provider_internal_type_error_is_not_swallowed(self):
+        class BrokenContextProvider:
+            def check_installation(self, required=False):
+                return CheckResult("ollama.installed", "provider", Status.PASS, "old")
+
+            def check_installation_in_context(self, **kwargs):
+                raise TypeError("provider internal failure")
+
+        with self.assertRaisesRegex(TypeError, "internal failure"):
+            _provider_installation_check(
+                BrokenContextProvider(), {"PATH": "/selected"}, None
+            )
+
+    def test_diagnostic_rejects_mismatched_repository_before_probe(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "project-a"
+            other = Path(temp) / "project-b"
+            root.mkdir()
+            other.mkdir()
+            context = ExecutionContext(repo_root=other)
+            platform = type(
+                "Platform",
+                (),
+                {"identify": lambda self: self.fail("platform probe must not run")},
+            )()
+            with (
+                patch("setup_cli.deployments.local.run_command") as command,
+                self.assertRaisesRegex(ValueError, "root must match"),
+            ):
+                run_diagnostics(
+                    root, platform_adapter=platform, execution_context=context
+                )
+            command.assert_not_called()
+
+    def test_repository_root_aliases_match_without_resolving_tool_shims(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "project"
+            root.mkdir()
+            (root / "subdir").mkdir()
+            alias = root / "subdir" / ".."
+            context = ExecutionContext(
+                repo_root=root, pnpm_path=Path(".setup/bin/pnpm-shim")
+            )
+            package = root / "package.json"
+            package.write_text(
+                '{"engines":{"node":">=20"},"packageManager":"pnpm@10.33.0"}',
+                encoding="utf-8",
+            )
+            (root / "apps/api").mkdir(parents=True)
+            (root / "apps/api/pyproject.toml").write_text(
+                'requires-python = ">=3.13"\n', encoding="utf-8"
+            )
+            with (
+                patch("setup_cli.deployments.local._tool") as tool,
+                patch("setup_cli.deployments.local._python_tool_check"),
+                patch("setup_cli.deployments.local._frontend_dependencies"),
+                patch("setup_cli.deployments.local._api_dependencies"),
+                patch(
+                    "setup_cli.deployments.local._config_check",
+                    return_value=(
+                        CheckResult("config.env", "configuration", Status.PASS, "ok"),
+                        [
+                            CheckResult(
+                                "config.required", "configuration", Status.PASS, "ok"
+                            ),
+                            CheckResult(
+                                "config.provider", "configuration", Status.PASS, "ok"
+                            ),
+                        ],
+                        {
+                            "DEFAULT_CHAT_PROVIDER": "anthropic",
+                            "DEFAULT_EMBEDDING_PROVIDER": "openai",
+                        },
+                    ),
+                ),
+                patch("setup_cli.deployments.local._service"),
+            ):
+                run_diagnostics(
+                    alias,
+                    platform_adapter=type(
+                        "Platform",
+                        (),
+                        {
+                            "identify": lambda self: (
+                                {},
+                                CheckResult(
+                                    "platform.support", "platform", Status.PASS, "ok"
+                                ),
+                            )
+                        },
+                    )(),
+                    execution_context=context,
+                )
+            self.assertTrue(tool.called)
+            self.assertEqual(context.pnpm_path, root / ".setup/bin/pnpm-shim")
+
+    def test_explicit_api_python_must_belong_to_the_existing_api_venv(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            venv = root / "apps/api/.venv"
+            prepare_venv_structure(venv)
+            selected = venv / "bin/python"
+            selected.parent.mkdir(parents=True)
+            selected.touch()
+            outside = root / "global/python"
+            outside.parent.mkdir()
+            outside.touch()
+            misplaced = venv / "tools/python"
+            misplaced.parent.mkdir()
+            misplaced.touch()
+            site = (
+                venv
+                / f"lib/python{os.sys.version_info.major}.{os.sys.version_info.minor}/site-packages"
+            )
+            site.mkdir(parents=True)
+            check = _api_venv_python(root, selected, venv)
+            self.assertEqual(check, selected)
+            self.assertIsNone(_api_venv_python(root, outside, venv))
+            self.assertIsNone(_api_venv_python(root, misplaced, venv))
+            self.assertEqual(
+                _python_tool_check(root, "3.13", selected_python=outside).status,
+                Status.ERROR,
+            )
+            self.assertEqual(
+                _api_dependencies(root, api_python_path=outside).status,
+                Status.ERROR,
+            )
+
+    def test_api_python_version_and_dependency_probe_use_same_venv_interpreter(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            venv = root / "apps/api/.venv"
+            prepare_venv_structure(venv)
+            python = venv / "bin/python"
+            python.parent.mkdir(parents=True)
+            python.touch()
+            (
+                venv
+                / f"lib/python{os.sys.version_info.major}.{os.sys.version_info.minor}/site-packages"
+            ).mkdir(parents=True)
+            responses = iter(
+                (
+                    CommandResult(str(python), 0, "Python 3.13.2"),
+                    CommandResult(str(python), 0, '{"venv_valid":true,"missing":[]}\n'),
+                )
+            )
+            with patch(
+                "setup_cli.deployments.local.run_command", side_effect=responses
+            ) as command:
+                version = _python_tool_check(
+                    root,
+                    "3.13",
+                    selected_python=python,
+                    api_venv_path=venv,
+                )
+                dependencies = _api_dependencies(
+                    root,
+                    api_python_path=python,
+                    api_venv_path=venv,
+                )
+            self.assertEqual(version.status, Status.PASS)
+            self.assertEqual(dependencies.status, Status.PASS)
+            self.assertEqual(command.call_args_list[0].args[0][0], str(python))
+            self.assertEqual(command.call_args_list[1].args[0][0], str(python))
+
+    def test_missing_and_corrupt_api_venv_keep_missing_vs_error_semantics(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            absent = root / "apps/api/.venv"
+            global_python = root / "global/python"
+            global_python.parent.mkdir()
+            global_python.touch()
+            with patch(
+                "setup_cli.deployments.local.run_command",
+                return_value=CommandResult(str(global_python), 0, "Python 3.13.2"),
+            ):
+                self.assertEqual(
+                    _python_tool_check(
+                        root, "3.13", selected_python=global_python
+                    ).status,
+                    Status.PASS,
+                )
+            self.assertEqual(
+                _api_dependencies(root, api_python_path=global_python).status,
+                Status.FAIL,
+            )
+
+            absent.mkdir(parents=True)
+            self.assertEqual(_python_tool_check(root, "3.13").status, Status.ERROR)
+            self.assertEqual(_api_dependencies(root).status, Status.ERROR)
+
+            config = absent / "pyvenv.cfg"
+            config.write_text("home = /synthetic/python\n", encoding="utf-8")
+            self.assertEqual(_python_tool_check(root, "3.13").status, Status.ERROR)
+            self.assertEqual(_api_dependencies(root).status, Status.ERROR)
+
+            file_root = root / "file-root"
+            file_root.mkdir()
+            invalid_venv = file_root / "apps/api/.venv"
+            invalid_venv.parent.mkdir(parents=True)
+            invalid_venv.write_text("not a venv", encoding="utf-8")
+            self.assertEqual(_python_tool_check(file_root, "3.13").status, Status.ERROR)
+            self.assertEqual(_api_dependencies(file_root).status, Status.ERROR)
+
+            dangling_root = root / "dangling-root"
+            dangling_root.mkdir()
+            dangling = dangling_root / "apps/api/.venv"
+            dangling.parent.mkdir(parents=True)
+            with patch.object(
+                Path,
+                "is_symlink",
+                autospec=True,
+                side_effect=lambda candidate: candidate == dangling,
+            ):
+                self.assertEqual(
+                    _python_tool_check(dangling_root, "3.13").status, Status.ERROR
+                )
+                self.assertEqual(_api_dependencies(dangling_root).status, Status.ERROR)
+
+
+class InjectedCommandEnvironmentTests(unittest.TestCase):
+    def test_missing_injected_path_does_not_fall_back_to_parent_path(self):
+        with (
+            patch.dict(os.environ, {"PATH": "/parent/path"}, clear=True),
+            patch("setup_cli.core.commands.shutil.which") as which,
+            patch("setup_cli.core.commands.subprocess.Popen") as popen,
+        ):
+            result = run_command(["parent-only-tool"], env={})
+        self.assertEqual(result.error, "invalid_environment")
+        which.assert_not_called()
+        popen.assert_not_called()
+
+    def test_absolute_executable_is_rejected_without_injected_path(self):
+        executable = os.path.abspath(os.sys.executable)
+        with (
+            patch("setup_cli.core.commands.shutil.which") as which,
+            patch("setup_cli.core.commands.subprocess.Popen") as popen,
+        ):
+            result = run_command([executable, "--version"], env={})
+        self.assertEqual(result.error, "invalid_environment")
+        which.assert_not_called()
+        popen.assert_not_called()
+
+    def test_empty_injected_path_is_rejected_for_absolute_executable(self):
+        executable = os.path.abspath(os.sys.executable)
+        for path_value in ("", os.pathsep):
+            with (
+                self.subTest(path_value=path_value),
+                patch("setup_cli.core.commands.shutil.which") as which,
+                patch("setup_cli.core.commands.subprocess.Popen") as popen,
+            ):
+                result = run_command(
+                    [executable, "--version"], env={"PATH": path_value}
+                )
+                self.assertEqual(result.error, "invalid_environment")
+                which.assert_not_called()
+                popen.assert_not_called()
+
+    def test_injected_environment_keeps_allowlist_and_forces_corepack_off(self):
+        child = _child_environment(
+            {
+                "PATH": "/selected/bin",
+                "HOME": "/synthetic/home",
+                "API_KEY": "SYNTHETIC_SECRET",
+                "COREPACK_ENABLE_NETWORK": "1",
+                "COREPACK_ENABLE_DOWNLOAD_PROMPT": "1",
+            }
+        )
+        self.assertEqual(child["PATH"], "/selected/bin")
+        self.assertEqual(child["HOME"], "/synthetic/home")
+        self.assertNotIn("API_KEY", child)
+        self.assertEqual(child["COREPACK_ENABLE_NETWORK"], "0")
+        self.assertEqual(child["COREPACK_ENABLE_DOWNLOAD_PROMPT"], "0")
+
+    def test_lookup_anchoring_and_popen_path_use_same_injected_environment(self):
+        stdout = BytesIO(b"")
+        stderr = BytesIO(b"")
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "child cwd"
+            target.mkdir()
+            before = Path.cwd()
+            environment = {"PATH": "selected-relative-bin", "HOME": "/synthetic"}
+            environment_before = dict(environment)
+            with (
+                patch("setup_cli.core.commands.subprocess.Popen") as process,
+                patch(
+                    "setup_cli.core.commands.shutil.which",
+                    return_value="selected-relative-bin/tool-shim",
+                ) as which,
+            ):
+                process.return_value.stdout = stdout
+                process.return_value.stderr = stderr
+                process.return_value.returncode = 0
+                result = run_command(
+                    ["tool-shim", "--version"], cwd=target, env=environment
+                )
+        self.assertEqual(result.returncode, 0)
+        anchored_path = os.path.abspath("selected-relative-bin")
+        self.assertEqual(which.call_args.kwargs["path"], anchored_path)
+        popen_kwargs = process.call_args.kwargs
+        self.assertEqual(
+            process.call_args.args[0][0],
+            os.path.abspath("selected-relative-bin/tool-shim"),
+        )
+        self.assertEqual(popen_kwargs["cwd"], target)
+        self.assertEqual(popen_kwargs["env"]["PATH"], anchored_path)
+        self.assertEqual(environment, environment_before)
+        self.assertEqual(Path.cwd(), before)
+
+    def test_uninjected_lookup_keeps_existing_default_behavior(self):
+        with (
+            patch("setup_cli.core.commands.shutil.which", return_value=None) as which,
+            patch.dict(os.environ, {"PATH": "/parent/path"}),
+        ):
+            result = run_command(["parent-tool"])
+        self.assertEqual(result.error, "not_found")
+        which.assert_called_once_with("parent-tool")
+
+
+if __name__ == "__main__":
+    unittest.main()

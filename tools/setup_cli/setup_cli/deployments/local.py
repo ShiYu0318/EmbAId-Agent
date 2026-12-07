@@ -1,17 +1,24 @@
+from __future__ import annotations
+
 import ast
 import json
 import os
 import re
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from setup_cli.core.commands import run_command
+from setup_cli.core.commands import _anchored_path_value, run_command
 from setup_cli.core.http import open_without_redirect, validate_loopback_http_url
 from setup_cli.core.interfaces import PlatformAdapter, ProviderAdapter
 from setup_cli.core.models import CheckResult, Status
 from setup_cli.core.versions import at_least, is_prerelease, parse_version
 from setup_cli.platforms import get_platform_adapter
 from setup_cli.providers.ollama import OllamaProvider
+
+if TYPE_CHECKING:
+    from setup_cli.installation.context import ExecutionContext
 
 
 def _clean_value(value: str) -> str:
@@ -123,6 +130,8 @@ def _tool(
     minimum: str | None = None,
     exact: bool = False,
     cwd: Path | None = None,
+    environment: Mapping[str, str] | None = None,
+    executable: Path | None = None,
 ) -> CheckResult:
     required_version = f"=={minimum}" if exact else f">={minimum}" if minimum else None
     tool_name = {
@@ -132,11 +141,13 @@ def _tool(
         "tool.uv": "uv",
         "tool.python": "Python",
     }.get(check_id, check_id.removeprefix("tool."))
-    result = (
-        run_command(command, timeout=3, cwd=cwd)
-        if cwd is not None
-        else run_command(command, timeout=3)
-    )
+    selected_command = [str(executable), *command[1:]] if executable else command
+    options = {"timeout": 3}
+    if cwd is not None:
+        options["cwd"] = cwd
+    if environment is not None:
+        options["env"] = environment
+    result = run_command(selected_command, **options)
     if result.error == "not_found":
         status = Status.FAIL if required else Status.WARNING
         return CheckResult(
@@ -228,44 +239,181 @@ def _tool(
     )
 
 
-def _find_python() -> str:
-    return shutil.which("python3") or shutil.which("python") or "python3"
+def _find_python(environment: Mapping[str, str] | None = None) -> str | None:
+    path_value = None
+    if environment is not None:
+        path_value = next(
+            (value for key, value in environment.items() if key.lower() == "path"),
+            "",
+        )
+        if not path_value:
+            return None
+        path_value = _anchored_path_value(path_value)
+        if not path_value:
+            return None
+    for name in ("python3", "python"):
+        executable = shutil.which(name, path=path_value)
+        if executable is not None:
+            return os.path.abspath(executable)
+    return None
 
 
-def _api_venv_python(root: Path) -> Path | None:
-    """Return the API environment interpreter using its Unix or Windows layout."""
-    venv = root / "apps/api/.venv"
-    for candidate in (venv / "bin/python", venv / "Scripts/python.exe"):
+def _api_venv_python(
+    root: Path,
+    selected: Path | None = None,
+    venv_path: Path | None = None,
+) -> Path | None:
+    """Select a configured venv interpreter in a recognized platform layout."""
+    venv = venv_path or root / "apps/api/.venv"
+    if not venv.is_dir() or not _has_venv_config(venv):
+        return None
+    candidates = (venv / "bin/python", venv / "Scripts/python.exe")
+    if selected is not None:
+        if (
+            not selected.is_file()
+            or not _path_is_within(selected, venv)
+            or selected.parent not in {candidate.parent for candidate in candidates}
+            or not selected.name.casefold().startswith("python")
+        ):
+            return None
+        return selected
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
     return None
 
 
-def _python_tool_check(root: Path, minimum: str | None) -> CheckResult:
-    """Check the API interpreter first, falling back to PATH only without a venv."""
-    venv = root / "apps/api/.venv"
-    api_python = _api_venv_python(root)
-    if api_python is not None:
-        return _tool(
-            "tool.python", [str(api_python), "--version"], True, minimum
+def _has_venv_config(venv: Path) -> bool:
+    config = venv / "pyvenv.cfg"
+    try:
+        return config.is_file() and any(
+            line.partition("=")[0].strip().casefold() == "home"
+            and bool(line.partition("=")[2].strip())
+            for line in config.read_text(encoding="utf-8").splitlines()
         )
-    if venv.exists():
+    except (OSError, UnicodeError):
+        return False
+
+
+def _path_exists_or_symlink(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
+_API_VENV_IDENTITY_CODE = """
+import os, pathlib, sys
+venv = pathlib.Path(sys.argv[1])
+expected = pathlib.Path(sys.argv[2])
+base_value = getattr(sys, "_base_executable", None)
+base = pathlib.Path(base_value) if base_value else None
+config = venv / "pyvenv.cfg"
+try:
+    home_value = next(
+        line.partition("=")[2].strip()
+        for line in config.read_text(encoding="utf-8").splitlines()
+        if line.partition("=")[0].strip().casefold() == "home"
+    )
+    home = pathlib.Path(home_value)
+    norm = lambda path: os.path.normcase(os.path.abspath(os.fspath(path)))
+    reported = pathlib.Path(sys.executable)
+    within = os.path.commonpath((norm(reported), norm(venv))) == norm(venv)
+    identity_valid = (
+        norm(reported) == norm(expected)
+        and within
+        and base is not None
+        and base.is_file()
+        and os.path.commonpath((norm(base), norm(venv))) != norm(venv)
+        and home.is_dir()
+        and os.path.samefile(home, base.parent)
+    )
+except (OSError, StopIteration, ValueError):
+    identity_valid = False
+"""
+
+
+def _path_is_within(path: Path, parent: Path) -> bool:
+    normalize = lambda value: os.path.normcase(
+        os.path.normpath(os.path.abspath(os.fspath(value)))
+    )
+    try:
+        return os.path.commonpath((normalize(path), normalize(parent))) == normalize(
+            parent
+        )
+    except ValueError:
+        return False
+
+
+def _python_tool_check(
+    root: Path,
+    minimum: str | None,
+    environment: Mapping[str, str] | None = None,
+    selected_python: Path | None = None,
+    api_venv_path: Path | None = None,
+) -> CheckResult:
+    """Check the API interpreter first, falling back to PATH only without a venv."""
+    venv = api_venv_path or root / "apps/api/.venv"
+    api_python = _api_venv_python(root, selected_python, api_venv_path)
+    venv_present = _path_exists_or_symlink(venv)
+    selected_inside_venv = selected_python is not None and _path_is_within(
+        selected_python, venv
+    )
+    if selected_python is not None and not venv_present and not selected_inside_venv:
+        # Without an API venv, an explicitly selected interpreter is the normal fallback.
+        return _tool(
+            "tool.python",
+            [str(selected_python), "--version"],
+            True,
+            minimum,
+            environment=environment,
+        )
+    if api_python is not None:
+        identity_version_probe = (
+            _API_VENV_IDENTITY_CODE
+            + "\nprint(f'Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')\n"
+            + "sys.exit(0 if identity_valid else 2)\n"
+        )
+        return _tool(
+            "tool.python",
+            [
+                str(api_python),
+                "-I",
+                "-S",
+                "-B",
+                "-c",
+                identity_version_probe,
+                str(venv),
+                str(api_python),
+            ],
+            True,
+            minimum,
+            environment=environment,
+        )
+    if selected_python is not None or venv_present:
         required_version = f">={minimum}" if minimum else None
         return CheckResult(
             "tool.python",
             "tool",
             Status.ERROR,
             "Could not inspect this tool.",
-            "Check that the API virtual environment is intact.",
+            "Check that the selected API Python environment is available.",
             required=True,
             required_version=required_version,
             message_key="tool.execution_error",
             message_params={"tool": "Python"},
         )
-    return _tool("tool.python", [_find_python(), "--version"], True, minimum)
+    return _tool(
+        "tool.python",
+        [_find_python(environment) or "python3", "--version"],
+        True,
+        minimum,
+        environment=environment,
+    )
 
 
-def _frontend_dependencies(root: Path) -> CheckResult:
+def _frontend_dependencies(
+    root: Path,
+    environment: Mapping[str, str] | None = None,
+    node_path: Path | None = None,
+) -> CheckResult:
     required_modules = {
         "@embaid/dashboard": (root / "apps/dashboard", ["next", "react", "react-dom"]),
         "@embaid/widget": (root / "apps/widget", ["esbuild"]),
@@ -286,7 +434,11 @@ def _frontend_dependencies(root: Path) -> CheckResult:
             for directory, modules in required_modules.values()
         ]
     )
-    result = run_command(["node", "-e", script, payload], timeout=5, cwd=root)
+    command = [str(node_path) if node_path else "node", "-e", script, payload]
+    options = {"timeout": 5, "cwd": root}
+    if environment is not None:
+        options["env"] = environment
+    result = run_command(command, **options)
     if result.error == "not_found":
         return CheckResult(
             "dependencies.frontend",
@@ -325,10 +477,14 @@ def _frontend_dependencies(root: Path) -> CheckResult:
     )
 
 
-def _api_dependencies(root: Path) -> CheckResult:
-    venv = root / "apps/api/.venv"
-    venv_python = _api_venv_python(root)
-    if venv_python is None:
+def _api_dependencies(
+    root: Path,
+    environment: Mapping[str, str] | None = None,
+    api_python_path: Path | None = None,
+    api_venv_path: Path | None = None,
+) -> CheckResult:
+    venv = api_venv_path or root / "apps/api/.venv"
+    if not _path_exists_or_symlink(venv):
         return CheckResult(
             "dependencies.api",
             "dependency",
@@ -337,6 +493,16 @@ def _api_dependencies(root: Path) -> CheckResult:
             "From apps/api, run `uv sync --frozen --extra dev`.",
             required=True,
             message_key="dependencies.api.missing_environment",
+        )
+    venv_python = _api_venv_python(root, api_python_path, api_venv_path)
+    if not venv.is_dir() or venv_python is None:
+        return CheckResult(
+            "dependencies.api",
+            "dependency",
+            Status.ERROR,
+            "API environment interpreter could not be selected safely.",
+            required=True,
+            message_key="dependencies.api.missing_interpreter",
         )
     site_packages = list((venv / "lib").glob("python*/site-packages"))
     windows_site = venv / "Lib/site-packages"
@@ -354,27 +520,37 @@ def _api_dependencies(root: Path) -> CheckResult:
         )
     names = ("fastapi", "uvicorn", "pydantic", "sqlalchemy", "faiss")
     script = (
-        "import importlib.machinery,json,pathlib,sys; "
-        "paths=json.loads(sys.argv[1]); "
-        "version=f'python{sys.version_info.major}.{sys.version_info.minor}'; "
-        "paths=[p for p in paths if pathlib.Path(p).parent.name==version or "
-        "(sys.platform=='win32' and pathlib.Path(p).parent.name=='Lib')]; "
-        f"names={names!r}; "
-        "missing=[n for n in names if importlib.machinery.PathFinder.find_spec(n,paths) is None]; "
-        "print(','.join(missing)); sys.exit(bool(missing))"
+        _API_VENV_IDENTITY_CODE
+        + f"""
+import importlib.machinery, json
+if not identity_valid:
+    print(json.dumps({{"venv_valid": False, "missing": []}}))
+    sys.exit(2)
+paths = json.loads(sys.argv[3])
+version = f"python{{sys.version_info.major}}.{{sys.version_info.minor}}"
+paths = [p for p in paths if pathlib.Path(p).parent.name == version or
+         (sys.platform == "win32" and pathlib.Path(p).parent.name == "Lib")]
+names = {names!r}
+missing = [n for n in names if importlib.machinery.PathFinder.find_spec(n, paths) is None]
+print(json.dumps({{"venv_valid": True, "missing": missing}}))
+sys.exit(bool(missing))
+"""
     )
-    result = run_command(
-        [
-            str(venv_python),
-            "-I",
-            "-S",
-            "-B",
-            "-c",
-            script,
-            json.dumps([str(path) for path in site_packages]),
-        ],
-        timeout=8,
-    )
+    command = [
+        str(venv_python),
+        "-I",
+        "-S",
+        "-B",
+        "-c",
+        script,
+        str(venv),
+        str(venv_python),
+        json.dumps([str(path) for path in site_packages]),
+    ]
+    options = {"timeout": 8}
+    if environment is not None:
+        options["env"] = environment
+    result = run_command(command, **options)
     if result.error or result.timed_out or result.returncode is None:
         return CheckResult(
             "dependencies.api",
@@ -384,8 +560,35 @@ def _api_dependencies(root: Path) -> CheckResult:
             required=True,
             message_key="dependencies.api.execution_error",
         )
-    output = result.stdout.strip()
-    missing = output.split(",") if output else []
+    try:
+        payload = json.loads(result.stdout)
+    except (TypeError, ValueError):
+        payload = None
+    if (
+        not isinstance(payload, dict)
+        or set(payload) != {"venv_valid", "missing"}
+        or not isinstance(payload["venv_valid"], bool)
+        or not isinstance(payload["missing"], list)
+        or any(not isinstance(item, str) for item in payload["missing"])
+    ):
+        return CheckResult(
+            "dependencies.api",
+            "dependency",
+            Status.ERROR,
+            "API dependency inspection could not complete.",
+            required=True,
+            message_key="dependencies.api.execution_error",
+        )
+    if not payload["venv_valid"]:
+        return CheckResult(
+            "dependencies.api",
+            "dependency",
+            Status.ERROR,
+            "API interpreter does not match the configured virtual environment.",
+            required=True,
+            message_key="dependencies.api.missing_interpreter",
+        )
+    missing = payload["missing"]
     confirmed_missing = (
         result.returncode == 1
         and not result.stderr.strip()
@@ -403,11 +606,7 @@ def _api_dependencies(root: Path) -> CheckResult:
             required=True,
             message_key="dependencies.api.incomplete",
         )
-    if (
-        result.returncode != 0
-        or result.stdout not in ("\n", "\r\n")
-        or result.stderr.strip()
-    ):
+    if result.returncode != 0 or bool(missing) or result.stderr.strip():
         return CheckResult(
             "dependencies.api",
             "dependency",
@@ -593,14 +792,70 @@ def _service(check_id: str, url: str, required: bool) -> CheckResult:
     )
 
 
+def _same_repository_root(root: Path, context_root: Path) -> bool:
+    try:
+        if os.path.samefile(root, context_root):
+            return True
+    except OSError:
+        pass
+    normalize = lambda path: os.path.normcase(
+        os.path.normpath(os.path.abspath(os.fspath(path)))
+    )
+    return normalize(root) == normalize(context_root)
+
+
+def _provider_installation_check(
+    provider: ProviderAdapter,
+    environment: Mapping[str, str] | None,
+    executable: Path | None,
+) -> CheckResult:
+    if environment is None:
+        return provider.check_installation(required=True)
+    contextual_check = getattr(provider, "check_installation_in_context", None)
+    if not callable(contextual_check):
+        return CheckResult(
+            "ollama.installed",
+            "provider",
+            Status.ERROR,
+            "The provider cannot inspect its CLI in the selected environment.",
+            "Use a provider adapter that supports the selected execution context.",
+            required=True,
+            message_key="ollama.installation.context_unsupported",
+        )
+    return contextual_check(
+        required=True,
+        environment=environment,
+        executable=executable,
+    )
+
+
 def run_diagnostics(
     root: Path,
     provider: ProviderAdapter | None = None,
     platform_adapter: PlatformAdapter | None = None,
+    execution_context: ExecutionContext | None = None,
 ) -> tuple[dict[str, str | bool], list[CheckResult]]:
+    if execution_context is not None and not _same_repository_root(
+        root, execution_context.repo_root
+    ):
+        raise ValueError("diagnostic root and execution context root must match")
     provider = provider or OllamaProvider()
     platform_adapter = platform_adapter or get_platform_adapter()
     platform_info, platform_check = platform_adapter.identify()
+    environment = (
+        execution_context.subprocess_environment()
+        if execution_context is not None
+        else None
+    )
+    selected_tools = {}
+    if execution_context is not None:
+        selected_tools = {
+            "node": execution_context.node_path,
+            "pnpm": execution_context.pnpm_path,
+            "uv": execution_context.uv_path,
+            "api_python": execution_context.api_python_path,
+            "ollama": execution_context.ollama_path,
+        }
     checks = [platform_check]
     package = json.loads((root / "package.json").read_text(encoding="utf-8"))
     node_min = package.get("engines", {}).get("node", ">=20").lstrip(">= ")
@@ -611,8 +866,18 @@ def run_diagnostics(
     python_min = py_min_match.group(1) if py_min_match else None
     checks.extend(
         [
-            _tool("tool.homebrew", ["brew", "--version"], False),
-            _tool("tool.node", ["node", "--version"], True, node_min, cwd=root),
+            _tool(
+                "tool.homebrew", ["brew", "--version"], False, environment=environment
+            ),
+            _tool(
+                "tool.node",
+                ["node", "--version"],
+                True,
+                node_min,
+                cwd=root,
+                environment=environment,
+                executable=selected_tools.get("node"),
+            ),
             _tool(
                 "tool.pnpm",
                 ["pnpm", "--version"],
@@ -620,13 +885,36 @@ def run_diagnostics(
                 pnpm_exact,
                 exact=True,
                 cwd=root,
+                environment=environment,
+                executable=selected_tools.get("pnpm"),
             ),
-            _tool("tool.uv", ["uv", "--version"], True),
-            _python_tool_check(root, python_min),
+            _tool(
+                "tool.uv",
+                ["uv", "--version"],
+                True,
+                environment=environment,
+                executable=selected_tools.get("uv"),
+            ),
+            _python_tool_check(
+                root,
+                python_min,
+                environment,
+                selected_tools.get("api_python"),
+                execution_context.api_venv_path
+                if execution_context is not None
+                else None,
+            ),
         ]
     )
-    checks.append(_frontend_dependencies(root))
-    checks.append(_api_dependencies(root))
+    checks.append(_frontend_dependencies(root, environment, selected_tools.get("node")))
+    checks.append(
+        _api_dependencies(
+            root,
+            environment,
+            selected_tools.get("api_python"),
+            execution_context.api_venv_path if execution_context is not None else None,
+        )
+    )
     env_status, config_checks, values = _config_check(root / "apps/api/.env")
     checks.extend([env_status, *config_checks])
     ollama_needed = (
@@ -634,7 +922,11 @@ def run_diagnostics(
         or values.get("DEFAULT_EMBEDDING_PROVIDER") == "ollama"
     )
     checks.append(
-        provider.check_installation(required=True)
+        (
+            _provider_installation_check(
+                provider, environment, selected_tools.get("ollama")
+            )
+        )
         if ollama_needed
         else CheckResult(
             "ollama.installed",
@@ -747,9 +1039,13 @@ class LocalDeployment:
         self,
         provider: ProviderAdapter | None = None,
         platform_adapter: PlatformAdapter | None = None,
+        execution_context: ExecutionContext | None = None,
     ) -> None:
         self.provider = provider or OllamaProvider()
         self.platform_adapter = platform_adapter or get_platform_adapter()
+        self.execution_context = execution_context
 
     def diagnose(self, root: Path) -> tuple[dict[str, str | bool], list[CheckResult]]:
-        return run_diagnostics(root, self.provider, self.platform_adapter)
+        return run_diagnostics(
+            root, self.provider, self.platform_adapter, self.execution_context
+        )

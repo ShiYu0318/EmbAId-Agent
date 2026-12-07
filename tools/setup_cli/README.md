@@ -137,6 +137,40 @@ Windows/Linux CI exercises portable unit behavior only. Docker, cloud providers,
 compatibility checks, service lifecycle, model inference, and complete RAG readiness are out of
 scope.
 
+### Setup architecture foundation
+
+`setup_cli/installation/` contains UI-independent setup models, an `InstallerAdapter` contract, and
+an `ExecutionContext`. The installer contract is separate from Doctor's read-only adapters and does
+not accept arbitrary shell command strings. The context anchors relative paths at its repository
+root and builds a fresh child-process environment with selected tools first; it does not mutate the
+parent environment or working directory. `LocalDeployment` can receive this context so tool,
+frontend, API-interpreter, and Ollama CLI probes inspect the same selected environment. Existing
+Doctor CLI calls remain unchanged when no context is supplied.
+An explicitly selected executable is guaranteed only for that direct invocation. PATH priority is
+best effort for subprocesses launched by the selected tool and cannot guarantee which transitive
+Node.js, pnpm, or other tool version it will select when versions conflict. Cross-tool conflict
+management and isolated runtime PATHs are deferred to Phase 2.5.
+
+Bootstrap is expected to prepare the shared isolated `tools/setup_cli/.venv` for both Doctor and
+Wizard before either is launched. It must not be triggered implicitly by Doctor. The API keeps its
+separate `apps/api/.venv`. No `.setup/` runtime, cache, backup, or state directory is created by this
+architecture foundation; future local runtime storage should be narrowly scoped there, and state
+must not contain credentials. Installation Ready does not mean Runtime Ready.
+
+The Wizard result model uses separate statuses (`SUCCESS`, `INCOMPLETE`, `FAILED`, `CANCELLED`) and
+exit codes `0`, `2`, `1`, and `130`, respectively. Exit code `0` means required setup actions reached
+Installation Ready; it does not assert that API or Dashboard services are running.
+Action descriptions, message parameters, and known limitations are intended for non-sensitive,
+user-facing display text only. Their types do not detect or redact secrets; callers must never put
+credentials, raw `.env` contents, full subprocess output, or unfiltered exception text in them.
+Future executors and serializers must sanitize process results and logs before creating display
+metadata or persisting state. The current models do not implement a general secret scrubber or
+persistent state store.
+
+`ActionType.SKIP` means the plan intentionally omits an operation. `ActionStatus.SKIPPED` records an
+operation that was considered but not run; a required skipped operation only satisfies readiness
+when its associated checks are explicitly recorded as satisfied.
+
 ## 繁體中文
 
 ### 支援範圍與執行方式
@@ -252,3 +286,28 @@ uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s too
 
 Windows/Linux CI 只驗證可攜的單元測試。Docker、雲端 provider、完整 Ollama 相容性、服務生命週期、
 模型推論與完整 RAG 就緒狀態均不在本階段範圍。
+
+### Setup 架構基礎
+
+`setup_cli/installation/` 提供與 UI 無關的安裝資料模型、`InstallerAdapter` 契約及
+`ExecutionContext`。安裝介面與 Doctor 的唯讀 adapter 分離，也不接受任意 Shell 指令字串。
+執行環境會以 repository root 錨定相對路徑，並建立新的子程序環境 mapping，讓選定工具優先；不會
+修改父程序環境或工作目錄。`LocalDeployment` 可選擇注入此 context，讓工具、前端、API 解譯器與
+Ollama CLI 探測使用同一組選定環境。未提供 context 時，既有 Doctor 呼叫方式維持不變。
+明確選定的執行檔只保證直接呼叫該路徑；選定工具再透過 PATH 呼叫其他工具時，PATH 優先順序僅是盡力設定，
+無法保證間接選到預期的 Node.js、pnpm 或其他版本。跨工具版本衝突及隔離 runtime PATH 管理留待 Phase 2.5。
+
+Bootstrap 預期先準備共用且隔離的 `tools/setup_cli/.venv`，供 Doctor 與 Wizard 使用；Doctor 不會
+隱式觸發 Bootstrap。API 繼續使用獨立的 `apps/api/.venv`。本架構不會建立 `.setup/` runtime、cache、
+backup 或 state 目錄；未來若需要本機 runtime 儲存，應限制在該範圍內，且狀態資料不得包含憑證。
+Installation Ready 不代表 Runtime Ready。
+
+Wizard 使用獨立的 `SUCCESS`、`INCOMPLETE`、`FAILED`、`CANCELLED` 狀態，對應 Exit Code 分別為
+`0`、`2`、`1`、`130`。Exit Code `0` 表示必要安裝操作已達 Installation Ready，不代表 API 或 Dashboard
+服務已啟動。
+操作說明、訊息參數及已知限制僅供存放非敏感、面向使用者的文字。型別本身不會偵測或遮蔽秘密；呼叫端不得
+放入憑證、原始 `.env` 內容、完整子程序輸出或未篩選的例外文字。未來 Executor 與序列化程式必須先清理程序
+結果及日誌，再建立顯示資料或持久化狀態。目前資料模型不提供通用秘密清理器或持久化狀態儲存。
+
+`ActionType.SKIP` 表示計畫刻意省略某項操作。`ActionStatus.SKIPPED` 表示已考慮但沒有執行的操作；必要操作若被略過，
+只有在其關聯檢查明確記錄為已滿足時，才可符合 Installation Ready 條件。

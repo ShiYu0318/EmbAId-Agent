@@ -47,6 +47,11 @@ from setup_cli.ui.terminal import render_terminal
 def _api_venv_layout(root: Path) -> tuple[Path, Path]:
     """Create the host's expected API venv paths for mocked probe tests."""
     venv = root / "apps/api/.venv"
+    venv.mkdir(parents=True, exist_ok=True)
+    base_executable = Path(getattr(sys, "_base_executable", sys.executable))
+    (venv / "pyvenv.cfg").write_text(
+        f"home = {base_executable.parent}\n", encoding="utf-8"
+    )
     if sys.platform == "win32":
         return venv / "Scripts/python.exe", venv / "Lib/site-packages"
     return (
@@ -160,11 +165,13 @@ class PlatformTests(unittest.TestCase):
 
 class PythonRuntimeTests(unittest.TestCase):
     def make_venv_python(self, root: Path, windows: bool = False) -> Path:
-        executable = (
-            root / "apps/api/.venv/Scripts/python.exe"
-            if windows
-            else root / "apps/api/.venv/bin/python"
+        venv = root / "apps/api/.venv"
+        venv.mkdir(parents=True, exist_ok=True)
+        base_executable = Path(getattr(sys, "_base_executable", sys.executable))
+        (venv / "pyvenv.cfg").write_text(
+            f"home = {base_executable.parent}\n", encoding="utf-8"
         )
+        executable = venv / "Scripts/python.exe" if windows else venv / "bin/python"
         executable.parent.mkdir(parents=True, exist_ok=True)
         executable.touch()
         return executable
@@ -830,7 +837,9 @@ class DependencyTests(unittest.TestCase):
             site_packages.mkdir(parents=True)
             with patch(
                 "setup_cli.deployments.local.run_command",
-                return_value=CommandResult(str(python), 0, "\n"),
+                return_value=CommandResult(
+                    str(python), 0, '{"venv_valid":true,"missing":[]}\n'
+                ),
             ) as command:
                 self.assertEqual(_api_dependencies(root).status, Status.PASS)
                 self.assertIn("-B", command.call_args.args[0])
@@ -844,8 +853,20 @@ class DependencyTests(unittest.TestCase):
 
     def test_api_probe_distinguishes_missing_packages_from_execution_errors(self):
         cases = (
-            (CommandResult("python", 0, "\n"), Status.PASS, 0),
-            (CommandResult("python", 1, "fastapi,faiss\n"), Status.FAIL, 1),
+            (
+                CommandResult("python", 0, '{"venv_valid":true,"missing":[]}\n'),
+                Status.PASS,
+                0,
+            ),
+            (
+                CommandResult(
+                    "python",
+                    1,
+                    '{"venv_valid":true,"missing":["fastapi","faiss"]}\n',
+                ),
+                Status.FAIL,
+                1,
+            ),
             (
                 CommandResult("python", 126, "SECRET_STDOUT", "SECRET_STDERR"),
                 Status.ERROR,
@@ -855,11 +876,25 @@ class DependencyTests(unittest.TestCase):
             (CommandResult("python", 2, "unexpected\n"), Status.ERROR, 2),
             (CommandResult("python", 1, "Traceback: unexpected\n"), Status.ERROR, 2),
             (
-                CommandResult("python", 1, "fastapi\n", "unexpected warning"),
+                CommandResult(
+                    "python",
+                    1,
+                    '{"venv_valid":true,"missing":["fastapi"]}\n',
+                    "unexpected warning",
+                ),
                 Status.ERROR,
                 2,
             ),
-            (CommandResult("python", 0, "unexpected output\n"), Status.ERROR, 2),
+            (
+                CommandResult("python", 0, '{"venv_valid":true,"missing":["x"]}\n'),
+                Status.ERROR,
+                2,
+            ),
+            (
+                CommandResult("python", 0, '{"venv_valid":false,"missing":[]}\n'),
+                Status.ERROR,
+                2,
+            ),
         )
         from setup_cli.locales import localize_check
 
@@ -879,16 +914,31 @@ class DependencyTests(unittest.TestCase):
                 self.assertEqual(check.status, expected_status)
                 self.assertEqual(DoctorReport({}, [check]).exit_code, expected_exit)
                 if expected_status == Status.ERROR:
-                    self.assertEqual(check.message_key, "dependencies.api.execution_error")
+                    expected_message_key = (
+                        "dependencies.api.missing_interpreter"
+                        if result.stdout == '{"venv_valid":false,"missing":[]}\n'
+                        else "dependencies.api.execution_error"
+                    )
+                    self.assertEqual(check.message_key, expected_message_key)
                     self.assertNotIn("SECRET", check.message + check.recommendation)
-                    self.assertEqual(
-                        localize_check(check, "en").message,
-                        "API dependency probe could not verify package availability.",
-                    )
-                    self.assertEqual(
-                        localize_check(check, "zh-TW").message,
-                        "API 依賴探測未能確認套件狀態。",
-                    )
+                    if expected_message_key == "dependencies.api.missing_interpreter":
+                        self.assertEqual(
+                            localize_check(check, "en").message,
+                            "The API environment interpreter is missing.",
+                        )
+                        self.assertEqual(
+                            localize_check(check, "zh-TW").message,
+                            "API 虛擬環境的 Python 執行檔不存在。",
+                        )
+                    else:
+                        self.assertEqual(
+                            localize_check(check, "en").message,
+                            "API dependency probe could not verify package availability.",
+                        )
+                        self.assertEqual(
+                            localize_check(check, "zh-TW").message,
+                            "API 依賴探測未能確認套件狀態。",
+                        )
                 if expected_status == Status.FAIL:
                     self.assertEqual(check.message_key, "dependencies.api.incomplete")
 
@@ -896,6 +946,7 @@ class DependencyTests(unittest.TestCase):
     def test_api_probe_does_not_accept_packages_from_other_python_site_packages(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            _api_venv_layout(root)
             venv = root / "apps/api/.venv"
             python = venv / "bin/python"
             python.parent.mkdir(parents=True)
@@ -913,6 +964,7 @@ class DependencyTests(unittest.TestCase):
     def test_api_probe_accepts_complete_packages_in_selected_site_packages(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            _api_venv_layout(root)
             venv = root / "apps/api/.venv"
             python = venv / "bin/python"
             python.parent.mkdir(parents=True)
@@ -931,6 +983,7 @@ class DependencyTests(unittest.TestCase):
     def test_api_probe_uses_windows_venv_paths_and_site_packages_candidate(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            _api_venv_layout(root)
             python = root / "apps/api/.venv/Scripts/python.exe"
             site_packages = root / "apps/api/.venv/Lib/site-packages"
             python.parent.mkdir(parents=True)
@@ -939,7 +992,9 @@ class DependencyTests(unittest.TestCase):
 
             with patch(
                 "setup_cli.deployments.local.run_command",
-                return_value=CommandResult(str(python), 0, "\n"),
+                return_value=CommandResult(
+                    str(python), 0, '{"venv_valid":true,"missing":[]}\n'
+                ),
             ) as run:
                 check = _api_dependencies(root)
 
@@ -951,7 +1006,7 @@ class DependencyTests(unittest.TestCase):
         self.assertIn("-B", command)
         self.assertEqual(json.loads(command[-1]), [str(site_packages)])
         probe = command[command.index("-c") + 1]
-        self.assertIn("sys.platform=='win32'", probe)
+        self.assertIn('sys.platform == "win32"', probe)
 
     def test_node_and_pnpm_probes_use_target_root_from_external_working_directory(self):
         with tempfile.TemporaryDirectory() as directory:

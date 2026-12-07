@@ -169,6 +169,10 @@ CATALOG = {
         "Could not inspect the Ollama version.",
         "無法檢查 Ollama 版本。",
     ),
+    "ollama.installation.context_unsupported": (
+        "The provider cannot inspect its CLI in the selected environment.",
+        "此 Provider 無法在選定的執行環境中檢查其 CLI。",
+    ),
     "ollama.installation.version_unknown": (
         "Could not parse the Ollama version.",
         "無法解析 Ollama 版本。",
@@ -271,6 +275,9 @@ RECOMMENDATIONS = {
         "dependencies.api.execution_error": "Check the API environment and rerun the doctor.",
         "ollama.installation.missing": "Install Ollama if you plan to use local models.",
         "ollama.installation.error": "Check the Ollama installation and try again.",
+        "ollama.installation.context_unsupported": (
+            "Use a provider adapter that supports the selected execution context."
+        ),
         "ollama.service.unreachable": "Start Ollama and confirm OLLAMA_BASE_URL.",
         "ollama.service.invalid_response": "Confirm the configured loopback service is Ollama.",
         "ollama.service.url_invalid": (
@@ -316,6 +323,9 @@ RECOMMENDATIONS = {
         "dependencies.api.execution_error": "請檢查 API 虛擬環境後重新診斷。",
         "ollama.installation.missing": "若要使用本機模型，請安裝 Ollama。",
         "ollama.installation.error": "請檢查 Ollama 安裝狀態後再試。",
+        "ollama.installation.context_unsupported": (
+            "請使用支援所選執行環境的 Provider adapter。"
+        ),
         "ollama.service.unreachable": "啟動 Ollama 並確認 OLLAMA_BASE_URL。",
         "ollama.service.invalid_response": "請確認設定的 loopback 服務為 Ollama。",
         "ollama.service.url_invalid": "請使用不含認證、query 或 fragment 的 HTTP(S) loopback URL。",

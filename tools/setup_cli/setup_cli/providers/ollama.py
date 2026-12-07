@@ -1,6 +1,8 @@
 import json
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
+from pathlib import Path
 
 from setup_cli.core.commands import run_command
 from setup_cli.core.http import open_without_redirect, validate_loopback_http_url
@@ -8,8 +10,34 @@ from setup_cli.core.models import CheckResult, Status
 from setup_cli.core.versions import parse_version
 
 
-def check_installation(required: bool = False) -> CheckResult:
-    result = run_command(["ollama", "--version"], timeout=3)
+def check_installation(
+    required: bool = False,
+) -> CheckResult:
+    return _check_installation(["ollama", "--version"], required)
+
+
+def check_installation_in_context(
+    required: bool,
+    environment: Mapping[str, str],
+    executable: Path | None,
+) -> CheckResult:
+    command = (
+        [str(executable), "--version"]
+        if executable is not None
+        else ["ollama", "--version"]
+    )
+    return _check_installation(command, required, environment)
+
+
+def _check_installation(
+    command: list[str],
+    required: bool,
+    environment: Mapping[str, str] | None = None,
+) -> CheckResult:
+    options = {"timeout": 3}
+    if environment is not None:
+        options["env"] = environment
+    result = run_command(command, **options)
     if result.error == "not_found":
         return CheckResult(
             "ollama.installed",
@@ -165,5 +193,6 @@ class OllamaProvider:
 
     name = "ollama"
     check_installation = staticmethod(check_installation)
+    check_installation_in_context = staticmethod(check_installation_in_context)
     check_service = staticmethod(check_service)
     check_model = staticmethod(check_model)
