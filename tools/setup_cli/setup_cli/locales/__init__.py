@@ -236,6 +236,157 @@ CATALOG = {
         "Dashboard is unavailable.",
         "Dashboard 無法連線。",
     ),
+    "planner.action.reuse": ("Reuse the existing item.", "沿用現有項目。"),
+    "planner.action.install": ("Install the selected tool.", "安裝所選工具。"),
+    "planner.action.sync": (
+        "Synchronize locked dependencies.",
+        "依鎖定檔同步依賴套件。",
+    ),
+    "planner.action.configure": ("Configure the selected setting.", "設定所選項目。"),
+    "planner.action.backup": ("Back up the current configuration.", "備份目前設定。"),
+    "planner.action.download": (
+        "Download the selected model if still missing.",
+        "僅在重新確認模型仍缺少時下載。",
+    ),
+    "planner.action.build": ("Build the Widget bundle.", "建置 Widget Bundle。"),
+    "planner.action.verify": ("Verify the selected requirement.", "驗證所選條件。"),
+    "planner.action.skip": ("Skip this optional item.", "略過此選用項目。"),
+    "planner.action.start_temporary_service": (
+        "Start a temporary service owned by this setup run.",
+        "暫時啟動由本次設定流程管理的服務。",
+    ),
+    "planner.action.stop_temporary_service": (
+        "Stop the temporary service started by this setup run.",
+        "停止由本次設定流程啟動的暫時服務。",
+    ),
+    "planner.checks.invalid": (
+        "Doctor results contain unknown or duplicate checks.",
+        "Doctor 結果含有未知或重複的檢查項目。",
+    ),
+    "planner.check.missing": (
+        "A required Doctor check is missing.",
+        "缺少必要的 Doctor 檢查結果。",
+    ),
+    "planner.check.error": (
+        "A diagnostic check failed; dependent changes are blocked.",
+        "診斷檢查發生錯誤，相關變更已阻止。",
+    ),
+    "planner.platform.unsupported": (
+        "This installer supports macOS Apple Silicon only.",
+        "此安裝規劃器僅支援 macOS Apple Silicon。",
+    ),
+    "planner.requirements.unavailable": (
+        "Repository version requirements could not be read.",
+        "無法讀取 Repository 版本需求。",
+    ),
+    "planner.requirements.version_conflict": (
+        "The Doctor version result conflicts with the repository requirement.",
+        "Doctor 偵測到的版本與 Repository 需求不一致。",
+    ),
+    "planner.choice.required": (
+        "Choose whether this required tool should be installed.",
+        "請選擇是否安裝此必要工具。",
+    ),
+    "planner.homebrew.route_unselected": (
+        "Homebrew may be prepared, but tool installation routes remain independently selected.",
+        "可準備 Homebrew，但各工具的安裝路線仍須分別選擇。",
+    ),
+    "planner.tool.unverified": (
+        "The tool state needs verification before dependent work.",
+        "工具狀態仍待確認，相關操作暫停。",
+    ),
+    "planner.pnpm.runtime_unverified": (
+        "pnpm cannot be selected without a compatible Node.js runtime.",
+        "缺少相容 Node.js，無法選定 pnpm 執行環境。",
+    ),
+    "planner.frontend.unverified": (
+        "Frontend dependencies remain unverified.",
+        "前端依賴仍未完成驗證。",
+    ),
+    "planner.api.unverified": (
+        "API dependencies remain unverified.",
+        "API 依賴仍未完成驗證。",
+    ),
+    "planner.widget.build_unavailable": (
+        "Widget build tools are not selected.",
+        "尚未選定 Widget 建置工具。",
+    ),
+    "planner.configuration.invalid": (
+        "Configuration is invalid and will not be overwritten automatically.",
+        "設定無效，Planner 不會自動覆寫。",
+    ),
+    "planner.configuration.inconsistent": (
+        "Configuration facts conflict with Doctor results.",
+        "設定資訊與 Doctor 結果矛盾。",
+    ),
+    "planner.configuration.unverified": (
+        "Configuration needs explicit verification.",
+        "必要設定仍需明確驗證。",
+    ),
+    "planner.configuration.choice_required": (
+        "Custom setup requires an explicit choice before creating missing configuration.",
+        "自訂安裝需先明確選擇，才能建立缺少的設定。",
+    ),
+    "planner.configuration.jwt_unverified": (
+        "JWT Secret validity was not independently confirmed.",
+        "JWT Secret 尚未經獨立確認有效。",
+    ),
+    "planner.provider.unsupported": (
+        "A non-Ollama provider selection will not be replaced silently.",
+        "目前不是 Ollama 供應商；不會在未確認時替換。",
+    ),
+    "planner.models.unknown": (
+        "Model selection is unknown; no model will be downloaded.",
+        "模型選擇未知，因此不會下載模型。",
+    ),
+    "planner.models.change_confirmation": (
+        "Changing an existing model selection needs individual confirmation.",
+        "變更既有模型選擇需要個別確認。",
+    ),
+    "planner.ollama.unverified": (
+        "Ollama installation needs verification.",
+        "Ollama 安裝狀態仍待驗證。",
+    ),
+    "planner.ollama.service_unverified": (
+        "Ollama service availability needs verification.",
+        "Ollama 服務可用性仍待驗證。",
+    ),
+    "planner.ollama.url_invalid": (
+        "The configured Ollama URL is invalid; service changes are blocked.",
+        "Ollama URL 無效，已阻止服務相關操作。",
+    ),
+    "planner.ollama.endpoint_unknown": (
+        "The effective Ollama endpoint is unknown; service and model actions are blocked.",
+        "無法確認實際 Ollama 端點，已阻止服務與模型操作。",
+    ),
+    "planner.model.unverified": (
+        "Model availability needs verification before any download.",
+        "下載前必須先重新確認模型狀態。",
+    ),
+    "planner.model.recheck": (
+        "Recheck the model before deciding whether to download.",
+        "先重新檢查模型，再決定是否下載。",
+    ),
+    "planner.optional_service.error": (
+        "An optional runtime service check failed.",
+        "選用執行服務檢查發生錯誤。",
+    ),
+    "planner.embedding.dimension_confirmation": (
+        "Changing the embedding dimension needs individual confirmation.",
+        "變更嵌入維度需要個別確認。",
+    ),
+    "planner.embedding.index_compatibility_unknown": (
+        "Changing the embedding model may make existing vector indexes incompatible; index state is unknown.",
+        "變更嵌入模型可能使既有向量索引不相容；目前尚未確認索引狀態。",
+    ),
+    "planner.bootstrap.unverified": (
+        "Bootstrap readiness must be verified before Wizard execution.",
+        "Wizard 執行前必須驗證 Bootstrap 就緒狀態。",
+    ),
+    "planner.graph.invalid": (
+        "The generated action graph is invalid.",
+        "產生的操作依賴圖無效。",
+    ),
     "doctor.internal.error": (
         "Doctor could not complete diagnostics.",
         "Doctor 無法完成診斷。",

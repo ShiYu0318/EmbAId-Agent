@@ -171,6 +171,42 @@ persistent state store.
 operation that was considered but not run; a required skipped operation only satisfies readiness
 when its associated checks are explicitly recorded as satisfied.
 
+### Installation planning foundation
+
+`setup_cli.installation.planner.plan_installation(report, repo_root, options)` creates a typed plan
+and structured `PlanIssue` values. It reads only repository version declarations (`package.json`,
+optional `.nvmrc`, and `apps/api/pyproject.toml`); it does not read `.env`, run commands, or change
+files or process state. It validates all 17 Doctor check IDs and emits no install operations for an
+unsupported platform or malformed/ambiguous report. Confirmed non-secret facts are supplied through
+`ConfigurationFacts`; unknown settings are not treated as valid. Quick mode plans missing required
+tools but does not select Homebrew or authorize execution. Custom mode plans tool installation only
+when `selected_installations` explicitly includes it. All actions still require plan approval;
+sensitive operations also carry `ConfirmationType.INDIVIDUAL`.
+
+Actions have stable IDs and deterministic topological order. A conditional Ollama download requires
+a fresh successful `VERIFY` action whose model-specific outcome confirms absence; probe execution
+success is separate from the model requirement being satisfied. `PlanningResult.is_executable` is a
+derived gate that rejects empty, unsupported, or blocking plans, but it is not authorization. Every
+mutation depends on platform and Bootstrap verification. A future Executor must check this gate and
+independently require user approval. Temporary service cleanup is conditional on explicit ownership
+evidence from this run and uses a completion dependency so later failure does not suppress cleanup.
+These fields define a future Executor contract; they do not execute operations or grant
+authorization. Plans include Widget build/verification and final Installation Ready verification,
+but do not claim Runtime Ready. The API and Dashboard services are optional and are never started.
+When the caller confirms effective configuration is absent, the planner's defaults are chat model
+`llama3`, embedding model `nomic-embed-text`, dimension `768` for that default embedding model, and
+Ollama URL `http://localhost:11434`. A custom embedding selection does not inherit the default
+dimension. Existing custom dimensions are retained; a dimension change needs an explicit target and
+individual confirmation. Unknown configuration is never treated as missing. Existing settings and
+model selections must be supplied as structured facts and are retained unless a separate explicit
+configuration choice requests a change.
+In Custom mode, creating missing configuration requires `configure_missing_settings=True`; otherwise
+the plan remains previewable but blocked. Quick mode may propose that configuration step, still
+requiring plan and individual operation confirmation. Ollama service and model verification actions
+are tied to the effective loopback URL in configuration facts; an unknown endpoint blocks service and
+model changes. Model and dimension verification precede temporary service cleanup, and final
+verification relies on saved evidence rather than requiring the temporary service to remain online.
+
 ## 繁體中文
 
 ### 支援範圍與執行方式
@@ -311,3 +347,28 @@ Wizard 使用獨立的 `SUCCESS`、`INCOMPLETE`、`FAILED`、`CANCELLED` 狀態�
 
 `ActionType.SKIP` 表示計畫刻意省略某項操作。`ActionStatus.SKIPPED` 表示已考慮但沒有執行的操作；必要操作若被略過，
 只有在其關聯檢查明確記錄為已滿足時，才可符合 Installation Ready 條件。
+
+### 安裝計畫核心
+
+`setup_cli.installation.planner.plan_installation(report, repo_root, options)` 會產生結構化計畫與
+`PlanIssue`。它只讀取 repository 版本宣告（`package.json`、選用的 `.nvmrc`、
+`apps/api/pyproject.toml`），不讀取 `.env`、不執行命令，也不修改檔案或程序狀態。Planner
+會驗證 Doctor 的 17 個 Check ID；平台不支援或診斷資料缺漏、矛盾時，不會產生安裝操作。已確認的
+非秘密設定資訊由 `ConfigurationFacts` 傳入；未知設定不會被當成有效。Quick 模式會規劃缺少的必要工具，
+但不會自行選擇 Homebrew，也不代表已授權執行。Custom 模式只會在 `selected_installations` 明確包含工具時
+規劃安裝。所有操作仍須經計畫確認；敏感操作另需 `ConfirmationType.INDIVIDUAL`。
+
+操作使用穩定 ID，並依依賴關係產生確定順序。Ollama 模型下載必須依賴成功完成、針對相同模型的新鮮
+`VERIFY` 探測，且證據明確指出模型不存在；探測成功與模型條件已滿足是不同語意。`PlanningResult.is_executable`
+是衍生閘門，空計畫、不支援平台或有阻擋問題時會拒絕執行，但不代表已取得授權。每個變更操作都依賴
+平台與 Bootstrap 驗證。未來 Executor 必須檢查此閘門，並另外要求使用者確認。暫時服務清理必須有本次流程
+取得服務所有權的明確證據，並採用「依賴操作完成即可」的語意，避免後續失敗阻止清理。
+這些欄位是未來 Executor 的契約，不會執行操作或授予執行權限。計畫包含 Widget 建置／驗證及
+Installation Ready 最終驗證，但不宣稱 Runtime Ready。API 與 Dashboard 屬選用服務，規劃階段不會啟動。
+呼叫端明確確認有效設定不存在時，預設聊天模型為 `llama3`、嵌入模型為 `nomic-embed-text`，該預設嵌入模型的
+預設維度為 `768`，Ollama URL 為 `http://localhost:11434`。自訂嵌入模型不會套用預設維度；既有自訂維度會保留。
+修改維度必須提供明確目標並要求個別確認。未知設定不會被視為缺失。既有設定及模型選擇須以結構化資訊傳入；
+除非另外明確選擇修改設定，否則會保留原值。
+Custom 模式只有在 `configure_missing_settings=True` 時才會規劃建立缺少的設定；否則保留預覽計畫並加入阻擋問題。
+Quick 模式可以提出設定建立步驟，但仍須經計畫及個別操作確認。Ollama 服務與模型驗證會綁定設定中的有效 loopback URL；
+端點未知時會阻止服務及模型變更。模型與維度驗證會排在暫時服務清理之前；最終驗證使用先前取得的證據，不要求暫時服務持續在線。

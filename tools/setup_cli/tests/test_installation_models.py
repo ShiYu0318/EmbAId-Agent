@@ -1,10 +1,14 @@
 import unittest
 
 from setup_cli.installation.models import (
+    ActionCondition,
     ActionResult,
     ActionStatus,
     ActionType,
+    ConditionEvidence,
+    ConditionOutcome,
     ConfirmationType,
+    DependencyPolicy,
     InstallAction,
     InstallationPlan,
     InstallationResult,
@@ -17,8 +21,9 @@ from setup_cli.installation.models import (
 
 def action(action_id: str, **kwargs) -> InstallAction:
     kwargs.setdefault("check_ids", (f"check.{action_id}",))
+    action_type = kwargs.pop("action_type", ActionType.VERIFY)
     return InstallAction(
-        action_id, ActionType.VERIFY, description_key="action.verify", **kwargs
+        action_id, action_type, description_key="action.verify", **kwargs
     )
 
 
@@ -56,6 +61,70 @@ class InstallationModelTests(unittest.TestCase):
                 "darwin-arm64",
                 True,
                 (action("x", depends_on=("absent",)),),
+            )
+        with self.assertRaisesRegex(ValueError, "cyclic"):
+            InstallationPlan(
+                SetupMode.QUICK,
+                "darwin-arm64",
+                True,
+                (action("a", depends_on=("b",)), action("b", depends_on=("a",))),
+            )
+
+    def test_condition_evidence_cannot_both_prove_missing_and_satisfied(self):
+        with self.assertRaisesRegex(ValueError, "cannot satisfy"):
+            ActionResult(
+                "probe",
+                ActionStatus.SUCCESS,
+                "probe.complete",
+                satisfied_check_ids=("ollama.chat_model",),
+                condition_evidence=(
+                    ConditionEvidence(
+                        "ollama.chat_model", ConditionOutcome.MISSING, "llama3"
+                    ),
+                ),
+            )
+
+    def test_valid_skipped_evidence_is_accepted_as_dependency(self):
+        probe = action("probe", action_type=ActionType.VERIFY)
+        consumer = action(
+            "consumer", action_type=ActionType.REUSE, depends_on=("probe",)
+        )
+        plan = InstallationPlan(
+            SetupMode.QUICK, "darwin-arm64", True, (probe, consumer)
+        )
+        result = InstallationResult(
+            InstallationStatus.INCOMPLETE,
+            plan,
+            (
+                ActionResult(
+                    "probe",
+                    ActionStatus.SKIPPED,
+                    "already.satisfied",
+                    satisfied_check_ids=probe.check_ids,
+                ),
+                ActionResult("consumer", ActionStatus.SUCCESS, "reused"),
+            ),
+            False,
+        )
+        self.assertEqual(result.completed_actions[0].action_id, "consumer")
+
+    def test_verify_without_satisfaction_evidence_is_not_a_dependency(self):
+        probe = action("probe", action_type=ActionType.VERIFY)
+        consumer = action(
+            "consumer", action_type=ActionType.REUSE, depends_on=("probe",)
+        )
+        plan = InstallationPlan(
+            SetupMode.QUICK, "darwin-arm64", True, (probe, consumer)
+        )
+        with self.assertRaisesRegex(ValueError, "unsatisfied dependency"):
+            InstallationResult(
+                InstallationStatus.INCOMPLETE,
+                plan,
+                (
+                    ActionResult("probe", ActionStatus.SUCCESS, "probe.done"),
+                    ActionResult("consumer", ActionStatus.SUCCESS, "reused"),
+                ),
+                False,
             )
 
     def test_action_rejects_self_dependency(self):
@@ -145,6 +214,146 @@ class InstallationModelTests(unittest.TestCase):
                 "verify", "FAILED", "verify.state", satisfied_check_ids=("check.model",)
             )
 
+    def test_conditional_actions_require_typed_fresh_model_probe_contract(self):
+        with self.assertRaisesRegex(ValueError, "guarded download"):
+            InstallAction(
+                "bad",
+                ActionType.CONFIGURE,
+                description_key="bad",
+                condition=ActionCondition.IF_CHECKS_FAIL,
+                condition_check_ids=("ollama.chat_model",),
+                condition_source_action_ids=("probe",),
+                model_name="llama3",
+            )
+        with self.assertRaisesRegex(ValueError, "successfully completed probe"):
+            ActionResult(
+                "probe",
+                ActionStatus.FAILED,
+                "probe.failed",
+                condition_evidence=(
+                    ConditionEvidence(
+                        "ollama.chat_model", ConditionOutcome.MISSING, "llama3"
+                    ),
+                ),
+            )
+        probe = InstallAction(
+            "probe",
+            ActionType.REUSE,
+            ("ollama.chat_model",),
+            description_key="probe",
+            model_name="llama3",
+        )
+        download = InstallAction(
+            "download",
+            ActionType.DOWNLOAD,
+            ("ollama.chat_model",),
+            depends_on=("probe",),
+            description_key="download",
+            condition=ActionCondition.IF_CHECKS_FAIL,
+            condition_check_ids=("ollama.chat_model",),
+            condition_source_action_ids=("probe",),
+            model_name="llama3",
+        )
+        with self.assertRaisesRegex(ValueError, "VERIFY dependencies"):
+            InstallationPlan(SetupMode.QUICK, "darwin-arm64", True, (probe, download))
+        with self.assertRaisesRegex(ValueError, "condition_check_ids must be unique"):
+            InstallAction(
+                "duplicate-condition",
+                ActionType.DOWNLOAD,
+                description_key="download",
+                condition=ActionCondition.IF_CHECKS_FAIL,
+                condition_check_ids=("ollama.chat_model", "ollama.chat_model"),
+                condition_source_action_ids=("probe",),
+                depends_on=("probe",),
+                model_name="llama3",
+            )
+
+    def test_cleanup_requires_explicit_service_ownership_and_allows_safe_skip(self):
+        start = InstallAction(
+            "start", ActionType.START_TEMPORARY_SERVICE, description_key="start"
+        )
+        stop = InstallAction(
+            "stop",
+            ActionType.STOP_TEMPORARY_SERVICE,
+            depends_on=("start",),
+            description_key="stop",
+            condition=ActionCondition.IF_ACTION_STARTED,
+            condition_action_id="start",
+            dependency_policy=DependencyPolicy.REQUIRE_COMPLETION,
+        )
+        final = action("final", check_ids=("check.final",), depends_on=("stop",))
+        plan = InstallationPlan(
+            SetupMode.QUICK, "darwin-arm64", True, (start, stop, final)
+        )
+        skipped = InstallationResult(
+            InstallationStatus.INCOMPLETE,
+            plan,
+            (
+                ActionResult(
+                    "start",
+                    ActionStatus.SUCCESS,
+                    "start.reused",
+                    owned_service_started=False,
+                ),
+                ActionResult(
+                    "stop",
+                    ActionStatus.SKIPPED,
+                    "stop.not_owned",
+                    condition_was_met=False,
+                ),
+            ),
+            False,
+        )
+        self.assertNotIn(
+            "ollama.service", skipped.action_results[1].satisfied_check_ids
+        )
+        self.assertEqual(skipped.unsatisfied_required_actions, (final,))
+        with self.assertRaisesRegex(ValueError, "ownership evidence"):
+            InstallationResult(
+                InstallationStatus.INCOMPLETE,
+                plan,
+                (
+                    ActionResult("start", ActionStatus.SUCCESS, "start.done"),
+                    ActionResult(
+                        "stop",
+                        ActionStatus.SUCCESS,
+                        "stop.done",
+                        condition_was_met=True,
+                    ),
+                ),
+                False,
+            )
+
+        ready_plan = InstallationPlan(
+            SetupMode.QUICK,
+            "darwin-arm64",
+            True,
+            (start, stop, final),
+        )
+        ready = InstallationResult(
+            InstallationStatus.SUCCESS,
+            ready_plan,
+            (
+                ActionResult(
+                    "start",
+                    ActionStatus.SUCCESS,
+                    "start.owned",
+                    owned_service_started=True,
+                ),
+                ActionResult(
+                    "stop", ActionStatus.SUCCESS, "stop.done", condition_was_met=True
+                ),
+                ActionResult(
+                    "final",
+                    ActionStatus.SUCCESS,
+                    "final.done",
+                    satisfied_check_ids=("check.final",),
+                ),
+            ),
+            True,
+        )
+        self.assertTrue(ready.installation_ready)
+
     def test_installation_result_exit_codes_and_action_groups(self):
         plan = InstallationPlan(
             SetupMode.CUSTOM, "darwin-arm64", True, (action("ok"), action("blocked"))
@@ -180,8 +389,22 @@ class InstallationModelTests(unittest.TestCase):
                 status,
                 plan,
                 (
-                    ActionResult("ok", action_status, "result.state"),
-                    ActionResult("blocked", action_status, "result.state"),
+                    ActionResult(
+                        "ok",
+                        action_status,
+                        "result.state",
+                        satisfied_check_ids=("check.ok",)
+                        if action_status == ActionStatus.SUCCESS
+                        else (),
+                    ),
+                    ActionResult(
+                        "blocked",
+                        action_status,
+                        "result.state",
+                        satisfied_check_ids=("check.blocked",)
+                        if action_status == ActionStatus.SUCCESS
+                        else (),
+                    ),
                 ),
                 ready,
                 ("runtime not verified",),
@@ -214,7 +437,12 @@ class InstallationModelTests(unittest.TestCase):
         plan = InstallationPlan(
             SetupMode.QUICK, "darwin-arm64", True, (action("verify"),)
         )
-        successful = ActionResult("verify", ActionStatus.SUCCESS, "verify.done")
+        successful = ActionResult(
+            "verify",
+            ActionStatus.SUCCESS,
+            "verify.done",
+            satisfied_check_ids=("check.verify",),
+        )
         for status in (
             InstallationStatus.INCOMPLETE,
             InstallationStatus.FAILED,
@@ -233,7 +461,14 @@ class InstallationModelTests(unittest.TestCase):
             InstallationResult(
                 InstallationStatus.SUCCESS,
                 unsupported,
-                (ActionResult("verify", ActionStatus.SUCCESS, "verify.done"),),
+                (
+                    ActionResult(
+                        "verify",
+                        ActionStatus.SUCCESS,
+                        "verify.done",
+                        satisfied_check_ids=("check.verify",),
+                    ),
+                ),
                 True,
             )
 
@@ -277,10 +512,25 @@ class InstallationModelTests(unittest.TestCase):
             "reuse.satisfied",
             satisfied_check_ids=("check.model",),
         )
-        result = InstallationResult(
-            InstallationStatus.SUCCESS, plan, (satisfied,), True
+        final_verify = action("final", check_ids=("check.final",))
+        ready_plan = InstallationPlan(
+            SetupMode.QUICK, "darwin-arm64", True, (skipped, final_verify)
         )
-        self.assertEqual(result.satisfied_actions, (satisfied,))
+        result = InstallationResult(
+            InstallationStatus.SUCCESS,
+            ready_plan,
+            (
+                satisfied,
+                ActionResult(
+                    "final",
+                    ActionStatus.SUCCESS,
+                    "verify.done",
+                    satisfied_check_ids=("check.final",),
+                ),
+            ),
+            True,
+        )
+        self.assertIn(satisfied, result.satisfied_actions)
         self.assertEqual(result.unsatisfied_required_actions, ())
 
     def test_optional_skipped_action_does_not_count_as_unsatisfied_required(self):
@@ -295,7 +545,12 @@ class InstallationModelTests(unittest.TestCase):
             InstallationStatus.INCOMPLETE,
             plan,
             (
-                ActionResult("verify", ActionStatus.SUCCESS, "done"),
+                ActionResult(
+                    "verify",
+                    ActionStatus.SUCCESS,
+                    "done",
+                    satisfied_check_ids=("check.verify",),
+                ),
                 ActionResult("optional", ActionStatus.SKIPPED, "omitted"),
             ),
             False,
@@ -336,17 +591,23 @@ class InstallationModelTests(unittest.TestCase):
         verify = InstallAction(
             "reuse", ActionType.REUSE, ("check.existing",), description_key="reuse"
         )
+        final = action("final", check_ids=("check.final",))
         optional = InstallAction(
             "optional", ActionType.INSTALL, required=False, description_key="optional"
         )
-        plan = InstallationPlan(
-            SetupMode.QUICK, "darwin-arm64", True, (verify, optional)
-        )
         result = InstallationResult(
             InstallationStatus.SUCCESS,
-            plan,
+            InstallationPlan(
+                SetupMode.QUICK, "darwin-arm64", True, (verify, final, optional)
+            ),
             (
                 ActionResult("reuse", ActionStatus.SUCCESS, "existing.verified"),
+                ActionResult(
+                    "final",
+                    ActionStatus.SUCCESS,
+                    "verify.done",
+                    satisfied_check_ids=("check.final",),
+                ),
                 ActionResult("optional", ActionStatus.FAILED, "optional.failed"),
             ),
             True,
@@ -400,12 +661,33 @@ class InstallationModelTests(unittest.TestCase):
         plan = InstallationPlan(
             SetupMode.CUSTOM, "darwin-arm64", True, (required_verify, optional_install)
         )
-        success = ActionResult("required", ActionStatus.SUCCESS, "done")
+        success = ActionResult(
+            "required",
+            ActionStatus.SUCCESS,
+            "done",
+            satisfied_check_ids=("check.required",),
+        )
+        final = action("final")
+        plan = InstallationPlan(
+            SetupMode.CUSTOM,
+            "darwin-arm64",
+            True,
+            (required_verify, final, optional_install),
+        )
+        success = ActionResult(
+            "required",
+            ActionStatus.SUCCESS,
+            "done",
+            satisfied_check_ids=("check.required",),
+        )
+        verified = ActionResult(
+            "final", ActionStatus.SUCCESS, "done", satisfied_check_ids=("check.final",)
+        )
         skipped = ActionResult("optional", ActionStatus.SKIPPED, "optional.skipped")
         result = InstallationResult(
-            InstallationStatus.SUCCESS, plan, (success, skipped), True
+            InstallationStatus.SUCCESS, plan, (success, verified, skipped), True
         )
-        self.assertEqual(result.completed_actions, (success,))
+        self.assertEqual(result.completed_actions, (success, verified))
         self.assertEqual(result.skipped_actions, (skipped,))
         self.assertEqual(result.incomplete_actions, ())
 
