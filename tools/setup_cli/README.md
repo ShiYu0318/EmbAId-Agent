@@ -150,6 +150,9 @@ An explicitly selected executable is guaranteed only for that direct invocation.
 best effort for subprocesses launched by the selected tool and cannot guarantee which transitive
 Node.js, pnpm, or other tool version it will select when versions conflict. Cross-tool conflict
 management and isolated runtime PATHs are deferred to Phase 2.5.
+Compared with the Phase 2.1 interface, `InstallerAdapter.execute()` also receives read-only results
+from this run, an expiring per-action resource-registration callback, and progress/cancellation
+contracts. Adapters must implement the current Protocol signature.
 
 Bootstrap is expected to prepare the shared isolated `tools/setup_cli/.venv` for both Doctor and
 Wizard before either is launched. It must not be triggered implicitly by Doctor. The API keeps its
@@ -160,16 +163,23 @@ must not contain credentials. Installation Ready does not mean Runtime Ready.
 The Wizard result model uses separate statuses (`SUCCESS`, `INCOMPLETE`, `FAILED`, `CANCELLED`) and
 exit codes `0`, `2`, `1`, and `130`, respectively. Exit code `0` means required setup actions reached
 Installation Ready; it does not assert that API or Dashboard services are running.
+Executor status precedence is required-operation or cleanup failure (`FAILED`), then cancellation
+(`CANCELLED`), then unsatisfied readiness conditions (`INCOMPLETE`), and finally verified readiness
+(`SUCCESS`). An optional action failure alone does not fail Installation Ready if no required action
+depends on it.
 Action descriptions, message parameters, and known limitations are intended for non-sensitive,
 user-facing display text only. Their types do not detect or redact secrets; callers must never put
 credentials, raw `.env` contents, full subprocess output, or unfiltered exception text in them.
-Future executors and serializers must sanitize process results and logs before creating display
-metadata or persisting state. The current models do not implement a general secret scrubber or
-persistent state store.
+The Executor replaces adapter result text and exceptions with stable safe result keys. The current
+models do not implement a general secret scrubber or persistent state store; future adapters and
+serializers must still sanitize process output and logs before creating display metadata or saving it.
 
 `ActionType.SKIP` means the plan intentionally omits an operation. `ActionStatus.SKIPPED` records an
 operation that was considered but not run; a required skipped operation only satisfies readiness
 when its associated checks are explicitly recorded as satisfied.
+Actions that declare typed `verification_ids` require matching
+`satisfied_verification_ids` on a successful result to satisfy readiness or a dependency. Typed
+evidence on a skipped result does not replace a fresh successful verification or build.
 
 ### Installation planning foundation
 
@@ -187,11 +197,12 @@ Actions have stable IDs and deterministic topological order. A conditional Ollam
 a fresh successful `VERIFY` action whose model-specific outcome confirms absence; probe execution
 success is separate from the model requirement being satisfied. `PlanningResult.is_executable` is a
 derived gate that rejects empty, unsupported, or blocking plans, but it is not authorization. Every
-mutation depends on platform and Bootstrap verification. A future Executor must check this gate and
-independently require user approval. Temporary service cleanup is conditional on explicit ownership
+mutation depends on platform and Bootstrap verification. The Executor checks this gate and
+independently requires user approval. Temporary service cleanup is conditional on explicit ownership
 evidence from this run and uses a completion dependency so later failure does not suppress cleanup.
-These fields define a future Executor contract; they do not execute operations or grant
-authorization. Plans include Widget build/verification and final Installation Ready verification,
+These typed actions are consumed by the Executor; planning itself does not execute operations or
+grant authorization. Bootstrap readiness is returned as typed evidence on its dedicated gate, so it
+does not add a Doctor Check ID. Plans include Widget build/verification and final Installation Ready verification,
 but do not claim Runtime Ready. The API and Dashboard services are optional and are never started.
 When the caller confirms effective configuration is absent, the planner's defaults are chat model
 `llama3`, embedding model `nomic-embed-text`, dimension `768` for that default embedding model, and
@@ -206,6 +217,41 @@ requiring plan and individual operation confirmation. Ollama service and model v
 are tied to the effective loopback URL in configuration facts; an unknown endpoint blocks service and
 model changes. Model and dimension verification precede temporary service cleanup, and final
 verification relies on saved evidence rather than requiring the temporary service to remain online.
+
+`setup_cli.installation.executor.execute_installation()` accepts a `PlanningResult`, a matching
+`ExecutionContext`, an `InstallerAdapter`, and explicit `ExecutionAuthorization`. Plan approval is
+bound to a deterministic fingerprint of that exact plan and its explicit selected tool paths and
+PATH entries; changing those selections requires renewed approval. It is not a cryptographic
+signature or proof of approver identity. A future installer may hand off a changed context only
+through an explicit, separately approved flow; this phase does not implement that handoff. The
+Executor validates the supported runtime platform, plan gates, dependencies, adapter capabilities,
+and repository identity before calling an operation. It executes synchronously and does not parse
+Doctor terminal output. Preflight checks required Doctor-check paths and typed Widget Bundle and
+Embedding Dimension verification paths; a final action cannot substitute for omitted prerequisites.
+Independent unsupported optional actions are reported as blocked without claiming they were met.
+For this phase, Final Verification evidence sources use canonical action IDs
+`ollama.service.verify`, `model.chat.final_verify`, `model.embedding.final_verify`,
+`widget.build` or `widget.verify`, and `embedding.dimension.verify`. Preflight rejects ambiguous or
+renamed required evidence sources before any operation runs. These IDs are an Executor contract,
+not an authorization mechanism.
+
+`InstallerAdapter.execute()` receives immutable `prior_results` from the current run only. Final
+verification can use these safe historical results (for example, service/model verification before
+temporary-service cleanup) without claiming that the stopped service is still online. Opaque
+resource handles and prior-run evidence are not passed through this field.
+
+An adapter must register an opaque handle immediately after this run acquires a temporary service,
+before doing later fallible work. Cleanup receives only registered handles; a successful start result
+alone does not establish ownership. Cancellation is cooperative. Callback failures stop further
+progress reporting, and callback `KeyboardInterrupt` requests cancellation while allowing owned
+cleanup to run. Cleanup receives an independent token so cancellation of ordinary work does not
+cancel cleanup. Registration callbacks expire when the start action returns; if registration fails,
+the adapter retains responsibility for the resource it has not transferred. Adapter exceptions and
+display strings are replaced with stable safe result keys. A structured finalizer attempts cleanup
+after ordinary exceptions and `KeyboardInterrupt`, but cannot guarantee cleanup after forced process
+termination, a crash, or power loss.
+This is not a system sandbox and this phase includes no real installer; future adapters remain
+responsible for safe process execution, output handling, and promptly reporting resource ownership.
 
 ## 繁體中文
 
@@ -332,6 +378,8 @@ Windows/Linux CI 只驗證可攜的單元測試。Docker、雲端 provider、完
 Ollama CLI 探測使用同一組選定環境。未提供 context 時，既有 Doctor 呼叫方式維持不變。
 明確選定的執行檔只保證直接呼叫該路徑；選定工具再透過 PATH 呼叫其他工具時，PATH 優先順序僅是盡力設定，
 無法保證間接選到預期的 Node.js、pnpm 或其他版本。跨工具版本衝突及隔離 runtime PATH 管理留待 Phase 2.5。
+相較 Phase 2.1，`InstallerAdapter.execute()` 也會接收本次執行的唯讀結果、會失效的逐操作資源登記 callback，
+以及進度與取消契約；Adapter 必須實作目前 Protocol 簽章。
 
 Bootstrap 預期先準備共用且隔離的 `tools/setup_cli/.venv`，供 Doctor 與 Wizard 使用；Doctor 不會
 隱式觸發 Bootstrap。API 繼續使用獨立的 `apps/api/.venv`。本架構不會建立 `.setup/` runtime、cache、
@@ -341,12 +389,16 @@ Installation Ready 不代表 Runtime Ready。
 Wizard 使用獨立的 `SUCCESS`、`INCOMPLETE`、`FAILED`、`CANCELLED` 狀態，對應 Exit Code 分別為
 `0`、`2`、`1`、`130`。Exit Code `0` 表示必要安裝操作已達 Installation Ready，不代表 API 或 Dashboard
 服務已啟動。
+Executor 整體狀態優先順序為必要操作或清理失敗（`FAILED`）、取消（`CANCELLED`）、必要條件仍未滿足（`INCOMPLETE`），
+最後才是驗證完成（`SUCCESS`）。單一非必要操作失敗不會自動使 Installation Ready 失敗；但若必要操作依賴它，後續操作會被阻擋。
 操作說明、訊息參數及已知限制僅供存放非敏感、面向使用者的文字。型別本身不會偵測或遮蔽秘密；呼叫端不得
-放入憑證、原始 `.env` 內容、完整子程序輸出或未篩選的例外文字。未來 Executor 與序列化程式必須先清理程序
-結果及日誌，再建立顯示資料或持久化狀態。目前資料模型不提供通用秘密清理器或持久化狀態儲存。
+放入憑證、原始 `.env` 內容、完整子程序輸出或未篩選的例外文字。Executor 會將 Adapter 結果文字與例外轉為穩定的
+安全結果鍵。目前資料模型不提供通用秘密清理器或持久化狀態儲存；未來 Adapter 與序列化程式仍須在建立顯示資料或保存前清理程序輸出與日誌。
 
 `ActionType.SKIP` 表示計畫刻意省略某項操作。`ActionStatus.SKIPPED` 表示已考慮但沒有執行的操作；必要操作若被略過，
 只有在其關聯檢查明確記錄為已滿足時，才可符合 Installation Ready 條件。
+宣告 typed `verification_ids` 的操作，必須在成功結果提供相符的 `satisfied_verification_ids`，才能滿足必要條件或依賴；
+SKIPPED 上的 typed evidence 不會取代新鮮成功的驗證或建置。
 
 ### 安裝計畫核心
 
@@ -361,9 +413,10 @@ Wizard 使用獨立的 `SUCCESS`、`INCOMPLETE`、`FAILED`、`CANCELLED` 狀態�
 操作使用穩定 ID，並依依賴關係產生確定順序。Ollama 模型下載必須依賴成功完成、針對相同模型的新鮮
 `VERIFY` 探測，且證據明確指出模型不存在；探測成功與模型條件已滿足是不同語意。`PlanningResult.is_executable`
 是衍生閘門，空計畫、不支援平台或有阻擋問題時會拒絕執行，但不代表已取得授權。每個變更操作都依賴
-平台與 Bootstrap 驗證。未來 Executor 必須檢查此閘門，並另外要求使用者確認。暫時服務清理必須有本次流程
+平台與 Bootstrap 驗證。Executor 會檢查此閘門，並另外要求使用者確認。暫時服務清理必須有本次流程
 取得服務所有權的明確證據，並採用「依賴操作完成即可」的語意，避免後續失敗阻止清理。
-這些欄位是未來 Executor 的契約，不會執行操作或授予執行權限。計畫包含 Widget 建置／驗證及
+這些型別操作由 Executor 消費；Planner 本身不會執行操作或授予執行權限。Bootstrap 就緒狀態由專屬閘門以
+型別化證據回報，不會增加 Doctor Check ID。計畫包含 Widget 建置／驗證及
 Installation Ready 最終驗證，但不宣稱 Runtime Ready。API 與 Dashboard 屬選用服務，規劃階段不會啟動。
 呼叫端明確確認有效設定不存在時，預設聊天模型為 `llama3`、嵌入模型為 `nomic-embed-text`，該預設嵌入模型的
 預設維度為 `768`，Ollama URL 為 `http://localhost:11434`。自訂嵌入模型不會套用預設維度；既有自訂維度會保留。
@@ -372,3 +425,24 @@ Installation Ready 最終驗證，但不宣稱 Runtime Ready。API 與 Dashboard
 Custom 模式只有在 `configure_missing_settings=True` 時才會規劃建立缺少的設定；否則保留預覽計畫並加入阻擋問題。
 Quick 模式可以提出設定建立步驟，但仍須經計畫及個別操作確認。Ollama 服務與模型驗證會綁定設定中的有效 loopback URL；
 端點未知時會阻止服務及模型變更。模型與維度驗證會排在暫時服務清理之前；最終驗證使用先前取得的證據，不要求暫時服務持續在線。
+
+`setup_cli.installation.executor.execute_installation()` 接收 `PlanningResult`、Repository 相符的
+`ExecutionContext`、`InstallerAdapter` 與明確的 `ExecutionAuthorization`。計畫授權綁定該份計畫及明確選定工具路徑、
+PATH 項目的確定性指紋；替換選定路徑須重新取得授權。這不是密碼學簽章，也不證明核准者身分。未來 Installer
+若要交接變更後的 context，必須採用明確且另行確認的流程；本階段尚未實作交接。Executor 會在呼叫操作前驗證
+執行平台、必要 Doctor 檢查的操作路徑、Widget Bundle 與 Embedding Dimension 型別化驗證路徑、計畫閘門、依賴、
+Adapter 能力及 Repository 身分，並以同步方式執行，不解析 Doctor 終端文字。獨立且不支援的非必要操作會明確標記阻擋，
+不會被當成已滿足。
+
+`InstallerAdapter.execute()` 可取得本次執行先前完成的唯讀 `prior_results`，供最終驗證使用清理前的服務／模型證據；
+此欄位不包含不透明資源 handle 或前次執行的證據，也不能表示已停止的服務目前仍在線。
+目前最終驗證使用標準 Action ID：`ollama.service.verify`、`model.chat.final_verify`、
+`model.embedding.final_verify`、`widget.build` 或 `widget.verify`，以及 `embedding.dimension.verify`。
+Preflight 會在任何操作前拒絕含糊或改名的必要證據來源。這是 Executor 契約，不是授權機制。
+
+Adapter 在本次流程取得暫時服務後，必須立即登記不透明資源 handle，再執行其他可能失敗的工作。清理只會收到已登記的
+handle；啟動操作回報成功本身不代表本次流程擁有服務。登記 callback 會在啟動操作返回時失效；若登記失敗，尚未移交的資源
+仍由 Adapter 負責。一般操作取消不會取消使用獨立 token 的必要清理。進度 callback 發生錯誤後會停止後續回報；
+callback 的 `KeyboardInterrupt` 會要求取消，同時仍會嘗試清理已擁有資源。Adapter 例外及顯示文字會轉為穩定且安全的結果鍵。
+Executor 會在一般例外與 `KeyboardInterrupt` 後透過結構化清理嘗試釋放資源；程序強制終止、崩潰或斷電不在保證範圍內。
+本階段不提供系統沙盒或真實安裝器；後續 Adapter 仍須負責安全執行程序、處理輸出並即時回報資源所有權。

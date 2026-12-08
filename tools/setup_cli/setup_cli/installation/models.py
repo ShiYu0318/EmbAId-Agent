@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
@@ -125,6 +126,33 @@ class ConditionEvidence:
                 raise ValueError("service_endpoint must be a loopback HTTP URL")
 
 
+@dataclass(frozen=True)
+class OwnedResource:
+    """Opaque, per-run handle registered immediately after resource acquisition."""
+
+    action_id: str
+    handle: object = field(repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        _nonempty(self.action_id, "action_id")
+        if self.handle is None:
+            raise ValueError("owned resource handle must not be None")
+
+
+class CancellationToken:
+    """Cooperative cancellation signal shared with synchronous adapters."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    def cancel(self) -> None:
+        self._event.set()
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._event.is_set()
+
+
 class WizardExitCode(IntEnum):
     SUCCESS = 0
     FAILED = 1
@@ -168,6 +196,7 @@ class InstallAction:
     dependency_policy: DependencyPolicy = DependencyPolicy.REQUIRE_SUCCESS
     model_name: str | None = field(default=None, repr=False)
     service_endpoint: str | None = None
+    verification_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _nonempty(self.action_id, "action_id")
@@ -184,6 +213,7 @@ class InstallAction:
             "depends_on",
             "condition_check_ids",
             "condition_source_action_ids",
+            "verification_ids",
         ):
             values = getattr(self, name)
             if any(not isinstance(value, str) for value in values):
@@ -210,6 +240,18 @@ class InstallAction:
             )
         if len(set(self.check_ids)) != len(self.check_ids):
             raise ValueError("check_ids must be unique")
+        if len(set(self.verification_ids)) != len(self.verification_ids) or any(
+            not isinstance(value, str) or not value.strip()
+            for value in self.verification_ids
+        ):
+            raise ValueError("verification_ids must be unique non-empty strings")
+        if self.verification_ids and self.action_type not in {
+            ActionType.VERIFY,
+            ActionType.BUILD,
+        }:
+            raise ValueError(
+                "only verification or build actions may declare verification IDs"
+            )
         if len(set(self.depends_on)) != len(self.depends_on):
             raise ValueError("depends_on must be unique")
         if self.action_id in self.depends_on:
@@ -385,7 +427,252 @@ class InstallationPlan:
                             "conditional checks must come from VERIFY dependencies"
                         )
         topological_actions(actions)
+        starts = {
+            action.action_id: action
+            for action in actions
+            if action.action_type == ActionType.START_TEMPORARY_SERVICE
+        }
+        cleanups: dict[str, list[InstallAction]] = {key: [] for key in starts}
+        for action in actions:
+            if action.action_type == ActionType.STOP_TEMPORARY_SERVICE:
+                if action.condition_action_id not in starts:
+                    raise ValueError("cleanup must pair with a planned service start")
+                cleanups[action.condition_action_id].append(action)
+                if not action.required:
+                    raise ValueError("temporary service cleanup must be required")
+        if any(len(items) != 1 for items in cleanups.values()):
+            raise ValueError(
+                "each temporary service start requires exactly one cleanup"
+            )
+        by_id = {action.action_id: action for action in actions}
+        for paired in cleanups.values():
+            cleanup = paired[0]
+            ancestors: set[str] = set()
+            pending = list(cleanup.depends_on)
+            while pending:
+                current = pending.pop()
+                if current in ancestors:
+                    continue
+                ancestors.add(current)
+                pending.extend(by_id[current].depends_on)
+            service_actions = {
+                action.action_id
+                for action in actions
+                if action.required
+                and action.service_endpoint is not None
+                and action.action_type != ActionType.STOP_TEMPORARY_SERVICE
+            }
+            if not service_actions <= ancestors:
+                raise ValueError(
+                    "cleanup must follow all required service-dependent actions"
+                )
         object.__setattr__(self, "actions", actions)
+
+
+def validate_installation_capabilities(
+    plan: InstallationPlan,
+    required_check_ids: tuple[str, ...],
+    required_verification_ids: tuple[str, ...] = (
+        "widget.bundle",
+        "embedding.dimension",
+    ),
+) -> tuple[str, ...]:
+    """Return structural omissions that make Installation Ready unverifiable.
+
+    Shared by Planner and Executor. This validates declared paths only; it does
+    not claim that a tool, setting, model, bundle, or dimension was verified.
+    """
+    actions = {action.action_id: action for action in plan.actions}
+    final = actions.get("installation.verify")
+    if final is None or final.action_type != ActionType.VERIFY or not final.required:
+        return ("installation_verification_missing",)
+
+    def ancestors(action: InstallAction) -> set[str]:
+        found: set[str] = set()
+        pending = list(action.depends_on)
+        while pending:
+            current = pending.pop()
+            if current in found or current not in actions:
+                continue
+            found.add(current)
+            pending.extend(actions[current].depends_on)
+        return found
+
+    final_ancestors = ancestors(final)
+    issues: list[str] = []
+    suitable_types = {
+        "platform.support": {ActionType.VERIFY},
+        "tool.node": {ActionType.REUSE, ActionType.INSTALL, ActionType.VERIFY},
+        "tool.pnpm": {ActionType.REUSE, ActionType.INSTALL, ActionType.VERIFY},
+        "tool.uv": {ActionType.REUSE, ActionType.INSTALL, ActionType.VERIFY},
+        "tool.python": {ActionType.REUSE, ActionType.INSTALL, ActionType.VERIFY},
+        "tool.homebrew": {ActionType.REUSE, ActionType.INSTALL, ActionType.VERIFY},
+        "ollama.installed": {ActionType.REUSE, ActionType.INSTALL, ActionType.VERIFY},
+        "dependencies.frontend": {ActionType.REUSE, ActionType.SYNC, ActionType.VERIFY},
+        "dependencies.api": {ActionType.REUSE, ActionType.SYNC, ActionType.VERIFY},
+        "config.env": {ActionType.REUSE, ActionType.CONFIGURE, ActionType.VERIFY},
+        "config.required": {ActionType.REUSE, ActionType.CONFIGURE, ActionType.VERIFY},
+        "config.provider": {ActionType.REUSE, ActionType.CONFIGURE, ActionType.VERIFY},
+        "ollama.service": {ActionType.REUSE, ActionType.VERIFY},
+        "ollama.chat_model": {ActionType.VERIFY},
+        "ollama.embedding_model": {ActionType.VERIFY},
+    }
+    for check_id in required_check_ids:
+        candidates = [
+            action.required
+            and action.action_id != final.action_id
+            and check_id in action.check_ids
+            and action.action_id in final_ancestors
+            and action.action_type in suitable_types.get(check_id, set())
+            for action in plan.actions
+        ]
+        if check_id not in final.check_ids or not any(candidates):
+            issues.append("installation_capability_missing")
+            break
+    for verification_id in required_verification_ids:
+        sources = [
+            action
+            for action in plan.actions
+            if action.required
+            and action.action_id != final.action_id
+            and verification_id in action.verification_ids
+            and action.action_id in final_ancestors
+        ]
+        allowed_source_ids = (
+            {"widget.build", "widget.verify"}
+            if verification_id == "widget.bundle"
+            else {"embedding.dimension.verify"}
+        )
+        if (
+            verification_id not in final.verification_ids
+            or len(sources) != 1
+            or sources[0].action_id not in allowed_source_ids
+        ):
+            issues.append("installation_verification_missing")
+            break
+    for action in plan.actions:
+        if action.action_type == ActionType.DOWNLOAD and (
+            action.condition != ActionCondition.IF_CHECKS_FAIL
+            or action.confirmation_type != ConfirmationType.INDIVIDUAL
+            or not action.model_name
+            or not action.service_endpoint
+            or not action.required
+        ):
+            issues.append("model_download_guard_invalid")
+            break
+    for check_id in ("ollama.chat_model", "ollama.embedding_model"):
+        matching_verifiers = [
+            action
+            for action in plan.actions
+            if action.required
+            and action.action_type == ActionType.VERIFY
+            and check_id in action.check_ids
+            and action.model_name
+            and action.service_endpoint
+            and action.action_id in final_ancestors
+        ]
+        if check_id in required_check_ids and not matching_verifiers:
+            issues.append("model_verification_missing")
+            continue
+        if check_id in required_check_ids and (
+            len(matching_verifiers) != 1
+            or matching_verifiers[0].action_id
+            != (
+                "model.chat.final_verify"
+                if check_id == "ollama.chat_model"
+                else "model.embedding.final_verify"
+            )
+        ):
+            issues.append("model_verification_source_ambiguous")
+            continue
+        if matching_verifiers:
+            verifier = matching_verifiers[-1]
+            lineage = ancestors(verifier)
+            service_paths = [
+                action
+                for action in plan.actions
+                if action.required
+                and action.action_type == ActionType.VERIFY
+                and "ollama.service" in action.check_ids
+                and action.service_endpoint == verifier.service_endpoint
+                and action.action_id in lineage
+            ]
+            config_paths = [
+                action
+                for action in plan.actions
+                if action.required
+                and action.action_id in lineage
+                and {"config.required", "config.provider"} <= set(action.check_ids)
+                and action.action_type
+                in {ActionType.REUSE, ActionType.CONFIGURE, ActionType.VERIFY}
+            ]
+            if not service_paths or not config_paths:
+                issues.append("model_prerequisite_missing")
+
+    def has_ancestor_check(action: InstallAction, check_id: str) -> bool:
+        return any(
+            candidate.required
+            and check_id in candidate.check_ids
+            and candidate.action_id in ancestors(action)
+            for candidate in plan.actions
+        )
+
+    for action in plan.actions:
+        if not action.required or action.action_id == final.action_id:
+            continue
+        if "tool.pnpm" in action.check_ids and not has_ancestor_check(
+            action, "tool.node"
+        ):
+            issues.append("pnpm_node_prerequisite_missing")
+        if (
+            action.action_type == ActionType.SYNC
+            and "dependencies.frontend" in action.check_ids
+            and (
+                not has_ancestor_check(action, "tool.node")
+                or not has_ancestor_check(action, "tool.pnpm")
+            )
+        ):
+            issues.append("frontend_tool_prerequisite_missing")
+        if (
+            action.action_type == ActionType.SYNC
+            and "dependencies.api" in action.check_ids
+            and (
+                not has_ancestor_check(action, "tool.uv")
+                or not has_ancestor_check(action, "tool.python")
+            )
+        ):
+            issues.append("api_tool_prerequisite_missing")
+        if "widget.bundle" in action.verification_ids:
+            if action.action_type not in {ActionType.BUILD, ActionType.VERIFY}:
+                issues.append("widget_verification_type_invalid")
+            if not all(
+                has_ancestor_check(action, check_id)
+                for check_id in ("tool.node", "tool.pnpm", "dependencies.frontend")
+            ):
+                issues.append("widget_prerequisite_missing")
+        if "embedding.dimension" in action.verification_ids:
+            if action.action_type != ActionType.VERIFY:
+                issues.append("embedding_dimension_verification_invalid")
+            same_endpoint_service = any(
+                candidate.required
+                and candidate.action_type == ActionType.VERIFY
+                and "ollama.service" in candidate.check_ids
+                and candidate.service_endpoint == action.service_endpoint
+                and candidate.action_id in ancestors(action)
+                for candidate in plan.actions
+            )
+            same_target_model = any(
+                candidate.required
+                and candidate.action_type == ActionType.VERIFY
+                and "ollama.embedding_model" in candidate.check_ids
+                and candidate.model_name
+                and candidate.service_endpoint == action.service_endpoint
+                and candidate.action_id in ancestors(action)
+                for candidate in plan.actions
+            )
+            if not same_endpoint_service or not same_target_model:
+                issues.append("embedding_dimension_prerequisite_missing")
+    return tuple(dict.fromkeys(issues))
 
 
 @dataclass(frozen=True)
@@ -409,6 +696,8 @@ class ActionResult:
     owned_service_started: bool | None = None
     error_code: str | None = None
     exit_code: int | None = None
+    bootstrap_ready: bool | None = None
+    satisfied_verification_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _nonempty(self.action_id, "action_id")
@@ -434,9 +723,32 @@ class ActionResult:
             not isinstance(self.owned_service_started, bool)
         ):
             raise TypeError("owned_service_started must be a boolean or None")
+        if self.bootstrap_ready is not None and not isinstance(
+            self.bootstrap_ready, bool
+        ):
+            raise TypeError("bootstrap_ready must be a boolean or None")
+        if self.bootstrap_ready is not None and self.status != ActionStatus.SUCCESS:
+            raise ValueError("bootstrap readiness requires a successful verification")
         _validate_params(self.message_params)
         if len(set(self.satisfied_check_ids)) != len(self.satisfied_check_ids):
             raise ValueError("satisfied_check_ids must be unique")
+        if self.satisfied_verification_ids and self.status not in {
+            ActionStatus.SUCCESS,
+            ActionStatus.SKIPPED,
+        }:
+            raise ValueError("only completed actions may satisfy verification IDs")
+        if len(set(self.satisfied_verification_ids)) != len(
+            self.satisfied_verification_ids
+        ):
+            raise ValueError("satisfied_verification_ids must be unique")
+        if any(
+            not isinstance(value, str) or not value.strip()
+            for value in self.satisfied_verification_ids
+        ):
+            raise ValueError("satisfied_verification_ids must be non-empty strings")
+        object.__setattr__(
+            self, "satisfied_verification_ids", tuple(self.satisfied_verification_ids)
+        )
         if any(
             not isinstance(check_id, str) or not check_id.strip()
             for check_id in self.satisfied_check_ids
@@ -503,8 +815,19 @@ class InstallationResult:
                 raise ValueError(
                     "service ownership evidence belongs to a temporary start action"
                 )
+            if result.bootstrap_ready is not None and (
+                action.action_id != "bootstrap.verify"
+                or action.action_type != ActionType.VERIFY
+            ):
+                raise ValueError(
+                    "bootstrap readiness evidence belongs to bootstrap.verify"
+                )
             if not set(result.satisfied_check_ids) <= set(action.check_ids):
                 raise ValueError("satisfied checks must belong to the action")
+            if not set(result.satisfied_verification_ids) <= set(
+                action.verification_ids
+            ):
+                raise ValueError("satisfied verification IDs must belong to the action")
             if (
                 action.action_type == ActionType.SKIP
                 and result.status == ActionStatus.SUCCESS
@@ -694,6 +1017,23 @@ class InstallationResult:
                 raise ValueError(
                     "successful installation requires verification evidence"
                 )
+            required_verifications = {
+                verification_id
+                for action in self.plan.actions
+                if action.required and action.action_id == "installation.verify"
+                for verification_id in action.verification_ids
+            }
+            satisfied_verifications = {
+                verification_id
+                for result in results
+                if result.action_id == "installation.verify"
+                and result.action_id in satisfied_action_ids
+                for verification_id in result.satisfied_verification_ids
+            }
+            if not required_verifications <= satisfied_verifications:
+                raise ValueError(
+                    "successful installation requires all typed verification evidence"
+                )
 
     @staticmethod
     def _satisfied_action_ids(
@@ -711,8 +1051,24 @@ class InstallationResult:
 
     @staticmethod
     def _action_satisfied(action: InstallAction, result: ActionResult) -> bool:
+        if action.action_id == "bootstrap.verify":
+            return (
+                action.action_type == ActionType.VERIFY
+                and result.status == ActionStatus.SUCCESS
+                and result.bootstrap_ready is True
+                and set(action.verification_ids)
+                <= set(result.satisfied_verification_ids)
+            )
         if result.status == ActionStatus.SUCCESS:
             if action.action_type == ActionType.SKIP:
+                return False
+            # Typed verification declarations are obligations for every
+            # successful action, including BUILD and check-less VERIFY.
+            # Probe success (including a valid MISSING model outcome) remains
+            # distinct from satisfying the condition being probed.
+            if not set(action.verification_ids) <= set(
+                result.satisfied_verification_ids
+            ):
                 return False
             if action.action_type != ActionType.VERIFY or not action.check_ids:
                 return True
@@ -741,6 +1097,15 @@ class InstallationResult:
             return True
         if result.status != ActionStatus.SKIPPED:
             return False
+        # A typed verification cannot be inferred from an ordinary skip.
+        # Only a fresh successful VERIFY/BUILD result may satisfy this contract.
+        if action.verification_ids:
+            return False
+        if action.action_type == ActionType.VERIFY and (
+            action.model_name is not None or action.service_endpoint is not None
+        ):
+            # A normal skip cannot prove a fresh endpoint/model probe occurred.
+            return False
         if action.condition != ActionCondition.ALWAYS:
             return result.condition_was_met is False
         return bool(action.check_ids) and set(action.check_ids) <= set(
@@ -754,6 +1119,10 @@ class InstallationResult:
         result: ActionResult | None,
     ) -> bool:
         if result is None:
+            return False
+        if dependency.verification_ids and not InstallationResult._action_satisfied(
+            dependency, result
+        ):
             return False
         # A condition probe can complete successfully while finding the model
         # missing. Only its guarded consumer may use that as successful probe
@@ -891,3 +1260,4 @@ class ProgressEvent:
 
 
 ProgressCallback = Callable[[ProgressEvent], None]
+ResourceRegistrationCallback = Callable[[object], None]

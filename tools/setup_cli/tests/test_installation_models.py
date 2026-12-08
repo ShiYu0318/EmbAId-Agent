@@ -70,6 +70,16 @@ class InstallationModelTests(unittest.TestCase):
                 (action("a", depends_on=("b",)), action("b", depends_on=("a",))),
             )
 
+    def test_temporary_service_start_requires_one_paired_cleanup(self):
+        start = action(
+            "temporary.start",
+            action_type=ActionType.START_TEMPORARY_SERVICE,
+            confirmation_type=ConfirmationType.INDIVIDUAL,
+            service_endpoint="http://localhost:11434",
+        )
+        with self.assertRaisesRegex(ValueError, "exactly one cleanup"):
+            InstallationPlan(SetupMode.QUICK, "darwin-arm64", True, (start,))
+
     def test_condition_evidence_cannot_both_prove_missing_and_satisfied(self):
         with self.assertRaisesRegex(ValueError, "cannot satisfy"):
             ActionResult(
@@ -126,6 +136,115 @@ class InstallationModelTests(unittest.TestCase):
                 ),
                 False,
             )
+
+    def test_typed_verification_requires_evidence_for_success_and_dependency(self):
+        widget = action(
+            "widget.build",
+            action_type=ActionType.BUILD,
+            check_ids=(),
+            verification_ids=("widget.bundle",),
+        )
+        consumer = action(
+            "installation.verify",
+            action_type=ActionType.VERIFY,
+            check_ids=(),
+            depends_on=("widget.build",),
+            verification_ids=("widget.bundle",),
+        )
+        plan = InstallationPlan(
+            SetupMode.QUICK, "darwin-arm64", True, (widget, consumer)
+        )
+        missing = ActionResult("widget.build", ActionStatus.SUCCESS, "built")
+        self.assertFalse(InstallationResult._action_satisfied(widget, missing))
+        self.assertFalse(
+            InstallationResult._dependency_satisfied(consumer, widget, missing)
+        )
+        with self.assertRaisesRegex(ValueError, "unsatisfied dependency"):
+            InstallationResult(
+                InstallationStatus.INCOMPLETE,
+                plan,
+                (
+                    missing,
+                    ActionResult(
+                        "installation.verify", ActionStatus.SUCCESS, "verified"
+                    ),
+                ),
+                False,
+            )
+
+    def test_typed_verification_skipped_is_not_fresh_satisfaction(self):
+        verify = action(
+            "widget.verify",
+            action_type=ActionType.VERIFY,
+            check_ids=(),
+            verification_ids=("widget.bundle",),
+        )
+        skipped = ActionResult(
+            "widget.verify",
+            ActionStatus.SKIPPED,
+            "widget.skipped",
+            satisfied_verification_ids=("widget.bundle",),
+        )
+        self.assertFalse(InstallationResult._action_satisfied(verify, skipped))
+
+    def test_widget_and_dimension_verifiers_require_their_typed_evidence(self):
+        for verification_id, action_type in (
+            ("widget.bundle", ActionType.BUILD),
+            ("widget.bundle", ActionType.VERIFY),
+            ("embedding.dimension", ActionType.VERIFY),
+        ):
+            with self.subTest(verification_id=verification_id, action_type=action_type):
+                verifier = action(
+                    "typed.verify",
+                    action_type=action_type,
+                    check_ids=(),
+                    verification_ids=(verification_id,),
+                )
+                self.assertFalse(
+                    InstallationResult._action_satisfied(
+                        verifier,
+                        ActionResult("typed.verify", ActionStatus.SUCCESS, "verified"),
+                    )
+                )
+
+    def test_skipped_endpoint_or_model_verification_cannot_be_satisfied(self):
+        for action_value in (
+            action(
+                "service-probe",
+                check_ids=("ollama.service",),
+                service_endpoint="http://localhost:11434",
+            ),
+            action(
+                "model-probe",
+                check_ids=("ollama.chat_model",),
+                model_name="llama3",
+            ),
+        ):
+            result = ActionResult(
+                action_value.action_id,
+                ActionStatus.SKIPPED,
+                "probe.skipped",
+                satisfied_check_ids=action_value.check_ids,
+            )
+            self.assertFalse(InstallationResult._action_satisfied(action_value, result))
+
+    def test_bootstrap_gate_requires_typed_readiness_evidence(self):
+        gate = action("bootstrap.verify", check_ids=(), action_type=ActionType.VERIFY)
+        ready = ActionResult(
+            "bootstrap.verify",
+            ActionStatus.SUCCESS,
+            "bootstrap.verified",
+            bootstrap_ready=True,
+        )
+        unknown = ActionResult(
+            "bootstrap.verify", ActionStatus.SUCCESS, "bootstrap.unknown"
+        )
+        self.assertTrue(InstallationResult._action_satisfied(gate, ready))
+        self.assertFalse(InstallationResult._action_satisfied(gate, unknown))
+        wrong_type = action(
+            "bootstrap.verify", check_ids=(), action_type=ActionType.REUSE
+        )
+        self.assertFalse(InstallationResult._action_satisfied(wrong_type, ready))
 
     def test_action_rejects_self_dependency(self):
         with self.assertRaisesRegex(ValueError, "itself"):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import tomllib
 from collections.abc import Mapping
@@ -22,6 +23,7 @@ from setup_cli.installation.models import (
     InstallationPlan,
     SetupMode,
     topological_actions,
+    validate_installation_capabilities,
 )
 
 CHECK_IDS = (
@@ -214,6 +216,7 @@ class PlanIssue:
 class PlanningResult:
     plan: InstallationPlan
     issues: tuple[PlanIssue, ...] = ()
+    repo_root: Path | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.plan, InstallationPlan):
@@ -222,6 +225,12 @@ class PlanningResult:
         if any(not isinstance(issue, PlanIssue) for issue in issues):
             raise TypeError("issues must contain PlanIssue values")
         object.__setattr__(self, "issues", issues)
+        if self.repo_root is not None:
+            object.__setattr__(
+                self,
+                "repo_root",
+                Path(os.path.abspath(os.fspath(self.repo_root))),
+            )
 
     @property
     def blocking_issues(self) -> tuple[PlanIssue, ...]:
@@ -237,14 +246,16 @@ class PlanningResult:
         )
 
 
-def _planning_result(plan: InstallationPlan, issues: list[PlanIssue]) -> PlanningResult:
+def _planning_result(
+    plan: InstallationPlan, issues: list[PlanIssue], repo_root: Path
+) -> PlanningResult:
     ordered_issues = tuple(
         sorted(
             issues,
             key=lambda issue: (issue.code, issue.check_id or "", issue.message_key),
         )
     )
-    return PlanningResult(plan, ordered_issues)
+    return PlanningResult(plan, ordered_issues, repo_root)
 
 
 def _requirements(root: Path) -> tuple[str, str, str, str | None]:
@@ -308,6 +319,7 @@ def plan_installation(
     Doctor messages are deliberately not parsed. Check IDs/status and explicit
     non-secret ``ConfigurationFacts`` are the only decision inputs.
     """
+    repo_root = Path(os.path.abspath(os.fspath(repo_root)))
     platform = report.platform
     supported = (
         platform.get("supported") is True
@@ -345,15 +357,15 @@ def plan_installation(
             )
         )
         return _planning_result(
-            InstallationPlan(options.mode, target, False, ()), issues
+            InstallationPlan(options.mode, target, False, ()), issues, repo_root
         )
     if issues:
         return _planning_result(
-            InstallationPlan(options.mode, target, True, ()), issues
+            InstallationPlan(options.mode, target, True, ()), issues, repo_root
         )
 
     try:
-        node_req, pnpm_req, python_req, node_preferred = _requirements(Path(repo_root))
+        node_req, pnpm_req, python_req, node_preferred = _requirements(repo_root)
     except (
         OSError,
         UnicodeError,
@@ -366,7 +378,7 @@ def plan_installation(
             PlanIssue("requirements_unavailable", "planner.requirements.unavailable")
         )
         return _planning_result(
-            InstallationPlan(options.mode, target, True, ()), issues
+            InstallationPlan(options.mode, target, True, ()), issues, repo_root
         )
 
     for check_id, required in (
@@ -419,7 +431,7 @@ def plan_installation(
             )
     if any(issue.blocking for issue in issues):
         return _planning_result(
-            InstallationPlan(options.mode, target, True, ()), issues
+            InstallationPlan(options.mode, target, True, ()), issues, repo_root
         )
 
     actions: list[InstallAction] = []
@@ -442,6 +454,7 @@ def plan_installation(
         params: Mapping[str, str] | None = None,
         model_name: str | None = None,
         service_endpoint: str | None = None,
+        verification_ids: tuple[str, ...] = (),
     ) -> str:
         action_id = key
         if kind in {
@@ -473,6 +486,7 @@ def plan_installation(
                 dependency_policy=dep_policy,
                 model_name=model_name,
                 service_endpoint=service_endpoint,
+                verification_ids=verification_ids,
             )
         )
         return action_id
@@ -550,7 +564,7 @@ def plan_installation(
         )
     if any(issue.blocking for issue in issues):
         return _planning_result(
-            InstallationPlan(options.mode, target, True, ()), issues
+            InstallationPlan(options.mode, target, True, ()), issues, repo_root
         )
 
     add("platform.verify", ActionType.VERIFY, ("platform.support",))
@@ -781,6 +795,7 @@ def plan_installation(
         (),
         deps=(frontend, *build_tools),
         required=True,
+        verification_ids=("widget.bundle",),
     )
     if not can_build_widget:
         issues.append(
@@ -1220,6 +1235,7 @@ def plan_installation(
         (),
         deps=tuple(dict.fromkeys(dimension_deps)),
         service_endpoint=endpoint,
+        verification_ids=("embedding.dimension",),
     )
 
     if cleanup_service is not None:
@@ -1248,6 +1264,7 @@ def plan_installation(
         ),
         deps=verify_deps,
         required=True,
+        verification_ids=("widget.bundle", "embedding.dimension"),
     )
 
     try:
@@ -1256,4 +1273,14 @@ def plan_installation(
     except ValueError:
         issues.append(PlanIssue("invalid_plan_graph", "planner.graph.invalid"))
         plan = InstallationPlan(options.mode, target, True, ())
-    return _planning_result(plan, issues)
+    if not any(issue.blocking for issue in issues):
+        for code in validate_installation_capabilities(
+            plan,
+            tuple(
+                check_id
+                for check_id in CHECK_IDS
+                if check_id not in {"tool.homebrew", "service.api", "service.frontend"}
+            ),
+        ):
+            issues.append(PlanIssue(code, f"planner.{code}"))
+    return _planning_result(plan, issues, repo_root)

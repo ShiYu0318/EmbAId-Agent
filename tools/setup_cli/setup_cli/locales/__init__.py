@@ -387,6 +387,64 @@ CATALOG = {
         "The generated action graph is invalid.",
         "產生的操作依賴圖無效。",
     ),
+    "executor.plan.blocked": (
+        "The plan has blocking issues and cannot be executed.",
+        "安裝計畫包含阻擋問題，無法執行。",
+    ),
+    "executor.plan.invalid": (
+        "The plan is empty or structurally invalid.",
+        "安裝計畫為空或結構無效。",
+    ),
+    "executor.context.mismatch": (
+        "The execution context does not match the planned repository.",
+        "執行環境與計畫指定的 Repository 不一致。",
+    ),
+    "executor.target.unsupported": (
+        "This execution target is outside the supported installer scope.",
+        "此執行目標不在安裝器支援範圍內。",
+    ),
+    "executor.adapter.unsupported": (
+        "The installer does not support this target or operation.",
+        "安裝器不支援此目標或操作。",
+    ),
+    "executor.authorization.invalid": (
+        "The required execution approval is invalid or missing.",
+        "必要的執行授權無效或缺少。",
+    ),
+    "executor.authorization.required": (
+        "Confirm this exact plan before execution.",
+        "執行前必須確認此安裝計畫。",
+    ),
+    "executor.authorization.mismatch": (
+        "The approval belongs to a different plan.",
+        "此授權對應另一份安裝計畫。",
+    ),
+    "executor.action.started": ("Operation started.", "操作已開始。"),
+    "executor.action.succeeded": ("Operation completed.", "操作已完成。"),
+    "executor.action.failed": ("Operation failed.", "操作失敗。"),
+    "executor.action.skipped": ("Operation was skipped.", "操作已略過。"),
+    "executor.action.cancelled": ("Operation was cancelled.", "操作已取消。"),
+    "executor.action.blocked": ("Operation was blocked.", "操作已阻擋。"),
+    "executor.cleanup.incomplete": (
+        "Temporary resource cleanup did not complete.",
+        "暫時資源未能完成清理。",
+    ),
+    "executor.cleanup.resource_still_owned": (
+        "This run still owns a temporary resource.",
+        "本次流程仍持有暫時資源。",
+    ),
+    "executor.progress.callback_failed": (
+        "Progress reporting stopped after a callback error.",
+        "進度回報發生錯誤，後續通知已停止。",
+    ),
+    "executor.progress.invalid_adapter_event": (
+        "An installer progress event was ignored because it was invalid.",
+        "安裝器回報的進度事件無效，已忽略。",
+    ),
+    "executor.installation_result.invalid": (
+        "Final installation evidence did not satisfy the result contract.",
+        "最終安裝證據不符合結果契約。",
+    ),
     "doctor.internal.error": (
         "Doctor could not complete diagnostics.",
         "Doctor 無法完成診斷。",
