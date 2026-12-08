@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Header, Response, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,34 +18,46 @@ router = APIRouter(prefix="/v1", tags=["api-keys"])
 KeyType = Literal["publishable", "secret", "sandbox"]
 
 
-class InvalidPublishableKey(NotFound):
-    code = "invalid_publishable_key"
+class AllowedOriginEntry(BaseModel):
+    type: Literal["website", "app"]
+    value: str
 
-    def __init__(self) -> None:
-        super().__init__("active publishable key not found for this project")
+
+def _parse_origin(value: object) -> str:
+    if isinstance(value, str):
+        return validation.allowed_origin(value)
+    entry = AllowedOriginEntry.model_validate(value)
+    if entry.type == "website":
+        return validation.website_origin(entry.value)
+    return validation.native_app_id(entry.value)
+
+
+AllowedOrigin = Annotated[
+    str, BeforeValidator(_parse_origin, json_schema_input_type=str | AllowedOriginEntry)
+]
 
 
 class ApiKeyCreate(BaseModel):
     type: KeyType
     name: str = Field(default="default", min_length=1, max_length=120)
-    allowed_origins: list[str] = Field(default_factory=list, max_length=50)
+    allowed_origins: list[AllowedOrigin] = Field(default_factory=list, max_length=50)
     rate_limit_per_minute: int | None = Field(default=None, ge=1, le=10000)
 
     @field_validator("allowed_origins")
     @classmethod
     def _normalise_origins(cls, value: list[str]) -> list[str]:
-        return validation.allowed_origins(value)
+        return list(dict.fromkeys(value))
 
 
 class ApiKeyUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    allowed_origins: list[str] | None = Field(default=None, max_length=50)
+    allowed_origins: list[AllowedOrigin] | None = Field(default=None, max_length=50)
     rate_limit_per_minute: int | None = Field(default=None, ge=1, le=10000)
 
     @field_validator("allowed_origins")
     @classmethod
     def _normalise_origins(cls, value: list[str] | None) -> list[str] | None:
-        return None if value is None else validation.allowed_origins(value)
+        return None if value is None else list(dict.fromkeys(value))
 
 
 class ApiKeyPayload(BaseModel):
