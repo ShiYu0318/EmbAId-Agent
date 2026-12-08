@@ -54,6 +54,41 @@ _INDIVIDUAL_TYPES = frozenset(
     }
 )
 _SAFE_UNITS = frozenset({"bytes", "items", "steps"})
+_SAFE_CONFIGURATION_ERRORS = frozenset(
+    {
+        "config.action_failed",
+        "config.authorization_invalid",
+        "config.backup_failed",
+        "config.backup_required",
+        "config.candidate_validation_failed",
+        "config.concurrent_modification",
+        "config.dotenv_not_safely_editable",
+        "config.embedding_dimension_choice_required",
+        "config.interpolation_conflict",
+        "config.invalid",
+        "config.jwt_secret_invalid",
+        "config.other_provider_preserved",
+        "config.post_write_validation_failed",
+        "config.process_environment_conflict",
+        "config.provider_model_association_unknown",
+        "config.preview_blocked",
+        "config.preview_expired",
+        "config.preview_plan_mismatch",
+        "config.read_failed",
+        "config.replace_failed",
+        "config.state_unconfirmed",
+        "config.unsafe_endpoint",
+        "config.unsafe_path",
+        "config.unsupported_action",
+        "config.write_failed",
+        "config.platform_unsupported",
+    }
+)
+
+
+def _adapter_failure_code(code: str | None) -> str:
+    """Preserve only reviewed, stable Configuration Manager error identifiers."""
+    return code if code in _SAFE_CONFIGURATION_ERRORS else "adapter_failed"
 
 
 @dataclass(frozen=True)
@@ -63,6 +98,7 @@ class ExecutionAuthorization:
     plan_fingerprint: str
     plan_confirmed: bool
     individually_confirmed_action_ids: frozenset[str] = frozenset()
+    configuration_preview_bindings: frozenset[tuple[str, str]] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.plan_fingerprint, str) or not re.fullmatch(
@@ -75,6 +111,15 @@ class ExecutionAuthorization:
         if any(not isinstance(item, str) or not item.strip() for item in action_ids):
             raise ValueError("individual approvals must be action IDs")
         object.__setattr__(self, "individually_confirmed_action_ids", action_ids)
+        bindings = frozenset(self.configuration_preview_bindings)
+        if any(
+            not isinstance(item, tuple)
+            or len(item) != 2
+            or any(not isinstance(value, str) or not value.strip() for value in item)
+            for item in bindings
+        ):
+            raise ValueError("configuration preview bindings must be action/id pairs")
+        object.__setattr__(self, "configuration_preview_bindings", bindings)
 
 
 def planning_fingerprint(result: PlanningResult, context: ExecutionContext) -> str:
@@ -1222,7 +1267,7 @@ def execute_installation(
                         else None,
                         bootstrap_ready=adapter_result.bootstrap_ready,
                         error_code=(
-                            "adapter_failed"
+                            _adapter_failure_code(adapter_result.error_code)
                             if safe_status == ActionStatus.FAILED
                             else "adapter_cancelled"
                             if safe_status == ActionStatus.CANCELLED

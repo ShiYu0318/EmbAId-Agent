@@ -10,8 +10,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from urllib.parse import urlsplit
 
+from setup_cli.core.http import validate_loopback_http_url
 from setup_cli.core.models import CheckResult, DoctorReport, Status
 from setup_cli.core.versions import at_least, is_prerelease
 from setup_cli.installation.models import (
@@ -50,11 +50,13 @@ DEFAULT_CHAT_MODEL = "llama3"
 DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
 DEFAULT_EMBEDDING_DIMENSION = 768
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
+_SAFE_MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}$")
 
 
 class ConfigurationState(StrEnum):
     UNKNOWN = "unknown"
     MISSING = "missing"
+    INCOMPLETE = "incomplete"
     VALID_OLLAMA = "valid_ollama"
     VALID_OTHER = "valid_other"
     INVALID = "invalid"
@@ -68,8 +70,14 @@ class ConfigurationFacts:
     chat_model: str | None = field(default=None, repr=False)
     embedding_model: str | None = field(default=None, repr=False)
     jwt_secret_validated: bool | None = None
+    jwt_secret_present: bool | None = None
+    jwt_secret_empty: bool | None = None
+    jwt_secret_from_environment: bool | None = None
+    config_file_exists: bool | None = None
     embedding_dimension: int | None = None
     ollama_base_url: str | None = None
+    chat_provider: str | None = None
+    embedding_provider: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.state, ConfigurationState):
@@ -77,6 +85,7 @@ class ConfigurationFacts:
         if self.state not in {
             ConfigurationState.UNKNOWN,
             ConfigurationState.MISSING,
+            ConfigurationState.INCOMPLETE,
             ConfigurationState.VALID_OLLAMA,
             ConfigurationState.VALID_OTHER,
             ConfigurationState.INVALID,
@@ -86,6 +95,22 @@ class ConfigurationFacts:
             self.jwt_secret_validated, bool
         ):
             raise TypeError("jwt_secret_validated must be a boolean or None")
+        if self.jwt_secret_present is not None and not isinstance(
+            self.jwt_secret_present, bool
+        ):
+            raise TypeError("jwt_secret_present must be a boolean or None")
+        if self.jwt_secret_empty is not None and not isinstance(
+            self.jwt_secret_empty, bool
+        ):
+            raise TypeError("jwt_secret_empty must be a boolean or None")
+        if self.jwt_secret_from_environment is not None and not isinstance(
+            self.jwt_secret_from_environment, bool
+        ):
+            raise TypeError("jwt_secret_from_environment must be a boolean or None")
+        if self.config_file_exists is not None and not isinstance(
+            self.config_file_exists, bool
+        ):
+            raise TypeError("config_file_exists must be a boolean or None")
         if self.embedding_dimension is not None and (
             not isinstance(self.embedding_dimension, int)
             or isinstance(self.embedding_dimension, bool)
@@ -99,29 +124,27 @@ class ConfigurationFacts:
                 len(value) > 256 or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
             ):
                 raise ValueError("model selections must be safe display identifiers")
+            if value is not None and not _SAFE_MODEL_NAME.fullmatch(value):
+                raise ValueError("model selections must be safe identifiers")
             if value is not None and (
                 PurePosixPath(value).is_absolute()
                 or PureWindowsPath(value).is_absolute()
             ):
                 raise ValueError("model selections must not be absolute local paths")
         if self.ollama_base_url is not None:
-            try:
-                parsed = urlsplit(self.ollama_base_url)
-                port = parsed.port
-                if (
-                    parsed.scheme != "http"
-                    or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
-                    or parsed.username is not None
-                    or parsed.password is not None
-                    or parsed.query
-                    or parsed.fragment
-                    or (port is not None and not 1 <= port <= 65535)
-                ):
-                    raise ValueError
-            except ValueError as exc:
+            _, error = validate_loopback_http_url(self.ollama_base_url)
+            if error is not None:
                 raise ValueError(
                     "ollama_base_url must be a credential-free loopback URL"
-                ) from exc
+                )
+        for provider in (self.chat_provider, self.embedding_provider):
+            if provider is not None and (
+                not isinstance(provider, str)
+                or not provider.strip()
+                or len(provider) > 64
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in provider)
+            ):
+                raise ValueError("provider facts must be safe identifiers")
 
 
 @dataclass(frozen=True)
@@ -140,6 +163,7 @@ class PlannerOptions:
     selected_chat_model: str | None = field(default=None, repr=False)
     selected_embedding_model: str | None = field(default=None, repr=False)
     configure_model_selection: bool = False
+    replace_invalid_jwt: bool = False
     selected_embedding_dimension: int | None = None
 
     def __post_init__(self) -> None:
@@ -161,6 +185,7 @@ class PlannerOptions:
             "prepare_temporary_ollama",
             "embedding_change_confirmed",
             "configure_model_selection",
+            "replace_invalid_jwt",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean")
@@ -307,6 +332,38 @@ def _requirements(root: Path) -> tuple[str, str, str, str | None]:
 
 
 _topological = topological_actions
+
+
+def _jwt_action(
+    config: ConfigurationFacts,
+    options: PlannerOptions,
+    issues: list[PlanIssue],
+) -> str:
+    if config.jwt_secret_validated is True:
+        return "preserve"
+    if config.jwt_secret_from_environment is True:
+        issues.append(
+            PlanIssue(
+                "jwt_environment_unverified",
+                "planner.configuration.jwt_unverified",
+                "config.required",
+            )
+        )
+        return "preserve"
+    if config.jwt_secret_present is False or config.jwt_secret_empty is True:
+        return "generate"
+    if config.jwt_secret_present is True and options.replace_invalid_jwt:
+        return "replace"
+    issues.append(
+        PlanIssue(
+            "jwt_secret_replacement_confirmation_required"
+            if config.jwt_secret_present is True
+            else "jwt_secret_state_unknown",
+            "planner.configuration.jwt_unverified",
+            "config.required",
+        )
+    )
+    return "preserve"
 
 
 def plan_installation(
@@ -503,7 +560,6 @@ def plan_installation(
                 )
             )
     config = options.configuration
-    provider = checks["config.provider"]
     service_check = checks["ollama.service"]
     if service_check.status == Status.FAIL and service_check.message_key in {
         "ollama.service.url_invalid",
@@ -514,9 +570,10 @@ def plan_installation(
                 "ollama_url_invalid", "planner.ollama.url_invalid", "ollama.service"
             )
         )
-    if (
-        provider.status == Status.WARNING and config.state != ConfigurationState.MISSING
-    ) or config.state == ConfigurationState.VALID_OTHER:
+    if config.state == ConfigurationState.VALID_OTHER or any(
+        value is not None and value != "ollama"
+        for value in (config.chat_provider, config.embedding_provider)
+    ):
         issues.append(
             PlanIssue(
                 "provider_unsupported",
@@ -538,6 +595,21 @@ def plan_installation(
                 "configuration_unknown",
                 "planner.configuration.unverified",
                 "config.required",
+            )
+        )
+
+    if config.state == ConfigurationState.INCOMPLETE and any(
+        model is not None and provider is None
+        for model, provider in (
+            (config.chat_model, config.chat_provider),
+            (config.embedding_model, config.embedding_provider),
+        )
+    ):
+        issues.append(
+            PlanIssue(
+                "provider_model_association_unknown",
+                "planner.configuration.inconsistent",
+                "config.provider",
             )
         )
     if config.state == ConfigurationState.VALID_OLLAMA and (
@@ -842,7 +914,10 @@ def plan_installation(
                     )
                 )
 
-    selected_model_changed = config.state == ConfigurationState.VALID_OLLAMA and (
+    selected_model_changed = config.state in {
+        ConfigurationState.VALID_OLLAMA,
+        ConfigurationState.INCOMPLETE,
+    } and (
         (
             options.selected_chat_model is not None
             and options.selected_chat_model != config.chat_model
@@ -858,14 +933,20 @@ def plan_installation(
     chat = (
         (options.selected_chat_model if use_requested_models else None)
         or config.chat_model
-        or (DEFAULT_CHAT_MODEL if config.state == ConfigurationState.MISSING else None)
+        or (
+            DEFAULT_CHAT_MODEL
+            if config.state
+            in {ConfigurationState.MISSING, ConfigurationState.INCOMPLETE}
+            else None
+        )
     )
     embed = (
         (options.selected_embedding_model if use_requested_models else None)
         or config.embedding_model
         or (
             DEFAULT_EMBEDDING_MODEL
-            if config.state == ConfigurationState.MISSING
+            if config.state
+            in {ConfigurationState.MISSING, ConfigurationState.INCOMPLETE}
             else None
         )
     )
@@ -879,15 +960,29 @@ def plan_installation(
 
     # Configuration is never inferred safe from Doctor's required-field PASS.
     config_actions: tuple[str, ...] = ()
-    if (
-        config.state == ConfigurationState.VALID_OLLAMA
-        and selected_model_changed
-        and options.configure_model_selection
-    ):
-        if (
+    dimension_changed = (
+        options.selected_embedding_dimension is not None
+        and config.embedding_dimension is not None
+        and options.selected_embedding_dimension != config.embedding_dimension
+    )
+    update_valid_ollama = config.state == ConfigurationState.VALID_OLLAMA and (
+        (options.configure_model_selection and selected_model_changed)
+        or (options.embedding_change_confirmed and dimension_changed)
+    )
+    if update_valid_ollama:
+        embedding_model_changed = (
             options.selected_embedding_model is not None
             and options.selected_embedding_model != config.embedding_model
-        ):
+        )
+        if embedding_model_changed and options.selected_embedding_dimension is None:
+            issues.append(
+                PlanIssue(
+                    "embedding_dimension_choice_required",
+                    "planner.embedding.dimension_confirmation",
+                    "ollama.embedding_model",
+                )
+            )
+        if embedding_model_changed:
             issues.append(
                 PlanIssue(
                     "embedding_model_index_compatibility_unknown",
@@ -896,6 +991,18 @@ def plan_installation(
                     False,
                 )
             )
+        target_dimension = options.selected_embedding_dimension
+        if target_dimension is None:
+            target_dimension = config.embedding_dimension
+        model_params = {
+            "chat_provider": "ollama",
+            "chat_model": chat or "",
+            "embedding_provider": "ollama",
+            "embedding_model": embed or "",
+            "ollama_base_url": config.ollama_base_url or "",
+            "jwt_action": "preserve",
+            "embedding_dimension": str(target_dimension or ""),
+        }
         model_backup = add(
             "config.models.backup",
             ActionType.BACKUP,
@@ -908,11 +1015,7 @@ def plan_installation(
             ("config.required", "config.provider"),
             deps=(model_backup,),
             confirm=ConfirmationType.INDIVIDUAL,
-            params={
-                "chat_model": chat or "",
-                "embedding_model": embed or "",
-                "ollama_base_url": config.ollama_base_url or "",
-            },
+            params=model_params,
         )
         model_config_verify = add(
             "config.models.verify",
@@ -925,25 +1028,87 @@ def plan_installation(
         config.state == ConfigurationState.VALID_OLLAMA
         and config.jwt_secret_validated is True
     ):
+        reuse_params = {
+            "chat_provider": config.chat_provider or "ollama",
+            "chat_model": config.chat_model or "",
+            "embedding_provider": config.embedding_provider or "ollama",
+            "embedding_model": config.embedding_model or "",
+            "embedding_dimension": str(config.embedding_dimension or ""),
+            "ollama_base_url": config.ollama_base_url or DEFAULT_OLLAMA_BASE_URL,
+            "jwt_action": "preserve",
+        }
         config_actions = (
             add(
                 "config.reuse",
                 ActionType.REUSE,
                 ("config.env", "config.required", "config.provider"),
+                params=reuse_params,
             ),
         )
-    elif config.state == ConfigurationState.MISSING:
+    elif config.state in {ConfigurationState.MISSING, ConfigurationState.INCOMPLETE}:
         config_params = {
+            "chat_provider": "ollama",
             "chat_model": chat or DEFAULT_CHAT_MODEL,
+            "embedding_provider": "ollama",
             "embedding_model": embed or DEFAULT_EMBEDDING_MODEL,
             "ollama_base_url": config.ollama_base_url or DEFAULT_OLLAMA_BASE_URL,
+            "jwt_action": _jwt_action(config, options, issues),
         }
         selected_dimension = options.selected_embedding_dimension
-        if config.embedding_dimension is not None:
-            config_params["embedding_dimension"] = str(config.embedding_dimension)
-        elif selected_dimension is not None:
+        dimension_choice_missing = (
+            config.embedding_dimension is None
+            and embed != DEFAULT_EMBEDDING_MODEL
+            and selected_dimension is None
+        )
+        embedding_model_changed = (
+            options.selected_embedding_model is not None
+            and config.embedding_model is not None
+            and options.selected_embedding_model != config.embedding_model
+        )
+        if dimension_choice_missing or (
+            embedding_model_changed and selected_dimension is None
+        ):
+            issues.append(
+                PlanIssue(
+                    "embedding_dimension_choice_required",
+                    "planner.embedding.dimension_confirmation",
+                    "ollama.embedding_model",
+                )
+            )
+        if (
+            config.embedding_dimension is not None
+            and selected_dimension is not None
+            and config.embedding_dimension != selected_dimension
+            and not options.embedding_change_confirmed
+        ):
+            issues.append(
+                PlanIssue(
+                    "embedding_dimension_conflict",
+                    "planner.embedding.dimension_confirmation",
+                    "ollama.embedding_model",
+                )
+            )
+        if (
+            config.embedding_dimension is not None
+            and config.embedding_model is None
+            and selected_dimension is None
+        ):
+            issues.append(
+                PlanIssue(
+                    "embedding_dimension_unknown",
+                    "planner.embedding.dimension_confirmation",
+                    "ollama.embedding_model",
+                )
+            )
+        if selected_dimension is not None and (
+            config.embedding_dimension is None
+            or config.embedding_dimension == selected_dimension
+            or options.embedding_change_confirmed
+        ):
             config_params["embedding_dimension"] = str(selected_dimension)
-        elif embed == DEFAULT_EMBEDDING_MODEL:
+        elif config.embedding_dimension is not None and not embedding_model_changed:
+            config_params["embedding_dimension"] = str(config.embedding_dimension)
+        elif config.embedding_dimension is None and embed == DEFAULT_EMBEDDING_MODEL:
             config_params["embedding_dimension"] = str(DEFAULT_EMBEDDING_DIMENSION)
         if options.mode == SetupMode.CUSTOM and not options.configure_missing_settings:
             config_verification = add(
@@ -959,11 +1124,29 @@ def plan_installation(
                     "config.required",
                 )
             )
+        elif dimension_choice_missing:
+            # Keep a blocked plan inspectable without emitting a malformed
+            # CONFIGURE action that lacks the required dimension target.
+            config_verification = add(
+                "config.verify",
+                ActionType.VERIFY,
+                ("config.env", "config.required", "config.provider"),
+            )
+            config_actions = (config_verification,)
         else:
+            backup_action = None
+            if config.config_file_exists is True:
+                backup_action = add(
+                    "config.configure.backup",
+                    ActionType.BACKUP,
+                    ("config.env",),
+                    confirm=ConfirmationType.INDIVIDUAL,
+                )
             configured = add(
                 "config.configure",
                 ActionType.CONFIGURE,
                 ("config.env", "config.required", "config.provider"),
+                deps=(backup_action,) if backup_action else (),
                 confirm=ConfirmationType.INDIVIDUAL,
                 params=config_params,
             )
@@ -1004,7 +1187,9 @@ def plan_installation(
     cleanup_service = None
     service = None
     endpoint = config.ollama_base_url or (
-        DEFAULT_OLLAMA_BASE_URL if config.state == ConfigurationState.MISSING else None
+        DEFAULT_OLLAMA_BASE_URL
+        if config.state in {ConfigurationState.MISSING, ConfigurationState.INCOMPLETE}
+        else None
     )
     model_ops: list[str] = []
     if not chat or not embed:
@@ -1164,9 +1349,29 @@ def plan_installation(
         if service_start is not None:
             cleanup_service = service_start
 
-    dimension_change_action = None
+    incomplete_embedding_model_changed = (
+        config.state == ConfigurationState.INCOMPLETE
+        and options.configure_model_selection
+        and options.selected_embedding_model is not None
+        and config.embedding_model is not None
+        and options.selected_embedding_model != config.embedding_model
+    )
+    if incomplete_embedding_model_changed:
+        issues.append(
+            PlanIssue(
+                "embedding_model_index_compatibility_unknown",
+                "planner.embedding.index_compatibility_unknown",
+                "ollama.embedding_model",
+                False,
+            )
+        )
+
     if options.selected_embedding_dimension is not None:
-        if config.state == ConfigurationState.UNKNOWN:
+        if config.state not in {
+            ConfigurationState.VALID_OLLAMA,
+            ConfigurationState.MISSING,
+            ConfigurationState.INCOMPLETE,
+        }:
             issues.append(
                 PlanIssue(
                     "embedding_configuration_unknown",
@@ -1174,9 +1379,37 @@ def plan_installation(
                     "ollama.embedding_model",
                 )
             )
-        elif config.state == ConfigurationState.MISSING:
-            # The initial config.configure action already carries this target.
-            pass
+        elif config.state in {
+            ConfigurationState.MISSING,
+            ConfigurationState.INCOMPLETE,
+        }:
+            embedding_model_changed = incomplete_embedding_model_changed
+            if (
+                not embedding_model_changed
+                and config.embedding_dimension is not None
+                and config.embedding_dimension != options.selected_embedding_dimension
+                and not options.embedding_change_confirmed
+            ):
+                issues.append(
+                    PlanIssue(
+                        "embedding_change_confirmation_required",
+                        "planner.embedding.dimension_confirmation",
+                        "ollama.embedding_model",
+                    )
+                )
+            elif (
+                not embedding_model_changed
+                and config.embedding_dimension is not None
+                and config.embedding_dimension != options.selected_embedding_dimension
+            ):
+                issues.append(
+                    PlanIssue(
+                        "embedding_index_compatibility_unknown",
+                        "planner.embedding.index_compatibility_unknown",
+                        "ollama.embedding_model",
+                        False,
+                    )
+                )
         elif config.embedding_dimension is None:
             issues.append(
                 PlanIssue(
@@ -1187,34 +1420,8 @@ def plan_installation(
             )
         elif (
             config.embedding_dimension != options.selected_embedding_dimension
-            and options.embedding_change_confirmed
+            and not options.embedding_change_confirmed
         ):
-            issues.append(
-                PlanIssue(
-                    "embedding_index_compatibility_unknown",
-                    "planner.embedding.index_compatibility_unknown",
-                    "ollama.embedding_model",
-                    False,
-                )
-            )
-            backup = add(
-                "embedding.backup",
-                ActionType.BACKUP,
-                ("config.env",),
-                deps=config_actions,
-                confirm=ConfirmationType.INDIVIDUAL,
-            )
-            dimension_change_action = add(
-                "embedding.dimension.configure",
-                ActionType.CONFIGURE,
-                (),
-                deps=(backup,),
-                confirm=ConfirmationType.INDIVIDUAL,
-                params={
-                    "embedding_dimension": str(options.selected_embedding_dimension)
-                },
-            )
-        elif config.embedding_dimension != options.selected_embedding_dimension:
             issues.append(
                 PlanIssue(
                     "embedding_change_confirmation_required",
@@ -1227,8 +1434,6 @@ def plan_installation(
         dimension_deps.append(service)
     if len(model_ops) > 1:
         dimension_deps.append(model_ops[1])
-    if dimension_change_action is not None:
-        dimension_deps.append(dimension_change_action)
     dimension_action = add(
         "embedding.dimension.verify",
         ActionType.VERIFY,

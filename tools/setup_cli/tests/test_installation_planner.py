@@ -764,11 +764,12 @@ class PlannerTests(unittest.TestCase):
             ),
         )
         by_id = {item.action_id: item for item in result.plan.actions}
-        configure = by_id["embedding.dimension.configure"]
+        configure = by_id["config.models.configure"]
         verify = by_id["embedding.dimension.verify"]
-        self.assertIn("embedding.backup", configure.depends_on)
+        self.assertIn("config.models.backup", configure.depends_on)
         self.assertTrue(verify.required)
-        self.assertIn(configure.action_id, verify.depends_on)
+        self.assertIn("config.models.verify", verify.depends_on)
+        self.assertIn(configure.action_id, by_id["config.models.verify"].depends_on)
         self.assertIn("ollama.service.verify", verify.depends_on)
         self.assertIn("model.embedding.final_verify", verify.depends_on)
 
@@ -778,6 +779,7 @@ class PlannerTests(unittest.TestCase):
             ROOT,
             ready_options(
                 selected_embedding_model="another-embed:v1",
+                selected_embedding_dimension=768,
                 configure_model_selection=True,
                 configuration=ConfigurationFacts(
                     state=ConfigurationState.VALID_OLLAMA,
@@ -801,6 +803,169 @@ class PlannerTests(unittest.TestCase):
                 for action in result.plan.actions
             )
         )
+        model_change = next(
+            action
+            for action in result.plan.actions
+            if action.action_id == "config.models.configure"
+        )
+        self.assertEqual(model_change.description_params["embedding_dimension"], "768")
+
+    def test_embedding_model_change_requires_explicit_dimension_selection(self) -> None:
+        result = plan_installation(
+            report(),
+            ROOT,
+            ready_options(
+                selected_embedding_model="another-embed:v1",
+                configure_model_selection=True,
+            ),
+        )
+        self.assertFalse(result.is_executable)
+        self.assertIn(
+            "embedding_dimension_choice_required",
+            {issue.code for issue in result.blocking_issues},
+        )
+
+    def test_missing_custom_embedding_dimension_blocks_configuration(self) -> None:
+        result = plan_installation(
+            report(
+                {
+                    "config.env": Status.WARNING,
+                    "config.required": Status.FAIL,
+                    "config.provider": Status.WARNING,
+                }
+            ),
+            ROOT,
+            ready_options(
+                configuration=ConfigurationFacts(
+                    state=ConfigurationState.MISSING,
+                    config_file_exists=False,
+                    jwt_secret_present=False,
+                    jwt_secret_empty=True,
+                ),
+                selected_embedding_model="custom-embed:v1",
+            ),
+        )
+        self.assertFalse(result.is_executable)
+        self.assertIn(
+            "embedding_dimension_choice_required",
+            {issue.code for issue in result.blocking_issues},
+        )
+        self.assertNotIn(
+            "config.configure", {action.action_id for action in result.plan.actions}
+        )
+
+    def test_explicit_custom_embedding_dimension_is_used_as_configuration_target(
+        self,
+    ) -> None:
+        result = plan_installation(
+            report(
+                {
+                    "config.env": Status.WARNING,
+                    "config.required": Status.FAIL,
+                    "config.provider": Status.WARNING,
+                }
+            ),
+            ROOT,
+            ready_options(
+                configuration=ConfigurationFacts(
+                    state=ConfigurationState.INCOMPLETE,
+                    config_file_exists=True,
+                    chat_model="llama3",
+                    chat_provider="ollama",
+                    embedding_model="custom-embed:v1",
+                    embedding_provider="ollama",
+                    jwt_secret_present=False,
+                    jwt_secret_empty=True,
+                ),
+                selected_embedding_model="custom-embed:v1",
+                selected_embedding_dimension=1024,
+            ),
+        )
+        self.assertTrue(result.is_executable)
+        action = next(
+            action
+            for action in result.plan.actions
+            if action.action_id == "config.configure"
+        )
+        self.assertEqual(
+            action.description_params["embedding_model"], "custom-embed:v1"
+        )
+        self.assertEqual(action.description_params["embedding_dimension"], "1024")
+
+    def test_default_nomic_embedding_dimension_remains_768(self) -> None:
+        result = plan_installation(
+            report(
+                {
+                    "config.env": Status.WARNING,
+                    "config.required": Status.FAIL,
+                    "config.provider": Status.WARNING,
+                }
+            ),
+            ROOT,
+            ready_options(
+                configuration=ConfigurationFacts(
+                    state=ConfigurationState.MISSING,
+                    config_file_exists=False,
+                    jwt_secret_present=False,
+                    jwt_secret_empty=True,
+                )
+            ),
+        )
+        self.assertTrue(result.is_executable)
+        action = next(
+            action
+            for action in result.plan.actions
+            if action.action_id == "config.configure"
+        )
+        self.assertEqual(
+            action.description_params["embedding_model"], "nomic-embed-text"
+        )
+        self.assertEqual(action.description_params["embedding_dimension"], "768")
+
+    def test_incomplete_embedding_model_change_warns_even_with_same_dimension(
+        self,
+    ) -> None:
+        result = plan_installation(
+            report(
+                {
+                    "config.env": Status.WARNING,
+                    "config.required": Status.FAIL,
+                    "config.provider": Status.WARNING,
+                }
+            ),
+            ROOT,
+            ready_options(
+                configuration=ConfigurationFacts(
+                    state=ConfigurationState.INCOMPLETE,
+                    config_file_exists=True,
+                    chat_model="llama3",
+                    chat_provider="ollama",
+                    embedding_model="old-embed:v1",
+                    embedding_provider="ollama",
+                    embedding_dimension=1024,
+                    jwt_secret_present=False,
+                    jwt_secret_empty=True,
+                ),
+                selected_embedding_model="new-embed:v1",
+                selected_embedding_dimension=1024,
+                configure_model_selection=True,
+            ),
+        )
+        self.assertTrue(result.is_executable)
+        self.assertTrue(
+            any(
+                issue.code == "embedding_model_index_compatibility_unknown"
+                and not issue.blocking
+                for issue in result.issues
+            )
+        )
+        action = next(
+            action
+            for action in result.plan.actions
+            if action.action_id == "config.configure"
+        )
+        self.assertEqual(action.description_params["embedding_model"], "new-embed:v1")
+        self.assertEqual(action.description_params["embedding_dimension"], "1024")
 
     def test_model_probe_download_and_final_verification_result_contract(self) -> None:
         result = plan_installation(
@@ -1229,6 +1394,14 @@ class PlannerTests(unittest.TestCase):
             ConfigurationFacts(jwt_secret_validated="yes")
         with self.assertRaises(ValueError):
             ConfigurationFacts(ollama_base_url="http://user:secret@localhost:11434")
+        with self.assertRaises(ValueError):
+            ConfigurationFacts(chat_model="model name with spaces")
+        self.assertEqual(
+            ConfigurationFacts(
+                ollama_base_url="https://localhost:11434"
+            ).ollama_base_url,
+            "https://localhost:11434",
+        )
 
 
 if __name__ == "__main__":

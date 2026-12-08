@@ -253,6 +253,72 @@ termination, a crash, or power loss.
 This is not a system sandbox and this phase includes no real installer; future adapters remain
 responsible for safe process execution, output handling, and promptly reporting resource ownership.
 
+### Configuration manager foundation
+
+`setup_cli.installation.configuration.ConfigurationManager` inspects only the context repository's
+`apps/api/.env`, returns non-secret `ConfigurationFacts`, and creates a structured preview without
+writing files or generating a JWT. It uses Doctor's parser for read-only interpretation, then
+applies stricter editability checks before a write. The editable subset permits simple assignments,
+comments, `export`, and safely closed quoted values. Malformed syntax, duplicate managed keys,
+managed interpolation, and unsupported continuations block changes. Multiline values in unmanaged
+fields may be preserved without being rewritten. A candidate edit is rejected if interpolation
+changes any unmanaged effective value. This is intentionally narrower than full `python-dotenv`
+compatibility.
+
+API defaults in `apps/api/src/config.py` describe API behavior; Wizard defaults (`ollama`, `llama3`,
+`nomic-embed-text`, 768 dimensions, and the loopback Ollama URL) apply only when preparing an
+explicit new local Ollama profile. The manager does not treat API fallback providers as a user's
+choice. Effective precedence is process environment, `.env`, then API defaults. The manager keeps a
+private process-environment snapshot; if the live environment changes before an authorized action,
+the action is blocked for reinspection. Environment values are never copied into the file. An
+environment-provided JWT may satisfy the effective configuration but is not persisted.
+The API enforces the 32-character JWT minimum at production startup; the Wizard uses that minimum
+as a stronger setup safety requirement in every environment and also rejects the known placeholder.
+
+Configuration writes are action handlers: an `InstallerAdapter` may call `execute_action()` only
+after the Executor has authorized the matching plan, individual configuration action, and preview
+snapshot binding. The manager retains a private canonical preview and target, so tampering with
+public preview fields or reusing authorization from another snapshot cannot change the write.
+BACKUP, CONFIGURE, and VERIFY are bound to their planned action identities; VERIFY compares the
+effective settings with the authorized target rather than accepting generic validity.
+Planner facts distinguish whether the `.env` file exists from whether its profile is complete.
+Changes to an existing file include a dependent BACKUP action; a missing file does not receive a
+synthetic backup, and a no-op does not create one. Model and dimension edits are represented by one
+configuration change set followed by a configuration VERIFY and the separate typed dimension
+verification. A model change requires an explicit dimension choice. An empty JWT is treated as
+missing; an invalid JWT supplied by the process environment blocks repair because it would shadow
+the file value.
+
+The first configuration target is the local Ollama profile. Valid existing providers, models,
+dimensions, endpoint and JWT are preserved; unsupported, invalid or ambiguous settings are blocked
+instead of rewritten. A missing JWT is generated only during an authorized write with
+`secrets.token_hex(32)`. Previews and results contain stable codes and safe field metadata, never
+secret values or a whole-file diff. Replacing an invalid JWT requires an explicit preview and
+individual action authorization. Embedding model or dimension changes carry index compatibility
+warnings and do not trigger index deletion, migration, or model inference. A new custom embedding
+model requires an explicit dimension; 768 applies only to the default `nomic-embed-text` pairing.
+Configuration validation does not prove the model's real dimension.
+
+For existing files, BACKUP creates a per-preview receipt tied to the repository, source snapshot,
+BACKUP action and CONFIGURE action. CONFIGURE rechecks the backup path, type, mode, identity and
+contents. Backups use random names under `.setup/backups/`; on POSIX the directories are 0700 and
+files 0600, and existing directories are not chmodded. Git ignores backups and same-directory
+`.env.setup-*` temporary files. A new config file is created without overwriting one that appeared
+concurrently. Existing files use a same-directory temporary file and atomic replace, preserving or
+tightening permissions. Failures before replace leave the original in place; a post-replace
+verification failure reports that the file may already have changed and requires fresh inspection.
+Snapshots and atomic replace reduce ordinary race hazards but cannot eliminate the final
+check-to-replace race, guarantee power-loss durability, or defend against every hostile concurrent
+filesystem operation. This is not a filesystem sandbox. Backups are retained, not automatically
+removed.
+
+Filesystem checks reject symlinked configuration/backup paths, non-regular configuration files and
+hard-linked `.env` files, and compare a private file snapshot before backup and replacement. They
+reduce accidental and common race hazards but are not a system sandbox or a guarantee against a
+malicious concurrent writer, process crash, or power loss. This phase does not validate provider
+credentials, probe actual model dimensions, migrate vector indexes, or provide full rollback.
+Process environment values remain higher priority and are never copied as secrets into `.env`.
+
 ## 繁體中文
 
 ### 支援範圍與執行方式
@@ -446,3 +512,38 @@ handle；啟動操作回報成功本身不代表本次流程擁有服務。登�
 callback 的 `KeyboardInterrupt` 會要求取消，同時仍會嘗試清理已擁有資源。Adapter 例外及顯示文字會轉為穩定且安全的結果鍵。
 Executor 會在一般例外與 `KeyboardInterrupt` 後透過結構化清理嘗試釋放資源；程序強制終止、崩潰或斷電不在保證範圍內。
 本階段不提供系統沙盒或真實安裝器；後續 Adapter 仍須負責安全執行程序、處理輸出並即時回報資源所有權。
+
+
+### 設定管理器基礎
+
+`setup_cli.installation.configuration.ConfigurationManager` 只檢查執行環境所指 Repository 的
+`apps/api/.env`，回傳不含秘密的 `ConfigurationFacts`，並建立不寫檔、不生成 JWT 的結構化預覽。
+唯讀解讀沿用 Doctor dotenv parser；寫入另採較嚴格子集：簡單指定、註解、`export` 與安全閉合的引號值。
+格式錯誤、重複受管理欄位、受管理欄位插值與不支援的續行會阻擋修改。未受管理的多行值可保留但不重寫；若編輯改變
+未受管理欄位的插值結果，也會阻擋。這不是完整 `python-dotenv` 相容實作。
+
+`apps/api/src/config.py` 的 API 預設值描述 API 行為；Wizard 預設值（Ollama、`llama3`、`nomic-embed-text`、768 維及
+loopback URL）只用於明確建立本機 Ollama profile，不會把 API fallback provider 當成使用者選擇。有效值優先順序為程序環境、
+`.env`、API 預設值。管理器保存私有程序環境快照；授權操作前環境若改變，會要求重新檢查。程序環境值不會複製進檔案，
+環境提供的 JWT 可滿足有效設定，但不會持久化。
+API 只在 production 啟動時強制 JWT 至少 32 字元；Wizard 將此長度要求套用到所有環境，並額外拒絕已知佔位值，屬於較嚴格的安裝安全政策。
+
+`InstallerAdapter` 只能在 Executor 核准相符計畫、個別設定操作及 Preview snapshot binding 後呼叫 `execute_action()`。
+管理器保存私有 canonical Preview 與目標，公開 Preview 被竄改或重用其他 snapshot 的授權都不能改變寫入內容。
+BACKUP、CONFIGURE、VERIFY 綁定計畫中的 Action 身分；VERIFY 會比對有效設定與授權目標，而不只看設定是否一般性有效。
+Planner facts 會分別表示 `.env` 是否存在及設定是否完整。修改既有檔案時，計畫會加入依賴 CONFIGURE 的 BACKUP；檔案不存在時不建立虛假備份，No-op 也不建立備份。模型與維度變更會整合為單一設定變更組，後接設定 VERIFY 及獨立的 typed dimension VERIFY。變更嵌入模型必須明確選擇維度。空 JWT 視為缺少；若無效 JWT 由程序環境提供則阻擋修復，因為它會遮蔽檔案值。
+
+首版設定目標為本機 Ollama。有效既有 Provider、模型、維度、端點及 JWT 會保留；不支援、無效或含糊的設定會被阻擋，
+不會直接重寫。缺少 JWT 時只會在已授權寫入時使用 `secrets.token_hex(32)` 生成。預覽與結果只含穩定代碼及安全欄位摘要，
+不含秘密或整檔 diff。替換無效 JWT 需要明確預覽與個別授權。Embedding 模型或維度變更會顯示索引相容性警告，不會刪除、遷移索引或執行模型推論。
+新自訂模型須明確選擇維度；768 僅適用預設 `nomic-embed-text` 組合，設定驗證不代表真實模型維度已驗證。
+
+修改既有檔案前，BACKUP 建立綁定 Repository、來源 snapshot、BACKUP 與 CONFIGURE Action 的 per-preview receipt；CONFIGURE 會重新確認備份路徑、類型、權限、身分及內容。
+備份使用 `.setup/backups/` 下隨機檔名；POSIX 目錄權限 0700、檔案 0600，不任意 chmod 既有目錄。Git 忽略備份及同目錄 `.env.setup-*` 暫存檔。
+新檔以不覆蓋同時建立檔案的方式建立；既有檔案使用同目錄暫存檔及原子替換，保留或收緊權限。替換前失敗保留原檔；替換後驗證失敗會明確表示檔案可能已變更並要求重新檢查。
+快照與原子替換可降低一般競爭風險，但無法消除最後檢查與替換間的競爭、不保證斷電耐久性，也不是檔案系統沙盒。備份會保留，不自動刪除。
+
+檔案檢查會拒絕設定檔或備份路徑的 symlink、非一般設定檔及 hard link，並在備份與替換前比對私有檔案快照。
+這些檢查可降低常見意外與競爭風險，但不是系統沙盒，也不能保證抵抗惡意並行寫入、程序崩潰或斷電。
+本階段不驗證 Provider 憑證、不探測實際模型維度、不遷移向量索引，也不提供完整回復機制。程序環境仍優先於 `.env`，
+且其中的秘密不會複製到設定檔。

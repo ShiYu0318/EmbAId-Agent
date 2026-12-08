@@ -46,16 +46,27 @@ def read_env(
 ) -> dict[str, str] | None:
     """Read effective string settings without importing API dependencies or exposing values."""
     process_env = os.environ if environ is None else environ
-    if not path.exists():
-        file_values: dict[str, str] = {}
-        dotenv_variables: dict[str, str] = {}
-    else:
+    if path.exists():
         try:
             if not path.is_file():
                 return None
             lines = path.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeError):
             return None
+        return parse_env_text("\n".join(lines), process_env)
+    return parse_env_text("", process_env)
+
+
+def parse_env_text(
+    text: str, process_env: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """Parse dotenv text with the Doctor's supported semantics and env precedence."""
+    process_env = os.environ if process_env is None else process_env
+    lines = text.splitlines()
+    if not text:
+        file_values: dict[str, str] = {}
+        dotenv_variables: dict[str, str] = {}
+    else:
         file_values = {}
         dotenv_variables = {}
         index = 0
