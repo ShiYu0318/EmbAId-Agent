@@ -469,6 +469,23 @@ class InstallationExecutorTests(unittest.TestCase):
         )
         self.assertEqual(node_result.status, ActionStatus.BLOCKED)
 
+    def test_ollama_homebrew_install_requires_individual_authorization(self):
+        planned = self.make_plan(doctor_report(**{"ollama.installed": Status.FAIL}))
+        context = ExecutionContext(ROOT)
+        auth = ExecutionAuthorization(
+            planning_fingerprint(planned, context), True, frozenset()
+        )
+        result, adapter = self.run_plan(planned, FakeInstaller(), auth, context=context)
+        self.assertEqual(adapter.calls, [])
+        install = next(
+            item for item in planned.plan.actions if item.action_id == "ollama.install"
+        )
+        self.assertEqual(install.confirmation_type, ConfirmationType.INDIVIDUAL)
+        outcome = next(
+            item for item in result.action_results if item.action_id == "ollama.install"
+        )
+        self.assertEqual(outcome.status, ActionStatus.BLOCKED)
+
     def test_healthy_real_plan_reuses_present_models_and_reaches_ready(self):
         planned = self.make_plan()
         result, adapter = self.run_plan(planned)
@@ -477,7 +494,7 @@ class InstallationExecutorTests(unittest.TestCase):
         self.assertTrue(result.installation_ready)
         self.assertNotIn("model.chat.download", adapter.calls)
         self.assertNotIn("model.embedding.download", adapter.calls)
-        self.assertIn("widget.build", adapter.final_prior_action_ids)
+        self.assertIn("widget.verify", adapter.final_prior_action_ids)
         self.assertIn("embedding.dimension.verify", adapter.final_prior_action_ids)
         self.assertIn("model.chat.final_verify", adapter.final_prior_action_ids)
 
@@ -1090,7 +1107,7 @@ class InstallationExecutorTests(unittest.TestCase):
         self.assertIn("executor.plan.invalid", result.known_limitations)
 
     def test_missing_widget_typed_evidence_blocks_final_verification(self):
-        planned = self.make_plan()
+        planned = self.make_plan(widget_bundle_present=False)
 
         class OmitsWidgetEvidence(FakeInstaller):
             def execute(self, action, context, **kwargs):
@@ -1166,8 +1183,28 @@ class InstallationExecutorTests(unittest.TestCase):
             for action in actions
         )
         forged = replace(planned, plan=replace(planned.plan, actions=actions))
-        result, adapter = self.run_plan(forged, auth=authorized(forged))
+        _result, adapter = self.run_plan(forged, auth=authorized(forged))
         self.assertEqual(adapter.calls, [])
+
+    def test_preflight_rejects_final_configuration_target_mismatch_before_actions(self):
+        planned = self.make_plan()
+        actions = tuple(
+            replace(
+                action,
+                description_params={
+                    **action.description_params,
+                    "embedding_dimension": "1024",
+                },
+            )
+            if action.action_id == "installation.verify"
+            else action
+            for action in planned.plan.actions
+        )
+        inconsistent = replace(planned, plan=replace(planned.plan, actions=actions))
+        result, adapter = self.run_plan(inconsistent)
+        self.assertNotEqual(result.status, InstallationStatus.SUCCESS)
+        self.assertEqual(adapter.calls, [])
+        self.assertIn("executor.plan.invalid", result.known_limitations)
         self.assertIn("executor.plan.invalid", result.known_limitations)
 
     def test_cleanup_uses_independent_uncancelled_token(self):

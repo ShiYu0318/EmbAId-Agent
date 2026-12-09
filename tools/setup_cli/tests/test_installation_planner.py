@@ -247,6 +247,23 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(by_id["widget.build"].action_type, ActionType.BUILD)
         self.assertIn("frontend.sync", by_id["widget.build"].depends_on)
 
+    def test_ready_widget_uses_canonical_verify_action_pair(self):
+        planning = plan_installation(
+            report(), ROOT, ready_options(widget_bundle_present=True)
+        )
+        self.assertTrue(planning.is_executable)
+        widget = next(
+            action
+            for action in planning.plan.actions
+            if "widget.bundle" in action.verification_ids
+        )
+        self.assertEqual(
+            (widget.action_id, widget.action_type), ("widget.verify", ActionType.VERIFY)
+        )
+        from setup_cli.installation.macos import MacOSInstallerAdapter
+
+        self.assertTrue(MacOSInstallerAdapter().supports_action(widget))
+
     def test_custom_mode_only_plans_explicit_tool_selections(self) -> None:
         result = plan_installation(
             report({"tool.node": Status.FAIL, "tool.pnpm": Status.FAIL}),

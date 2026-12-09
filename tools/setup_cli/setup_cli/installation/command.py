@@ -443,7 +443,15 @@ def _safe_environment(
                 "NPM_CONFIG_USERCONFIG",
                 "NPM_CONFIG_GLOBALCONFIG",
                 "UV_PROJECT_ENVIRONMENT",
+                "OLLAMA_HOST",
             }:
                 continue
             result[key] = value
     return result
+
+
+def safe_installation_environment(
+    context: ExecutionContext, additions: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """Build the same filtered child environment for an owned long-lived process."""
+    return _safe_environment(context, additions)

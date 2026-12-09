@@ -163,6 +163,7 @@ class ExecutionContext:
             "pnpm": "pnpm_path",
             "uv": "uv_path",
             "api_python": "api_python_path",
+            "ollama": "ollama_path",
         }[update.tool]
         changes = {field_name: executable}
         if update.api_venv_path is not None:

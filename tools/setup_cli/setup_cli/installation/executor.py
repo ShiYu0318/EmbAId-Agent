@@ -9,6 +9,7 @@ import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from setup_cli.core.http import validate_loopback_http_url
 from setup_cli.installation.context import ExecutionContext
 from setup_cli.installation.interfaces import InstallerAdapter
 from setup_cli.installation.models import (
@@ -54,7 +55,7 @@ _INDIVIDUAL_TYPES = frozenset(
     }
 )
 _HOMEBREW_BACKED_INSTALLS = frozenset(
-    {"node.install", "uv.install", "api_python.install"}
+    {"node.install", "uv.install", "api_python.install", "ollama.install"}
 )
 _SAFE_UNITS = frozenset({"bytes", "items", "steps"})
 _SAFE_CONFIGURATION_ERRORS = frozenset(
@@ -107,6 +108,28 @@ _SAFE_INSTALLER_ERRORS = frozenset(
         "installer.invalid_timeout",
         "installer.node_required",
         "installer.node_preference_unsupported",
+        "installer.ollama_cleanup_failed",
+        "installer.ollama_download_failed",
+        "installer.ollama_connect_timeout",
+        "installer.ollama_download_idle_timeout",
+        "installer.ollama_download_timeout",
+        "installer.ollama_download_unverified",
+        "installer.ollama_stream_cleanup_failed",
+        "installer.ollama_embedding_dimension_mismatch",
+        "installer.ollama_embedding_probe_failed",
+        "installer.embedding_dimension_mismatch",
+        "installer.embedding_probe_failed",
+        "installer.embedding_target_invalid",
+        "installer.ollama_endpoint_occupied",
+        "installer.ollama_model_missing",
+        "installer.ollama_probe_invalid",
+        "installer.ollama_service_unavailable",
+        "installer.ollama_start_failed",
+        "installer.ollama_start_timeout",
+        "installer.ollama_start_unsupported",
+        "installer.ollama_target_invalid",
+        "installer.ollama_ownership_invalid",
+        "installer.final_verification_failed",
         "installer.output_incomplete",
         "installer.pnpm_requirement_invalid",
         "installer.platform_unsupported",
@@ -168,6 +191,9 @@ def _validate_context_update(
         "api_python.verify": ("api_python", ActionType.VERIFY, "tool.python"),
         "api_python.install": ("api_python", ActionType.INSTALL, "tool.python"),
         "api.sync": ("api_python", ActionType.SYNC, "dependencies.api"),
+        "ollama.reuse": ("ollama", ActionType.REUSE, "ollama.installed"),
+        "ollama.verify": ("ollama", ActionType.VERIFY, "ollama.installed"),
+        "ollama.install": ("ollama", ActionType.INSTALL, "ollama.installed"),
     }.get(action.action_id)
     if (
         expected is None
@@ -185,6 +211,7 @@ def _validate_context_update(
             "pnpm": "pnpm_path",
             "uv": "uv_path",
             "api_python": "api_python_path",
+            "ollama": "ollama_path",
         }[update.tool]
         selected = getattr(context, field_name)
         if selected is not None and selected != update.executable:
@@ -434,6 +461,73 @@ def _preflight_error(
         )
     ):
         return "plan_gates_missing", "executor.plan.invalid"
+    target = final_gate.description_params
+    target_endpoint, endpoint_error = validate_loopback_http_url(
+        target.get("ollama_base_url", "")
+    )
+    target_dimension = target.get("embedding_dimension", "")
+    if (
+        target.get("chat_provider") != "ollama"
+        or target.get("embedding_provider") != "ollama"
+        or not target.get("chat_model")
+        or not target.get("embedding_model")
+        or endpoint_error is not None
+        or not re.fullmatch(r"[1-9][0-9]{0,5}", target_dimension)
+    ):
+        return "configuration_target_invalid", "executor.plan.invalid"
+    for action in plan.actions:
+        if action.action_id in {
+            "config.reuse",
+            "config.configure",
+            "config.models.configure",
+        }:
+            config_params = action.description_params
+            expected_config = {
+                "chat_provider": target["chat_provider"],
+                "chat_model": target["chat_model"],
+                "embedding_provider": target["embedding_provider"],
+                "embedding_model": target["embedding_model"],
+                "embedding_dimension": target_dimension,
+            }
+            # Each executable configuration target is complete; target mismatch
+            # is rejected before any mutation begins.
+            if any(
+                config_params.get(key) != value
+                for key, value in expected_config.items()
+            ):
+                return "configuration_target_invalid", "executor.plan.invalid"
+            configured_endpoint, configured_error = validate_loopback_http_url(
+                config_params.get("ollama_base_url", "")
+            )
+            if configured_error is not None or configured_endpoint != target_endpoint:
+                return "configuration_target_invalid", "executor.plan.invalid"
+        if action.action_id in {"model.chat.final_verify", "model.chat.verify"} and (
+            action.model_name != target["chat_model"]
+            or validate_loopback_http_url(action.service_endpoint or "")[0]
+            != target_endpoint
+        ):
+            return "configuration_target_invalid", "executor.plan.invalid"
+        if action.action_id in {
+            "model.embedding.final_verify",
+            "model.embedding.verify",
+        } and (
+            action.model_name != target["embedding_model"]
+            or validate_loopback_http_url(action.service_endpoint or "")[0]
+            != target_endpoint
+        ):
+            return "configuration_target_invalid", "executor.plan.invalid"
+        if action.action_id == "embedding.dimension.verify" and (
+            action.model_name != target["embedding_model"]
+            or validate_loopback_http_url(action.service_endpoint or "")[0]
+            != target_endpoint
+            or action.description_params.get("embedding_dimension") != target_dimension
+        ):
+            return "configuration_target_invalid", "executor.plan.invalid"
+        if action.action_id == "ollama.service.verify" and (
+            validate_loopback_http_url(action.service_endpoint or "")[0]
+            != target_endpoint
+        ):
+            return "configuration_target_invalid", "executor.plan.invalid"
     capability_errors = validate_installation_capabilities(plan, final_gate.check_ids)
     if capability_errors:
         return capability_errors[0], "executor.plan.invalid"
@@ -809,7 +903,19 @@ def execute_installation(
                 raise ValueError("only a temporary service start may own a resource")
             if handle is None or action.action_id in owned:
                 raise ValueError("invalid or duplicate temporary resource registration")
-            owned[action.action_id] = OwnedResource(action.action_id, handle)
+            marker = getattr(handle, "mark_registered", None)
+            try:
+                owned[action.action_id] = OwnedResource(action.action_id, handle)
+                if callable(marker):
+                    marker()
+            except BaseException:
+                # Keep registration atomic with respect to KeyboardInterrupt:
+                # either the adapter retains cleanup responsibility or the
+                # Executor has the resource, never both/neither.
+                owned.pop(action.action_id, None)
+                if callable(marker):
+                    marker(False)
+                raise
 
         def revoke() -> None:
             nonlocal active
@@ -1269,11 +1375,17 @@ def execute_installation(
                         raise ValueError("adapter returned an invalid result type")
                     if adapter_result.action_id != action.action_id:
                         raise ValueError("adapter returned a result for another action")
-                    if adapter_result.status not in {
+                    allowed_adapter_statuses = {
                         ActionStatus.SUCCESS,
                         ActionStatus.FAILED,
                         ActionStatus.CANCELLED,
+                    }
+                    if action.action_id in {
+                        "model.chat.download",
+                        "model.embedding.download",
                     }:
+                        allowed_adapter_statuses.add(ActionStatus.SKIPPED)
+                    if adapter_result.status not in allowed_adapter_statuses:
                         raise ValueError("adapter returned an invalid terminal status")
                     if adapter_result.condition_was_met is not None:
                         raise ValueError("adapter cannot decide action conditions")
@@ -1342,9 +1454,19 @@ def execute_installation(
                                     "final verification cites mismatched probe evidence"
                                 )
                     if adapter_result.condition_evidence:
-                        if action.action_type != ActionType.VERIFY:
+                        guarded_download_skip = (
+                            action.action_id
+                            in {"model.chat.download", "model.embedding.download"}
+                            and action.action_type == ActionType.DOWNLOAD
+                            and action.condition == ActionCondition.IF_CHECKS_FAIL
+                            and adapter_result.status == ActionStatus.SKIPPED
+                        )
+                        if (
+                            action.action_type != ActionType.VERIFY
+                            and not guarded_download_skip
+                        ):
                             raise ValueError(
-                                "only VERIFY may return condition evidence"
+                                "only VERIFY or guarded download skip may return condition evidence"
                             )
                         if any(
                             item.check_id not in action.check_ids
@@ -1355,6 +1477,31 @@ def execute_installation(
                             raise ValueError(
                                 "adapter returned mismatched condition evidence"
                             )
+                    result_condition_outcome = condition_outcome
+                    if adapter_result.status == ActionStatus.SKIPPED:
+                        if (
+                            action.action_id
+                            not in {"model.chat.download", "model.embedding.download"}
+                            or action.action_type != ActionType.DOWNLOAD
+                            or action.condition != ActionCondition.IF_CHECKS_FAIL
+                            or condition_outcome is not True
+                            or {
+                                item.check_id
+                                for item in adapter_result.condition_evidence
+                            }
+                            != set(action.condition_check_ids)
+                            or any(
+                                item.outcome != ConditionOutcome.PRESENT
+                                or item.model_name != action.model_name
+                                or item.service_endpoint != action.service_endpoint
+                                for item in adapter_result.condition_evidence
+                            )
+                        ):
+                            raise ValueError(
+                                "conditional download skip requires fresh matching present evidence"
+                            )
+                        # The Executor, not the Adapter, owns guard evaluation.
+                        result_condition_outcome = False
                     if (
                         action.action_type == ActionType.START_TEMPORARY_SERVICE
                         and adapter_result.status == ActionStatus.SUCCESS
@@ -1375,7 +1522,7 @@ def execute_installation(
                         satisfied_check_ids=adapter_result.satisfied_check_ids,
                         satisfied_verification_ids=adapter_result.satisfied_verification_ids,
                         condition_evidence=adapter_result.condition_evidence,
-                        condition_was_met=condition_outcome,
+                        condition_was_met=result_condition_outcome,
                         owned_service_started=action.action_id in owned
                         if action.action_type == ActionType.START_TEMPORARY_SERVICE
                         else None,

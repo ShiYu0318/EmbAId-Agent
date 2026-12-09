@@ -10,7 +10,8 @@ from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from urllib.parse import urlsplit
+
+from setup_cli.core.http import validate_loopback_http_url
 
 
 class SetupMode(StrEnum):
@@ -116,25 +117,10 @@ class ConditionEvidence:
             or any(ord(ch) < 32 or ord(ch) == 127 for ch in self.model_name)
         ):
             raise ValueError("model_name must be a safe model identifier")
-        if self.service_endpoint is not None and (
-            not isinstance(self.service_endpoint, str)
-            or len(self.service_endpoint) > 512
-            or any(ord(ch) < 32 or ord(ch) == 127 for ch in self.service_endpoint)
-        ):
-            raise ValueError("service_endpoint must be a safe HTTP URL")
         if self.service_endpoint is not None:
-            parsed = urlsplit(self.service_endpoint)
-            port = parsed.port
-            if (
-                parsed.scheme != "http"
-                or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
-                or parsed.username is not None
-                or parsed.password is not None
-                or parsed.query
-                or parsed.fragment
-                or (port is not None and not 1 <= port <= 65535)
-            ):
-                raise ValueError("service_endpoint must be a loopback HTTP URL")
+            safe, error = validate_loopback_http_url(self.service_endpoint)
+            if error is not None or safe is None:
+                raise ValueError("service_endpoint must be a loopback HTTP(S) URL")
 
 
 @dataclass(frozen=True)
@@ -174,6 +160,9 @@ class ExecutionContextUpdate:
             "api_python.verify": "api_python",
             "api_python.install": "api_python",
             "api.sync": "api_python",
+            "ollama.reuse": "ollama",
+            "ollama.verify": "ollama",
+            "ollama.install": "ollama",
         }
         if allowed.get(self.action_id) != self.tool:
             raise ValueError("context update does not match its producing action")
@@ -762,9 +751,19 @@ class ActionResult:
                 "only successful or explicitly skipped actions may satisfy checks"
             )
         if self.condition_evidence and self.status != ActionStatus.SUCCESS:
-            raise ValueError(
-                "condition evidence requires a successfully completed probe"
+            is_present_download_skip = (
+                self.status == ActionStatus.SKIPPED
+                and self.action_id
+                in {"model.chat.download", "model.embedding.download"}
+                and all(
+                    item.outcome == ConditionOutcome.PRESENT
+                    for item in self.condition_evidence
+                )
             )
+            if not is_present_download_skip:
+                raise ValueError(
+                    "condition evidence requires a successfully completed probe or a guarded download skip"
+                )
         if self.condition_was_met is not None and not isinstance(
             self.condition_was_met, bool
         ):
@@ -890,9 +889,23 @@ class InstallationResult:
             ):
                 raise ValueError("a planned skip must have SKIPPED status")
             if result.condition_evidence:
-                if action.action_type != ActionType.VERIFY:
+                is_guarded_download_skip = (
+                    action.action_id
+                    in {"model.chat.download", "model.embedding.download"}
+                    and action.action_type == ActionType.DOWNLOAD
+                    and result.status == ActionStatus.SKIPPED
+                    and action.condition == ActionCondition.IF_CHECKS_FAIL
+                    and all(
+                        item.outcome == ConditionOutcome.PRESENT
+                        for item in result.condition_evidence
+                    )
+                )
+                if (
+                    action.action_type != ActionType.VERIFY
+                    and not is_guarded_download_skip
+                ):
                     raise ValueError(
-                        "only VERIFY actions may produce condition evidence"
+                        "only probes and guarded download skips may produce condition evidence"
                     )
                 if not {item.check_id for item in result.condition_evidence} <= set(
                     action.check_ids
@@ -957,12 +970,35 @@ class InstallationResult:
                     raise ValueError(
                         "a successful conditional download requires a true guard"
                     )
+                race_evidence = {
+                    item.check_id: item for item in result.condition_evidence
+                }
+                race_present = (
+                    result.status == ActionStatus.SKIPPED
+                    and set(race_evidence) == set(action.condition_check_ids)
+                    and all(
+                        race_evidence[check_id].outcome == ConditionOutcome.PRESENT
+                        and race_evidence[check_id].model_name == action.model_name
+                        and race_evidence[check_id].service_endpoint
+                        == action.service_endpoint
+                        for check_id in action.condition_check_ids
+                    )
+                )
                 if result.status == ActionStatus.SKIPPED and (
                     result.condition_was_met is not False
-                    or any(outcome != ConditionOutcome.PRESENT for outcome in outcomes)
+                    or not (
+                        all(outcome == ConditionOutcome.PRESENT for outcome in outcomes)
+                        or (
+                            all(
+                                outcome == ConditionOutcome.MISSING
+                                for outcome in outcomes
+                            )
+                            and race_present
+                        )
+                    )
                 ):
                     raise ValueError(
-                        "a skipped download requires fresh evidence that the model is present"
+                        "a skipped download requires fresh present evidence"
                     )
             if (
                 action.action_type == ActionType.STOP_TEMPORARY_SERVICE

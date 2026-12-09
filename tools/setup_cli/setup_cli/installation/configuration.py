@@ -466,8 +466,18 @@ class ConfigurationManager:
         return not self._live_environment or dict(os.environ) == self._environ
 
     def inspect(self) -> ConfigurationInspection:
+        return self._inspect_with_environment(self._environ)
+
+    def inspect_effective_environment(self) -> ConfigurationInspection:
+        """Reinspect using this run's injected env, or the current live env snapshot."""
+        environment = dict(os.environ) if self._live_environment else self._environ
+        return self._inspect_with_environment(environment)
+
+    def _inspect_with_environment(
+        self, environment: Mapping[str, str]
+    ) -> ConfigurationInspection:
         try:
-            snapshot = self._snapshot()
+            snapshot = self._snapshot(environment)
         except ValueError:
             return ConfigurationInspection(
                 ConfigState.INVALID, _unknown_facts(), "config.invalid"
@@ -485,7 +495,7 @@ class ConfigurationManager:
         state_facts = replace(
             state_facts,
             jwt_secret_from_environment=any(
-                key.upper() == "JWT_SECRET" for key in self._environ
+                key.upper() == "JWT_SECRET" for key in environment
             ),
         )
         if state == ConfigState.MISSING:
@@ -1112,7 +1122,10 @@ class ConfigurationManager:
                 except OSError:
                     pass
 
-    def _snapshot(self) -> _Snapshot | None:
+    def _snapshot(
+        self, environment: Mapping[str, str] | None = None
+    ) -> _Snapshot | None:
+        environment = self._environ if environment is None else environment
         path = self.config_path
         api_dir = path.parent
         try:
@@ -1127,7 +1140,7 @@ class ConfigurationManager:
                 return None
             info = path.lstat()
         except FileNotFoundError:
-            parsed = _api_effective_values(parse_env_text("", self._environ))
+            parsed = _api_effective_values(parse_env_text("", environment))
             values = {key: parsed[key] for key in _CONFIG_KEYS if key in parsed}
             return _Snapshot(
                 path, False, hashlib.sha256(b"").hexdigest(), None, b"", values
@@ -1157,7 +1170,7 @@ class ConfigurationManager:
         records = _dotenv_records(text)
         if any(record[0] in _CONFIG_KEYS and "${" in record[3] for record in records):
             raise ValueError("managed setting interpolation is not safe to expose")
-        parsed = _api_effective_values(parse_env_text(text, self._environ))
+        parsed = _api_effective_values(parse_env_text(text, environment))
         values = {key: parsed[key] for key in _CONFIG_KEYS if key in parsed}
         return _Snapshot(
             path,

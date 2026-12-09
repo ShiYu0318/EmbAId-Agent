@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import ipaddress
 import os
 import platform
 import re
 import shutil
 import stat
+import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import urlsplit
 
+from setup_cli.core.http import validate_loopback_http_url
 from setup_cli.core.models import CheckResult, Status
 from setup_cli.deployments.local import (
     _api_dependencies,
@@ -26,6 +31,7 @@ from setup_cli.deployments.local import (
 from setup_cli.installation.command import (
     InstallationCommandRunner,
     InstallCommandResult,
+    safe_installation_environment,
 )
 from setup_cli.installation.configuration import (
     ConfigurationManager,
@@ -41,17 +47,29 @@ from setup_cli.installation.context import (
 from setup_cli.installation.executor import ExecutionAuthorization
 from setup_cli.installation.interfaces import InstallerAdapter
 from setup_cli.installation.models import (
+    ActionCondition,
     ActionResult,
     ActionStatus,
     ActionType,
     CancellationToken,
+    ConditionEvidence,
+    ConditionOutcome,
+    ConfirmationType,
     ExecutionContextUpdate,
     InstallAction,
     OwnedResource,
     ProgressCallback,
+    ProgressEvent,
     ResourceRegistrationCallback,
 )
-from setup_cli.installation.planner import PlanningResult
+from setup_cli.installation.ollama import (
+    OllamaHTTPClient,
+    OwnedOllamaProcess,
+    model_identity_valid,
+    model_is_present,
+    model_list_valid,
+)
+from setup_cli.installation.planner import ConfigurationState, PlanningResult
 from setup_cli.installation.requirements import read_repository_requirements
 from setup_cli.platforms.darwin import DarwinPlatformAdapter
 
@@ -86,6 +104,22 @@ _TOOL_ACTIONS = {
     "api_python.reuse": ("tool.python", "api_python", ActionType.REUSE, False),
     "api_python.verify": ("tool.python", "api_python", ActionType.VERIFY, False),
     "api_python.install": ("tool.python", "api_python", ActionType.INSTALL, True),
+    "ollama.reuse": ("ollama.installed", "ollama", ActionType.REUSE, False),
+    "ollama.verify": ("ollama.installed", "ollama", ActionType.VERIFY, False),
+    "ollama.install": ("ollama.installed", "ollama", ActionType.INSTALL, True),
+}
+_OLLAMA_ACTION_TYPES = {
+    "ollama.service.verify": ActionType.VERIFY,
+    "ollama.service.start_temp": ActionType.START_TEMPORARY_SERVICE,
+    "ollama.service.stop_temp": ActionType.STOP_TEMPORARY_SERVICE,
+    "model.chat.verify": ActionType.VERIFY,
+    "model.embedding.verify": ActionType.VERIFY,
+    "model.chat.download": ActionType.DOWNLOAD,
+    "model.embedding.download": ActionType.DOWNLOAD,
+    "model.chat.final_verify": ActionType.VERIFY,
+    "model.embedding.final_verify": ActionType.VERIFY,
+    "embedding.dimension.verify": ActionType.VERIFY,
+    "installation.verify": ActionType.VERIFY,
 }
 _CHECK_ACTION_CONTRACTS = {
     action_id: (action_type, check_id)
@@ -100,6 +134,11 @@ _CHECK_ACTION_CONTRACTS.update(
         "api.reuse": (ActionType.REUSE, "dependencies.api"),
         "api.sync": (ActionType.SYNC, "dependencies.api"),
         "api.verify": (ActionType.VERIFY, "dependencies.api"),
+        "ollama.service.verify": (ActionType.VERIFY, "ollama.service"),
+        "model.chat.verify": (ActionType.VERIFY, "ollama.chat_model"),
+        "model.embedding.verify": (ActionType.VERIFY, "ollama.embedding_model"),
+        "model.chat.final_verify": (ActionType.VERIFY, "ollama.chat_model"),
+        "model.embedding.final_verify": (ActionType.VERIFY, "ollama.embedding_model"),
     }
 )
 _ACTION_TYPES = {
@@ -138,6 +177,105 @@ _CONFIG_ACTION_IDS = frozenset(
 )
 
 
+def _validated_endpoint(value: str) -> str | None:
+    safe, error = validate_loopback_http_url(value)
+    return safe if error is None else None
+
+
+def _positive_int(value: str | None) -> int | None:
+    if value is None or not re.fullmatch(r"[1-9]\d{0,5}", value):
+        return None
+    return int(value)
+
+
+def _supports_ollama_action(action: InstallAction) -> bool:
+    expected_type = _OLLAMA_ACTION_TYPES.get(action.action_id)
+    if expected_type is None or action.action_type != expected_type:
+        return False
+    if action.action_id == "installation.verify":
+        return (
+            action.verification_ids == ("widget.bundle", "embedding.dimension")
+            and action.description_params.get("chat_provider") == "ollama"
+            and action.description_params.get("embedding_provider") == "ollama"
+            and bool(action.description_params.get("chat_model"))
+            and bool(action.description_params.get("embedding_model"))
+            and _positive_int(action.description_params.get("embedding_dimension"))
+            is not None
+            and _validated_endpoint(
+                action.description_params.get("ollama_base_url", "")
+            )
+            is not None
+        )
+    if action.action_id == "embedding.dimension.verify":
+        return (
+            not action.check_ids
+            and action.verification_ids == ("embedding.dimension",)
+            and bool(action.model_name)
+            and _validated_endpoint(action.service_endpoint or "") is not None
+            and _positive_int(action.description_params.get("embedding_dimension"))
+            is not None
+        )
+    if action.action_id == "ollama.service.stop_temp":
+        return (
+            not action.check_ids
+            and action.condition == ActionCondition.IF_ACTION_STARTED
+            and action.condition_action_id == "ollama.service.start_temp"
+            and action.service_endpoint is not None
+            and _validated_endpoint(action.service_endpoint) is not None
+        )
+    if action.action_id == "ollama.service.start_temp":
+        return (
+            action.check_ids == ("ollama.service",)
+            and action.confirmation_type == ConfirmationType.INDIVIDUAL
+            and action.service_endpoint is not None
+            and _validated_endpoint(action.service_endpoint) is not None
+        )
+    if action.action_id == "ollama.service.verify":
+        return (
+            action.check_ids == ("ollama.service",)
+            and action.service_endpoint is not None
+            and _validated_endpoint(action.service_endpoint) is not None
+        )
+    if action.action_id in {
+        "model.chat.verify",
+        "model.embedding.verify",
+        "model.chat.final_verify",
+        "model.embedding.final_verify",
+    }:
+        expected_check = (
+            "ollama.chat_model"
+            if action.action_id.startswith("model.chat")
+            else "ollama.embedding_model"
+        )
+        expected_required = action.action_id.endswith("final_verify")
+        return (
+            action.check_ids == (expected_check,)
+            and action.required is expected_required
+            and bool(action.model_name)
+            and action.service_endpoint is not None
+            and _validated_endpoint(action.service_endpoint) is not None
+        )
+    if action.action_id in {"model.chat.download", "model.embedding.download"}:
+        expected_check = (
+            "ollama.chat_model"
+            if action.action_id == "model.chat.download"
+            else "ollama.embedding_model"
+        )
+        expected_source = action.action_id.removesuffix("download") + "verify"
+        return (
+            action.check_ids == (expected_check,)
+            and action.condition == ActionCondition.IF_CHECKS_FAIL
+            and action.condition_check_ids == (expected_check,)
+            and action.condition_source_action_ids == (expected_source,)
+            and action.confirmation_type == ConfirmationType.INDIVIDUAL
+            and action.required
+            and bool(action.model_name)
+            and action.service_endpoint is not None
+            and _validated_endpoint(action.service_endpoint) is not None
+        )
+    return False
+
+
 class MacOSInstallerAdapter(InstallerAdapter):
     """Local installer for supported macOS ARM64 tool and dependency actions.
 
@@ -157,12 +295,18 @@ class MacOSInstallerAdapter(InstallerAdapter):
         configuration_preview: ConfigurationPreview | None = None,
         planning_result: PlanningResult | None = None,
         authorization: ExecutionAuthorization | None = None,
+        ollama_client: OllamaHTTPClient | None = None,
+        process_factory=None,
+        diagnostics=None,
     ) -> None:
         self._runner = runner or InstallationCommandRunner()
         self._configuration_manager = configuration_manager
         self._configuration_preview = configuration_preview
         self._planning_result = planning_result
         self._authorization = authorization
+        self._ollama = ollama_client or OllamaHTTPClient()
+        self._process_factory = process_factory or subprocess.Popen
+        self._diagnostics = diagnostics
 
     def supports(self, platform_info: dict[str, str | bool]) -> bool:
         return (
@@ -174,12 +318,15 @@ class MacOSInstallerAdapter(InstallerAdapter):
         )
 
     def supports_action(self, action: InstallAction) -> bool:
-        if action.action_id == "installation.verify":
-            return False  # Ollama/model and dimensional probes are Phase 2.6.
         if action.action_id == "homebrew.install":
             return False  # No safe CLT/privilege/bootstrap contract yet.
-        if action.action_id.startswith(("ollama.", "model.", "embedding.dimension")):
-            return False
+        if action.action_id in _OLLAMA_ACTION_TYPES:
+            return _supports_ollama_action(action)
+        if action.action_id == "installation.verify":
+            return (
+                action.action_type == ActionType.VERIFY
+                and action.verification_ids == ("widget.bundle", "embedding.dimension")
+            )
         check_contract = _CHECK_ACTION_CONTRACTS.get(action.action_id)
         if check_contract is not None:
             return (
@@ -256,7 +403,6 @@ class MacOSInstallerAdapter(InstallerAdapter):
         register_owned_resource: ResourceRegistrationCallback,
         on_progress: ProgressCallback | None = None,
     ) -> ActionResult:
-        del prior_results, owned_resources, register_owned_resource
         if not self.supports_action(action):
             return _result(action, False, "installer.unsupported_action")
         if cancellation.is_cancelled:
@@ -277,6 +423,19 @@ class MacOSInstallerAdapter(InstallerAdapter):
             )
         if action.action_id in _TOOL_ACTIONS:
             return self._tool_action(action, context, cancellation, on_progress)
+        if action.action_id.startswith(("ollama.", "model.")) or action.action_id in {
+            "embedding.dimension.verify",
+            "installation.verify",
+        }:
+            return self._ollama_action(
+                action,
+                context,
+                cancellation,
+                prior_results,
+                owned_resources,
+                register_owned_resource,
+                on_progress,
+            )
         if action.action_id.startswith("config."):
             return self._configuration_action(action)
         if action.action_id in {"frontend.reuse", "frontend.verify"}:
@@ -315,6 +474,723 @@ class MacOSInstallerAdapter(InstallerAdapter):
         )
         return result.to_action_result(action)
 
+    def _ollama_action(
+        self,
+        action: InstallAction,
+        context: ExecutionContext,
+        cancellation: CancellationToken,
+        prior_results: tuple[ActionResult, ...],
+        owned_resources: tuple[OwnedResource, ...],
+        register_owned_resource: ResourceRegistrationCallback,
+        on_progress: ProgressCallback | None,
+    ) -> ActionResult:
+        action_id = action.action_id
+        if action_id == "installation.verify":
+            return self._final_installation_verification(
+                action, context, cancellation, prior_results
+            )
+        if action_id == "embedding.dimension.verify":
+            expected = _positive_int(
+                action.description_params.get("embedding_dimension")
+            )
+            if expected is None or not action.model_name or not action.service_endpoint:
+                return _result(action, False, "installer.embedding_target_invalid")
+            if cancellation.is_cancelled:
+                return _result(action, False, "installer.cancelled", cancelled=True)
+            actual = self._ollama.embedding_dimension(
+                action.service_endpoint, action.model_name, cancellation
+            )
+            if cancellation.is_cancelled:
+                return _result(action, False, "installer.cancelled", cancelled=True)
+            if actual is None:
+                return _result(action, False, "installer.embedding_probe_failed")
+            if actual != expected:
+                return _result(action, False, "installer.embedding_dimension_mismatch")
+            return ActionResult(
+                action.action_id,
+                ActionStatus.SUCCESS,
+                "executor.action.succeeded",
+                satisfied_verification_ids=("embedding.dimension",),
+            )
+        if action_id in _TOOL_ACTIONS:
+            return self._tool_action(action, context, cancellation, on_progress)
+        if action_id in {"ollama.service.start_temp", "ollama.service.stop_temp"}:
+            return self._service_lifecycle_action(
+                action,
+                context,
+                cancellation,
+                owned_resources,
+                register_owned_resource,
+                on_progress,
+            )
+        if action_id == "ollama.service.verify":
+            response = self._ollama.tags(action.service_endpoint or "")
+            if response.state != "present":
+                return _result(
+                    action,
+                    False,
+                    {
+                        "unavailable": "installer.ollama_service_unavailable",
+                        "occupied": "installer.ollama_endpoint_occupied",
+                    }.get(response.state, "installer.ollama_probe_invalid"),
+                )
+            evidence = ConditionEvidence(
+                "ollama.service",
+                ConditionOutcome.PRESENT,
+                service_endpoint=action.service_endpoint,
+            )
+            return ActionResult(
+                action.action_id,
+                ActionStatus.SUCCESS,
+                "executor.action.succeeded",
+                satisfied_check_ids=("ollama.service",),
+                condition_evidence=(evidence,),
+            )
+        if action_id in {"model.chat.verify", "model.embedding.verify"}:
+            return self._verify_model_action(action, final=False)
+        if action_id in {"model.chat.final_verify", "model.embedding.final_verify"}:
+            return self._verify_model_action(action, final=True)
+        if action_id in {"model.chat.download", "model.embedding.download"}:
+            return self._download_model_action(action, cancellation, on_progress)
+        return _result(action, False, "installer.unsupported_action")
+
+    def _verify_model_action(
+        self, action: InstallAction, *, final: bool
+    ) -> ActionResult:
+        if (
+            not action.model_name
+            or not model_identity_valid(action.model_name)
+            or not action.service_endpoint
+        ):
+            return _result(action, False, "installer.ollama_target_invalid")
+        response = self._ollama.tags(action.service_endpoint)
+        if response.state != "present":
+            return _result(
+                action,
+                False,
+                "installer.ollama_service_unavailable"
+                if response.state == "unavailable"
+                else "installer.ollama_probe_invalid",
+            )
+        if not model_list_valid(response.models):
+            return _result(action, False, "installer.ollama_probe_invalid")
+        present = model_is_present(response.models, action.model_name)
+        outcome = ConditionOutcome.PRESENT if present else ConditionOutcome.MISSING
+        evidence = ConditionEvidence(
+            action.check_ids[0],
+            outcome,
+            model_name=action.model_name,
+            service_endpoint=action.service_endpoint,
+        )
+        if not present and final:
+            return _result(action, False, "installer.ollama_model_missing")
+        return ActionResult(
+            action.action_id,
+            ActionStatus.SUCCESS,
+            "executor.action.succeeded",
+            satisfied_check_ids=(action.check_ids if present else ()),
+            condition_evidence=(evidence,),
+        )
+
+    def _download_model_action(
+        self,
+        action: InstallAction,
+        cancellation: CancellationToken,
+        on_progress: ProgressCallback | None,
+    ) -> ActionResult:
+        if (
+            not action.model_name
+            or not model_identity_valid(action.model_name)
+            or not action.service_endpoint
+            or action.condition != ActionCondition.IF_CHECKS_FAIL
+            or action.confirmation_type != ConfirmationType.INDIVIDUAL
+        ):
+            return _result(action, False, "installer.ollama_target_invalid")
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
+        state = self._ollama.tags(action.service_endpoint)
+        if state.state != "present":
+            return _result(
+                action,
+                False,
+                "installer.ollama_service_unavailable"
+                if state.state == "unavailable"
+                else "installer.ollama_probe_invalid",
+            )
+        if not model_list_valid(state.models):
+            return _result(action, False, "installer.ollama_probe_invalid")
+        if model_is_present(state.models, action.model_name):
+            # A fresh PRESENT result means no pull occurred; preserve that fact.
+            evidence = ConditionEvidence(
+                action.condition_check_ids[0],
+                ConditionOutcome.PRESENT,
+                model_name=action.model_name,
+                service_endpoint=action.service_endpoint,
+            )
+            return ActionResult(
+                action.action_id,
+                ActionStatus.SKIPPED,
+                "executor.action.skipped",
+                condition_evidence=(evidence,),
+            )
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
+        outcome = self._ollama.pull(
+            action.service_endpoint,
+            action.model_name,
+            cancellation,
+            action.action_id,
+            on_progress,
+        )
+        if outcome == "reader_cleanup_failed":
+            return _result(action, False, "installer.ollama_stream_cleanup_failed")
+        if outcome == "cancelled":
+            return _result(action, False, "installer.cancelled", cancelled=True)
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
+        if outcome != "success":
+            return _result(
+                action,
+                False,
+                "installer.ollama_connect_timeout"
+                if outcome == "connect_timeout"
+                else "installer.ollama_download_idle_timeout"
+                if outcome == "idle_timeout"
+                else "installer.ollama_download_timeout"
+                if outcome == "overall_timeout"
+                else "installer.ollama_stream_cleanup_failed"
+                if outcome == "reader_cleanup_failed"
+                else "installer.ollama_download_failed"
+                if outcome == "failed"
+                else "installer.ollama_download_unverified",
+            )
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
+        final = self._ollama.tags(action.service_endpoint)
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
+        if final.state != "present":
+            return _result(
+                action,
+                False,
+                "installer.ollama_service_unavailable"
+                if final.state == "unavailable"
+                else "installer.ollama_probe_invalid",
+            )
+        if not model_list_valid(final.models):
+            return _result(action, False, "installer.ollama_probe_invalid")
+        if not model_is_present(final.models, action.model_name):
+            return _result(action, False, "installer.ollama_model_missing")
+        return ActionResult(
+            action.action_id,
+            ActionStatus.SUCCESS,
+            "executor.action.succeeded",
+        )
+
+    def _service_lifecycle_action(
+        self,
+        action: InstallAction,
+        context: ExecutionContext,
+        cancellation: CancellationToken,
+        owned_resources: tuple[OwnedResource, ...],
+        register_owned_resource: ResourceRegistrationCallback,
+        on_progress: ProgressCallback | None,
+    ) -> ActionResult:
+        endpoint = action.service_endpoint
+        normalized_endpoint = _validated_endpoint(endpoint or "")
+        if not endpoint or normalized_endpoint is None:
+            return _result(action, False, "installer.ollama_target_invalid")
+        if action.action_id == "ollama.service.stop_temp":
+            handle = next(
+                (
+                    item.handle
+                    for item in owned_resources
+                    if item.action_id == action.condition_action_id
+                    and isinstance(item.handle, OwnedOllamaProcess)
+                    and item.handle.registered
+                ),
+                None,
+            )
+            if (
+                handle is None
+                or not handle.registered
+                or _validated_endpoint(handle.endpoint) != normalized_endpoint
+            ):
+                return _result(action, False, "installer.ollama_ownership_invalid")
+            try:
+                from setup_cli.installation.command import _terminate_process_group
+
+                stopped = _terminate_process_group(handle.process, handle.pgid)
+            except Exception:  # noqa: BLE001 - keep cleanup errors safe
+                stopped = False
+            return _result(
+                action,
+                stopped,
+                None if stopped else "installer.ollama_cleanup_failed",
+            )
+
+        state = self._ollama.tags(normalized_endpoint)
+        if state.state == "present":
+            # Healthy service already exists; it remains user-owned.
+            return _result(action, True)
+        if state.state != "unavailable":
+            return _result(
+                action,
+                False,
+                "installer.ollama_endpoint_occupied"
+                if state.state == "occupied"
+                else "installer.ollama_probe_invalid",
+            )
+        parsed = urlsplit(normalized_endpoint)
+        # Check this before executable discovery: an unsupported target must
+        # not be obscured by an unrelated missing-tool error.
+        if (
+            parsed.scheme != "http"
+            or parsed.path not in {"", "/"}
+            or parsed.port is None
+            or parsed.port < 1
+        ):
+            return _result(action, False, "installer.ollama_start_unsupported")
+        executable = _selected_tool(context, "ollama")
+        if (
+            executable is None
+            or _inspect_tool("ollama.installed", "ollama", executable, context).status
+            != Status.PASS
+        ):
+            return _result(action, False, "installer.executable_unavailable")
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
+        # An omitted HTTP port means port 80. Ollama's default serve port is
+        # 11434, so never silently change the endpoint selected by the user.
+        host = parsed.hostname or ""
+        if not host:
+            return _result(action, False, "installer.ollama_target_invalid")
+        if ":" in host:
+            host = f"[{host}]"
+        port = parsed.port
+        process = None
+        handle = None
+        try:
+            environment = safe_installation_environment(
+                context, {"OLLAMA_HOST": f"{host}:{port}"}
+            )
+            process = self._process_factory(
+                [str(executable), "serve"],
+                cwd=context.repo_root,
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                shell=False,
+                start_new_session=True,
+            )
+            handle = OwnedOllamaProcess(process, normalized_endpoint, process.pid)
+            # Transfer ownership before readiness polling can fail or be cancelled.
+            register_owned_resource(handle)
+            handle.mark_registered()
+        except KeyboardInterrupt:
+            if process is not None and (handle is None or not handle.registered):
+                try:
+                    from setup_cli.installation.command import _terminate_process_group
+
+                    cleanup_ok = _terminate_process_group(process, process.pid)
+                except Exception:  # noqa: BLE001 - preserve safe start failure
+                    cleanup_ok = False
+                if not cleanup_ok:
+                    return _result(action, False, "installer.ollama_cleanup_failed")
+                return _result(action, False, "installer.cancelled", cancelled=True)
+            # Once registration returns, the Executor owns cleanup, including
+            # KeyboardInterrupt in the readiness phase.
+            raise
+        except Exception:  # noqa: BLE001 - no raw process details in results
+            cleanup_ok = process is None
+            if process is not None and (handle is None or not handle.registered):
+                try:
+                    from setup_cli.installation.command import _terminate_process_group
+
+                    cleanup_ok = _terminate_process_group(process, process.pid)
+                except Exception:  # noqa: BLE001 - preserve safe start failure
+                    cleanup_ok = False
+            return _result(
+                action,
+                False,
+                "installer.process_start_failed"
+                if cleanup_ok
+                else "installer.ollama_cleanup_failed",
+            )
+
+        started_at = time.monotonic()
+        deadline = started_at + 45.0
+        next_heartbeat = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            if cancellation.is_cancelled:
+                return _result(action, False, "installer.cancelled", cancelled=True)
+            if process.poll() is not None:
+                return _result(action, False, "installer.ollama_start_failed")
+            response = self._ollama.tags(normalized_endpoint)
+            now = time.monotonic()
+            # A blocking probe may cross the cancellation/deadline boundary.
+            # Check both the owned process and the deadline again before success.
+            if cancellation.is_cancelled:
+                return _result(action, False, "installer.cancelled", cancelled=True)
+            if process.poll() is not None:
+                return _result(action, False, "installer.ollama_start_failed")
+            if now >= deadline:
+                return _result(action, False, "installer.ollama_start_timeout")
+            if response.state == "present":
+                if not self._process_owns_endpoint(
+                    process, normalized_endpoint, context
+                ):
+                    return _result(action, False, "installer.ollama_ownership_invalid")
+                # The listener check itself may take time; do not accept stale
+                # readiness after cancellation, timeout, or process exit.
+                if cancellation.is_cancelled:
+                    return _result(action, False, "installer.cancelled", cancelled=True)
+                if process.poll() is not None:
+                    return _result(action, False, "installer.ollama_start_failed")
+                if time.monotonic() >= deadline:
+                    return _result(action, False, "installer.ollama_start_timeout")
+                return _result(action, True)
+            if response.state == "occupied":
+                return _result(action, False, "installer.ollama_endpoint_occupied")
+            if response.state == "invalid":
+                return _result(action, False, "installer.ollama_probe_invalid")
+            now = time.monotonic()
+            if on_progress is not None and now >= next_heartbeat:
+                on_progress(
+                    ProgressEvent(
+                        action.action_id,
+                        ActionStatus.RUNNING,
+                        "ollama.service.starting",
+                        elapsed_seconds=max(0.0, now - started_at),
+                    )
+                )
+                next_heartbeat = now + 1.0
+            time.sleep(0.2)
+        return _result(action, False, "installer.ollama_start_timeout")
+
+    def _process_owns_endpoint(
+        self, process, endpoint: str, context: ExecutionContext
+    ) -> bool:
+        """Confirm the owned PID has a LISTEN socket on the exact loopback port.
+
+        macOS ships lsof. Failure to obtain an unambiguous PID/address/port
+        match is a fail-closed readiness result, not evidence of ownership.
+        """
+        normalized = _validated_endpoint(endpoint)
+        if normalized is None:
+            return False
+        parsed = urlsplit(normalized)
+        if not parsed.hostname or parsed.port is None:
+            return False
+        lsof = Path("/usr/sbin/lsof")
+        if not lsof.is_file():
+            return False
+        outcome = self._runner.run(
+            lsof,
+            (
+                "-nP",
+                "-Fpn",
+                "-a",
+                "-p",
+                str(process.pid),
+                "-iTCP:" + str(parsed.port),
+                "-sTCP:LISTEN",
+            ),
+            context,
+            cwd=context.repo_root,
+            cancellation=CancellationToken(),
+            action_id="ollama.service.start_temp",
+            on_progress=None,
+            timeout=3.0,
+        )
+        if (
+            outcome.returncode != 0
+            or outcome.error_code is not None
+            or not outcome.stdout_complete
+            or outcome.stdout_truncated
+        ):
+            return False
+        current_pid: int | None = None
+        try:
+            expected_host = ipaddress.ip_address(parsed.hostname).compressed.casefold()
+        except ValueError:
+            return False
+        for line in outcome.stdout.splitlines():
+            if line.startswith("p") and line[1:].isdigit():
+                current_pid = int(line[1:])
+            elif line.startswith("n") and current_pid == process.pid:
+                name = line[1:].split(" ", 1)[0]
+                host_port = _parse_lsof_listener(name)
+                if host_port == (expected_host, parsed.port):
+                    return True
+        return False
+
+    def _final_installation_verification(
+        self,
+        action: InstallAction,
+        context: ExecutionContext,
+        cancellation: CancellationToken,
+        prior_results: tuple[ActionResult, ...],
+    ) -> ActionResult:
+        from setup_cli.installation.configuration import ConfigState
+        from setup_cli.installation.planner import CHECK_IDS
+
+        try:
+            if self._diagnostics is None:
+                from setup_cli.deployments.local import run_diagnostics
+
+                observed_platform, checks = run_diagnostics(
+                    context.repo_root, execution_context=context
+                )
+            else:
+                observed_platform, checks = self._diagnostics(context)
+        except Exception:  # noqa: BLE001 - never publish diagnostics exception text
+            return _result(action, False, "installer.final_verification_failed")
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
+        if (
+            not isinstance(observed_platform, dict)
+            or observed_platform.get("operating_system") != "Darwin"
+            or observed_platform.get("architecture") not in {"arm64", "aarch64"}
+            or observed_platform.get("supported") is not True
+            or platform.system() != "Darwin"
+            or platform.machine() not in {"arm64", "aarch64"}
+        ):
+            return _result(action, False, "installer.final_verification_failed")
+        required_doctor_ids = set(CHECK_IDS)
+        observed: dict[str, CheckResult] = {}
+        for item in checks:
+            if not isinstance(item, CheckResult) or item.check_id in observed:
+                return _result(action, False, "installer.final_verification_failed")
+            observed[item.check_id] = item
+        if set(observed) != required_doctor_ids:
+            return _result(action, False, "installer.final_verification_failed")
+        params = action.description_params
+        expected_endpoint = _validated_endpoint(params.get("ollama_base_url", ""))
+        expected_dimension = _positive_int(params.get("embedding_dimension"))
+        expected_chat = params.get("chat_model")
+        expected_embedding = params.get("embedding_model")
+        if (
+            params.get("chat_provider") != "ollama"
+            or params.get("embedding_provider") != "ollama"
+            or expected_endpoint is None
+            or expected_dimension is None
+            or not expected_chat
+            or not expected_embedding
+            or self._configuration_manager is None
+        ):
+            return _result(action, False, "installer.final_verification_failed")
+        inspection = self._configuration_manager.inspect_effective_environment()
+        facts = inspection.facts
+        if (
+            inspection.state != ConfigState.VALID
+            or facts.state != ConfigurationState.VALID_OLLAMA
+            or facts.chat_provider != "ollama"
+            or facts.embedding_provider != "ollama"
+            or facts.chat_model != expected_chat
+            or facts.embedding_model != expected_embedding
+            or facts.embedding_dimension != expected_dimension
+            or facts.jwt_secret_validated is not True
+            or _validated_endpoint(facts.ollama_base_url or "") != expected_endpoint
+        ):
+            return _result(action, False, "installer.final_verification_failed")
+
+        results_by_id: dict[str, ActionResult] = {}
+        for item in prior_results:
+            if item.action_id in results_by_id:
+                return _result(action, False, "installer.final_verification_failed")
+            results_by_id[item.action_id] = item
+        # Only canonical, successful, same-run probes may supply model/service evidence.
+        check_ids = set(action.check_ids)
+        for action_id, check_id in (
+            ("ollama.service.verify", "ollama.service"),
+            ("model.chat.final_verify", "ollama.chat_model"),
+            ("model.embedding.final_verify", "ollama.embedding_model"),
+        ):
+            result = results_by_id.get(action_id)
+            planned_source = (
+                next(
+                    (
+                        item
+                        for item in self._planning_result.plan.actions
+                        if item.action_id == action_id
+                    ),
+                    None,
+                )
+                if self._planning_result is not None
+                else None
+            )
+            expected_model = (
+                expected_chat
+                if check_id == "ollama.chat_model"
+                else expected_embedding
+                if check_id == "ollama.embedding_model"
+                else None
+            )
+            if (
+                planned_source is None
+                or planned_source.action_type != ActionType.VERIFY
+                or planned_source.check_ids != (check_id,)
+                or planned_source.model_name != expected_model
+                or (
+                    check_id != "ollama.service"
+                    and _validated_endpoint(planned_source.service_endpoint or "")
+                    != expected_endpoint
+                )
+                or (
+                    check_id == "ollama.service"
+                    and _validated_endpoint(planned_source.service_endpoint or "")
+                    != expected_endpoint
+                )
+            ):
+                return _result(action, False, "installer.final_verification_failed")
+            evidence = (
+                [
+                    item
+                    for item in result.condition_evidence
+                    if item.check_id == check_id
+                ]
+                if result is not None and result.status == ActionStatus.SUCCESS
+                else []
+            )
+            if (
+                len(evidence) != 1
+                or check_id not in result.satisfied_check_ids
+                or evidence[0].outcome != ConditionOutcome.PRESENT
+            ):
+                return _result(action, False, "installer.final_verification_failed")
+            target = (
+                expected_chat
+                if check_id == "ollama.chat_model"
+                else expected_embedding
+                if check_id == "ollama.embedding_model"
+                else None
+            )
+            if _validated_endpoint(
+                evidence[0].service_endpoint or ""
+            ) != expected_endpoint or (
+                target is not None and evidence[0].model_name != target
+            ):
+                return _result(action, False, "installer.final_verification_failed")
+
+        start = results_by_id.get("ollama.service.start_temp")
+        stop = results_by_id.get("ollama.service.stop_temp")
+        owned_and_stopped = (
+            start is not None
+            and start.status == ActionStatus.SUCCESS
+            and start.owned_service_started is True
+            and stop is not None
+            and stop.status == ActionStatus.SUCCESS
+        )
+        service_checks = {
+            "ollama.service",
+            "ollama.chat_model",
+            "ollama.embedding_model",
+        }
+        if owned_and_stopped:
+            # The service was intentionally stopped by this run. Permit only the
+            # exact offline signature; malformed/API failures remain blocking.
+            offline = (
+                observed["ollama.service"].status == Status.WARNING
+                and observed["ollama.service"].message_key
+                == "ollama.service.unreachable"
+                and all(
+                    observed[check_id].status == Status.SKIPPED
+                    and observed[check_id].message_key
+                    == "ollama.model.service_unavailable"
+                    for check_id in ("ollama.chat_model", "ollama.embedding_model")
+                )
+            )
+            if not offline and any(
+                observed[key].status != Status.PASS for key in service_checks
+            ):
+                return _result(action, False, "installer.final_verification_failed")
+        elif any(observed[key].status != Status.PASS for key in service_checks):
+            return _result(action, False, "installer.final_verification_failed")
+        missing = {
+            check_id
+            for check_id in check_ids
+            if check_id
+            not in {"ollama.service", "ollama.chat_model", "ollama.embedding_model"}
+            and check_id not in {"tool.homebrew", "service.api", "service.frontend"}
+            and (check_id not in observed or observed[check_id].status != Status.PASS)
+        }
+        if missing:
+            return _result(action, False, "installer.final_verification_failed")
+        widget_sources = [
+            ("widget.build", ActionType.BUILD),
+            ("widget.verify", ActionType.VERIFY),
+        ]
+        widget_results = [
+            (results_by_id.get(action_id), action_id, action_type)
+            for action_id, action_type in widget_sources
+            if results_by_id.get(action_id) is not None
+        ]
+        if len(widget_results) != 1:
+            return _result(action, False, "installer.final_verification_failed")
+        widget_result, widget_id, widget_type = widget_results[0]
+        widget_action = (
+            next(
+                (
+                    item
+                    for item in self._planning_result.plan.actions
+                    if item.action_id == widget_id
+                ),
+                None,
+            )
+            if self._planning_result is not None
+            else None
+        )
+        if (
+            widget_result is None
+            or widget_result.status != ActionStatus.SUCCESS
+            or "widget.bundle" not in widget_result.satisfied_verification_ids
+            or widget_action is None
+            or widget_action.action_type != widget_type
+        ):
+            return _result(action, False, "installer.final_verification_failed")
+        safe_widget, widget_identity = _widget_artifact_state(
+            context.repo_root,
+            context.repo_root / "apps" / "widget" / "dist" / "widget.js",
+        )
+        if not safe_widget or widget_identity is None:
+            return _result(action, False, "installer.final_verification_failed")
+        dimension_result = results_by_id.get("embedding.dimension.verify")
+        dimension_action = (
+            next(
+                (
+                    item
+                    for item in self._planning_result.plan.actions
+                    if item.action_id == "embedding.dimension.verify"
+                ),
+                None,
+            )
+            if self._planning_result is not None
+            else None
+        )
+        if (
+            dimension_result is None
+            or dimension_result.status != ActionStatus.SUCCESS
+            or "embedding.dimension" not in dimension_result.satisfied_verification_ids
+            or dimension_action is None
+            or dimension_action.model_name != expected_embedding
+            or _validated_endpoint(dimension_action.service_endpoint or "")
+            != expected_endpoint
+            or dimension_action.description_params.get("embedding_dimension")
+            != str(expected_dimension)
+        ):
+            return _result(action, False, "installer.final_verification_failed")
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
+        return ActionResult(
+            action.action_id,
+            ActionStatus.SUCCESS,
+            "executor.action.succeeded",
+            satisfied_check_ids=action.check_ids,
+            satisfied_verification_ids=action.verification_ids,
+        )
+
     def _tool_action(
         self,
         action: InstallAction,
@@ -331,6 +1207,17 @@ class MacOSInstallerAdapter(InstallerAdapter):
             return _result(action, False, "installer.runtime_path_unsafe")
         if install:
             current = _inspect_tool(check_id, tool, executable, context)
+            if tool == "ollama" and current.status != Status.FAIL:
+                # Ollama installation is allowed only after a positive
+                # not-found result. WARNING (unparseable version), ERROR
+                # (execution failure), or a vanished explicitly selected path
+                # is not evidence that installation is the right repair.
+                update = (
+                    _tool_context_update(action, tool, executable, context)
+                    if current.status == Status.PASS
+                    else None
+                )
+                return _check_result(action, current, context_update=update)
             if current.status in {Status.PASS, Status.ERROR}:
                 # Re-plan may be needed after an ERROR; do not mutate a possibly
                 # damaged or ambiguously configured tool environment.
@@ -364,7 +1251,7 @@ class MacOSInstallerAdapter(InstallerAdapter):
     ) -> ActionResult | None:
         if tool == "pnpm":
             return self._install_pnpm(action, context, cancellation, on_progress)
-        if tool not in {"node", "uv", "api_python"}:
+        if tool not in {"node", "uv", "api_python", "ollama"}:
             return _result(action, False, "installer.install_route_unsupported")
         brew = _find_brew(context)
         if brew is None:
@@ -374,7 +1261,9 @@ class MacOSInstallerAdapter(InstallerAdapter):
             != Status.PASS
         ):
             return _result(action, False, "installer.homebrew_invalid")
-        if tool == "node":
+        if tool == "ollama":
+            formula, binary = "ollama", "ollama"
+        elif tool == "node":
             if action.description_params.get("required_version") != _node_requirement(
                 context.repo_root
             ):
@@ -451,7 +1340,12 @@ class MacOSInstallerAdapter(InstallerAdapter):
         except (OSError, ValueError):
             return _result(action, False, "installer.install_path_invalid")
         check = _inspect_tool(
-            {"node": "tool.node", "uv": "tool.uv", "api_python": "tool.python"}[tool],
+            {
+                "node": "tool.node",
+                "uv": "tool.uv",
+                "api_python": "tool.python",
+                "ollama": "ollama.installed",
+            }[tool],
             tool,
             candidate,
             context,
@@ -1152,6 +2046,10 @@ def _action_requirement_matches(
 ) -> bool:
     if tool is None:
         return True
+    if tool == "ollama":
+        # Ollama has no repository-pinned minimum; its executable is verified
+        # by the command probe and API capability checks.
+        return True
     try:
         requirements = read_repository_requirements(root)
     except (OSError, UnicodeError, ValueError, TypeError, KeyError):
@@ -1202,6 +2100,7 @@ def _tool_context_update(
         "pnpm": f"pnpm.{action.action_id.split('.', 1)[1]}",
         "uv": f"uv.{action.action_id.split('.', 1)[1]}",
         "api_python": f"api_python.{action.action_id.split('.', 1)[1]}",
+        "ollama": f"ollama.{action.action_id.split('.', 1)[1]}",
     }.get(tool)
     if action.action_id != expected_action:
         return None
@@ -1316,3 +2215,24 @@ def _formula_prefix_valid(prefix: Path, formula: str) -> bool:
         )
     except OSError:
         return False
+
+
+def _parse_lsof_listener(value: str) -> tuple[str, int] | None:
+    """Parse one `lsof -F n` TCP listener name without accepting wildcards."""
+    name = value.removesuffix(" (LISTEN)")
+    try:
+        if name.startswith("["):
+            close = name.index("]")
+            host = name[1:close]
+            if name[close + 1 : close + 2] != ":":
+                return None
+            port_text = name[close + 2 :]
+        else:
+            host, port_text = name.rsplit(":", 1)
+        address = ipaddress.ip_address(host).compressed.casefold()
+        port = int(port_text)
+    except (ValueError, IndexError):
+        return None
+    if not 1 <= port <= 65535:
+        return None
+    return address, port

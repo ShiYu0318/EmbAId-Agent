@@ -379,12 +379,67 @@ repository's `apps/api/.venv` and checks existing `bin`, `lib`, and versioned `s
 directories before and after mutation. These checks reduce accidental external writes but are not a
 complete defense against a hostile concurrent filesystem actor.
 
-Ollama installation and lifecycle, model download, real model or embedding-dimension probes, and
-final Installation Ready verification remain Phase 2.6 work and are unsupported here. The adapter
-therefore cannot make a plan with required Phase 2.6 actions executable and does not claim that a
-complete installation is ready. Fake adapters in tests exercise orchestration only; they are not
-production Ollama support. Tests use temporary repositories and fake runners and do not install
-tools, sync dependencies, build the Widget, or modify the user's environment.
+### Ollama preparation (Phase 2.6)
+
+The macOS Apple Silicon adapter reuses an explicitly selected, version-probed Ollama CLI or can
+install the `ollama` Homebrew formula through the individually confirmed `ollama.install` action.
+It does not bootstrap Homebrew or Command Line Tools, invoke `sudo`, or install the GUI application.
+Homebrew can update shared formula dependencies in its prefix; that side effect is part of the
+individually confirmed installation route. A temporary local server can only be started for a plain
+HTTP endpoint at the root path; an existing HTTPS or path-based loopback endpoint can be probed and
+reused, but is not silently substituted for a local server target. Commands run without an
+interactive terminal; if Homebrew requires interactive input or elevated privileges, the operation
+fails safely instead of prompting for a password or invoking `sudo`.
+The selected executable is handed to later actions through the existing action-scoped immutable
+ExecutionContext update. No global PATH or shell profile is changed.
+
+Service checks use the Configuration Manager's loopback endpoint with proxies and redirects
+disabled, bounded HTTP responses, and request timeouts. A temporary `ollama serve` process is
+started only when the endpoint is confirmed unavailable and has an explicit supported HTTP port.
+An omitted HTTP port remains port 80 for probing and is never rewritten to Ollama's default port.
+`localhost` is normalized to the validator's fixed IPv4 loopback address. Readiness requires both a
+live child and a matching listener reported by macOS `lsof`; otherwise ownership cannot be
+confirmed and the action fails closed. Its opaque process-group handle is registered with the
+Executor before readiness polling; cleanup stops only that registered process. An already healthy
+service is reused and never claimed or stopped. The process is not installed as a LaunchAgent or
+persistent service. Executor cleanup is attempted after failures and cancellation; an HTTP client
+disconnect cannot guarantee that Ollama has stopped its own background pull work.
+
+Model presence is checked by exact Ollama model identity (only an omitted `:latest` tag is
+normalized); malformed model lists are probe errors, while a valid empty list is a confirmed
+missing result. A download requires a fresh MISSING probe and individual action approval, then the
+target is rechecked before and after Ollama's streaming pull API. If the pre-pull recheck finds the
+model, the action is a verified conditional skip, not a claim that a pull happened. Pull parsing is
+incremental with a 64 KiB maximum NDJSON record and bounded event count rather than a cumulative
+8 MiB body cap. It requires a terminal `status: success` event followed only by blank records and a
+clean stream EOF. It uses a 10 second connection/open timeout, a 120 second socket read-idle limit,
+a 0.1 second cancellation poll, and a 6 hour cooperative overall deadline. A bounded reader consumes
+the `http.client` response; the standard library decodes HTTP chunk framing before NDJSON parsing.
+The client never retries a pull POST. Cancellation shuts down only this request socket and joins the
+reader with bounded waits; an unresponsive transport is reported as cleanup failure. Connection,
+idle-read, and overall timeouts have distinct failure outcomes. These are client-side limits, not
+strict wall-clock guarantees for DNS/connect or remote server work. Pull events produce
+rate-limited elapsed-time heartbeats only: per-layer totals do not provide a stable whole-model
+denominator. Cancellation is checked between bounded reads and closes the client response, but
+cannot prove that Ollama stopped server-side background work. Embedding dimension is measured
+through the actual `/api/embed` response, checks an optional returned model identity, and compares
+the vector length to the selected configuration; no model-name heuristic or assumed universal
+dimension is used.
+
+The final installation gate re-inspects effective configuration (the run's injected environment
+snapshot, or the current process environment when the manager was created for the live process),
+checks the full Ollama provider/model/dimension/endpoint target and JWT validity, verifies a complete
+unique Doctor report for the current macOS ARM64 host, and rechecks the Widget artifact. Same-run
+canonical service/model probes and the actual dimension verification are required. Historical
+offline service/model evidence is accepted only when this run registered ownership and successfully
+stopped that temporary service; a reused service is checked live and is never stopped. API and
+Frontend runtime services are not Installation Ready requirements. The gate does not restart a
+cleaned service or claim Runtime Ready. HTTP cancellation closes this client's request and has
+bounded reader cleanup, but cannot prove server-side pull work stopped. Integration tests use fake
+Ollama/processes and temporary repositories; real HTTP transport is exercised only against an
+isolated localhost test server. Homebrew bootstrap, Wizard orchestration, and real-environment
+end-to-end acceptance remain incomplete; no real model download, service operation, dependency
+sync, or system installation was run.
 
 ## 繁體中文
 
@@ -651,7 +706,40 @@ Widget Build 會先檢查產物路徑，拒絕既有 symlink 與非一般檔案�
 `apps/api/.venv`，並在同步前後檢查既有 `bin`、`lib` 與版本化 `site-packages` 目錄。這些檢查可降低意外寫到
 repository 外的風險，但不是抵禦惡意並行檔案操作的完整防護。
 
-Ollama 安裝與服務生命週期、模型下載、實際模型或嵌入維度探測，以及最終 Installation Ready 驗證仍屬
-Phase 2.6，本階段不支援。若計畫包含必要的 Phase 2.6 操作，Adapter 不會讓該計畫變成可執行，也不會宣稱
-完整安裝已就緒。測試用 Fake Adapter 只驗證協調流程，不代表正式支援 Ollama。測試使用暫存 repository
-與 Fake Runner，不安裝工具、不同步依賴、不建置 Widget，也不修改使用者環境。
+### Ollama 準備（Phase 2.6）
+
+macOS Apple Silicon Adapter 會重用明確選定且已完成版本探測的 Ollama CLI；也可透過需要個別確認的
+`ollama.install` 操作安裝 Homebrew `ollama` formula。不會安裝 Homebrew 或 Command Line Tools、呼叫
+`sudo`，也不會安裝 GUI App。選定的 executable 透過既有、依 Action 範圍的 immutable ExecutionContext
+更新交接給後續操作，不修改全域 PATH 或 Shell 設定檔。Homebrew 可能更新其 prefix 中共用的 formula 相依套件；這項
+副作用包含在個別確認的安裝路線中。暫時服務只會以 HTTP 根路徑啟動；既有 HTTPS 或含路徑的 loopback endpoint
+仍可探測及重用，但不會被靜默替換成另一個服務目標。命令不使用互動式終端；若 Homebrew 需要互動輸入或提升權限，
+操作會安全失敗，不會索取密碼或呼叫 `sudo`。
+
+服務探測使用 Configuration Manager 的 loopback endpoint，停用 proxy 與 redirect，並限制 HTTP 回應大小及
+請求時間。只有確認 endpoint 無法連線，且它是明確支援的 HTTP port，才啟動暫時 `ollama serve`。省略 port
+時探測維持 HTTP 預設 port 80，不會改成 Ollama 預設的 11434；`localhost` 依既有驗證器固定正規化為 IPv4 loopback。
+Readiness 必須同時確認子程序仍存活，並由 macOS `lsof` 確認相符程序正在目標 loopback port 上監聽；無法確認時會安全失敗。
+Executor 在 readiness polling 前登記不透明程序群組 handle；清理只會停止本次登記的程序。已存在的正常服務只會重用，不會被認領或停止。服務不會被
+建立成 LaunchAgent 或永久服務。失敗或取消時 Executor 仍會嘗試清理；關閉 HTTP 用戶端連線無法保證 Ollama
+伺服器已停止其內部背景下載。
+
+模型存在性依 Ollama 回報的完整模型身分比對（只有省略的 `:latest` 會正規化）；不合法的模型清單屬於探測錯誤，
+有效空清單才代表確認缺少。只有新鮮的 MISSING 探測及個別操作授權可進入下載，並會在下載前重新檢查目標、下載後再次查詢。
+若下載前模型已出現，操作會以有新鮮證據的條件略過表示，不會宣稱已執行下載。Pull 使用增量 NDJSON 解析，每筆上限
+64 KiB 並限制事件數，不再累積整個 8 MiB 回應；必須收到 terminal `status: success`，其後只有空白記錄並正常 EOF
+才算完成。連線／開啟上限為 10 秒、socket 無資料 idle 上限 120 秒、取消輪詢 0.1 秒、合作式整體期限 6 小時，
+三種逾時會產生不同失敗結果。HTTP chunk framing 由標準函式庫解碼後才交給 NDJSON parser；client 不會重送 pull POST。
+取消只關閉本次 request socket，並以有界等待回收 reader；若傳輸層未能停止，會回報清理失敗。這些是用戶端界限，不是 DNS／連線或伺服器端工作的嚴格 wall-clock 保證。進度只回報限頻的經過時間心跳：各 layer 的
+total 無法構成穩定整體分母。取消會在有界讀取間檢查並關閉本次 response，但無法證明伺服器已停止背景工作。
+Embedding Dimension 透過實際 `/api/embed` 回應計算向量長度、檢查回應可選的模型身分並比對已選設定；不以模型名稱推測，
+也不假設所有模型維度相同。
+
+最終安裝 Gate 會重新檢查有效設定（使用本次注入的環境快照；若 Manager 綁定目前程序環境，則重新讀取目前環境）、
+完整 Ollama Provider／模型／維度／端點目標及 JWT 有效性，並以有效 ExecutionContext 對目前 macOS ARM64 執行唯讀 Doctor
+診斷，同時重新驗證 Widget 產物。必須有本次執行的 canonical 服務／模型探測及實際 Dimension 驗證。只有本次流程已登記
+暫時服務所有權且成功清理時，才允許以清理前證據解釋清理造成的離線狀態；重用的既有服務須依目前狀態驗證，且不會被停止。
+API 與 Frontend runtime service 不是 Installation Ready 必要條件。最終 Gate 不會重新啟動已清理服務，也不代表 Runtime Ready。
+HTTP 取消會關閉本次 client request 並有界清理 reader，但不能證明 server 端 pull 工作已停止。整合測試使用 fake Ollama／process
+及暫存 Repository；真實 HTTP transport 僅以隔離 localhost 測試伺服器驗證。Homebrew Bootstrap、Wizard Orchestration 與真實環境
+端到端驗收仍未完成；本次未執行真實模型下載、服務操作、依賴同步或系統安裝。

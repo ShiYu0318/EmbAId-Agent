@@ -844,17 +844,15 @@ def plan_installation(
     # Widget artifacts are independent of whether workspace dependencies exist.
     build_tools = tuple(x for x in (node_action, pnpm_action) if x)
     can_build_widget = node_action is not None and pnpm_action is not None
+    build_required = can_build_widget and (
+        options.widget_bundle_present is not True
+        or ids.get("node.install") is not None
+        or ids.get("pnpm.install") is not None
+        or frontend == "frontend.sync"
+    )
     add(
-        "widget.build" if can_build_widget else "widget.verify",
-        ActionType.BUILD
-        if can_build_widget
-        and (
-            options.widget_bundle_present is not True
-            or ids.get("node.install") is not None
-            or ids.get("pnpm.install") is not None
-            or frontend == "frontend.sync"
-        )
-        else ActionType.VERIFY,
+        "widget.build" if build_required else "widget.verify",
+        ActionType.BUILD if build_required else ActionType.VERIFY,
         (),
         deps=(frontend, *build_tools),
         required=True,
@@ -1431,7 +1429,22 @@ def plan_installation(
         ActionType.VERIFY,
         (),
         deps=tuple(dict.fromkeys(dimension_deps)),
+        model_name=embed,
         service_endpoint=endpoint,
+        params=(
+            {
+                "embedding_dimension": str(
+                    options.selected_embedding_dimension
+                    if options.selected_embedding_dimension is not None
+                    else config.embedding_dimension
+                    if embed == config.embedding_model
+                    else DEFAULT_EMBEDDING_DIMENSION
+                    if embed == DEFAULT_EMBEDDING_MODEL
+                    and config.embedding_model is None
+                    else ""
+                )
+            }
+        ),
         verification_ids=("embedding.dimension",),
     )
 
@@ -1447,6 +1460,7 @@ def plan_installation(
             condition=ActionCondition.IF_ACTION_STARTED,
             condition_action=cleanup_service,
             dep_policy=DependencyPolicy.REQUIRE_COMPLETION,
+            service_endpoint=endpoint,
         )
 
     # Required final evidence is a planned verification, not a ready claim.
@@ -1461,6 +1475,22 @@ def plan_installation(
         ),
         deps=verify_deps,
         required=True,
+        params={
+            "chat_provider": "ollama",
+            "chat_model": chat or "",
+            "embedding_provider": "ollama",
+            "embedding_model": embed or "",
+            "embedding_dimension": str(
+                options.selected_embedding_dimension
+                if options.selected_embedding_dimension is not None
+                else config.embedding_dimension
+                if embed == config.embedding_model
+                else DEFAULT_EMBEDDING_DIMENSION
+                if embed == DEFAULT_EMBEDDING_MODEL
+                else ""
+            ),
+            "ollama_base_url": endpoint or "",
+        },
         verification_ids=("widget.bundle", "embedding.dimension"),
     )
 

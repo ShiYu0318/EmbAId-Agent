@@ -215,6 +215,14 @@ CATALOG = {
         "Configured model name is not present.",
         "找不到設定的模型名稱。",
     ),
+    "ollama.download.progress": (
+        "Preparing the selected Ollama model.",
+        "正在準備所選 Ollama 模型。",
+    ),
+    "ollama.service.starting": (
+        "Starting a temporary Ollama service.",
+        "正在啟動暫時 Ollama 服務。",
+    ),
     "ollama.chat_model.not_selected": (
         "No Ollama chat model is configured.",
         "未設定 Ollama 聊天模型。",
