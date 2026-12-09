@@ -198,6 +198,10 @@ class PlannerTests(unittest.TestCase):
         )
         by_id = {a.action_id: a for a in result.plan.actions}
         self.assertEqual(by_id["node.install"].action_type, ActionType.INSTALL)
+        for install_id in ("node.install", "uv.install", "api_python.install"):
+            self.assertEqual(
+                by_id[install_id].confirmation_type, ConfirmationType.INDIVIDUAL
+            )
         self.assertIn("node.install", by_id["pnpm.install"].depends_on)
         self.assertIn("pnpm.install", by_id["frontend.sync"].depends_on)
         self.assertIn("uv.install", by_id["api.sync"].depends_on)

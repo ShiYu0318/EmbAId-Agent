@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -25,6 +24,7 @@ from setup_cli.installation.models import (
     topological_actions,
     validate_installation_capabilities,
 )
+from setup_cli.installation.requirements import read_repository_requirements
 
 CHECK_IDS = (
     "platform.support",
@@ -284,50 +284,12 @@ def _planning_result(
 
 
 def _requirements(root: Path) -> tuple[str, str, str, str | None]:
-    package = json.loads((root / "package.json").read_text(encoding="utf-8"))
-    if not isinstance(package, dict):
-        raise TypeError("package.json must contain an object")
-    engines = package.get("engines")
-    node = engines.get("node") if isinstance(engines, dict) else None
-    package_manager = package.get("packageManager")
-    pyproject = tomllib.loads(
-        (root / "apps/api/pyproject.toml").read_text(encoding="utf-8")
-    )
-    project = pyproject.get("project")
-    requires_python = (
-        project.get("requires-python") if isinstance(project, dict) else None
-    )
-    python_match = (
-        re.fullmatch(r">=([1-9]\d*\.\d+(?:\.\d+)?)", requires_python)
-        if isinstance(requires_python, str)
-        else None
-    )
-    node_match = (
-        re.fullmatch(r">=\s*((?:[1-9]\d*)(?:\.\d+){0,2})", node)
-        if isinstance(node, str)
-        else None
-    )
-    pnpm_match = (
-        re.fullmatch(r"pnpm@([1-9]\d*\.\d+\.\d+)(?:\+[A-Za-z0-9.-]+)?", package_manager)
-        if isinstance(package_manager, str)
-        else None
-    )
-    if node_match is None or pnpm_match is None:
-        raise ValueError("repository tool requirements are incomplete")
-    if python_match is None:
-        raise ValueError("repository tool requirements are unsupported")
-    nvmrc = (
-        (root / ".nvmrc").read_text(encoding="utf-8").strip()
-        if (root / ".nvmrc").is_file()
-        else None
-    )
-    if nvmrc is not None and not re.fullmatch(r"v?[1-9]\d*(?:\.\d+){0,2}", nvmrc):
-        raise ValueError(".nvmrc uses an unsupported or invalid version format")
+    requirements = read_repository_requirements(root)
     return (
-        f">={node_match.group(1)}",
-        pnpm_match.group(1),
-        python_match.group(1),
-        nvmrc or None,
+        requirements.node,
+        requirements.pnpm,
+        requirements.python,
+        requirements.preferred_node,
     )
 
 
@@ -686,6 +648,9 @@ def plan_installation(
     for check_id, key, kind, required_version, preferred_version in tool_specs:
         status = checks[check_id].status
         tool_deps = ()
+        tool_params = {"required_version": required_version} if required_version else {}
+        if preferred_version:
+            tool_params["preferred_version"] = preferred_version
         if key == "pnpm":
             node_dependency = (
                 ids.get("node.reuse")
@@ -710,7 +675,12 @@ def plan_installation(
                 ):
                     continue
         if key == "pnpm" and status == Status.PASS and not tool_deps:
-            add("pnpm.verify", ActionType.VERIFY, (check_id,))
+            add(
+                "pnpm.verify",
+                ActionType.VERIFY,
+                (check_id,),
+                params=tool_params,
+            )
             issues.append(
                 PlanIssue(
                     "pnpm_runtime_unverified", "planner.tool.unverified", check_id
@@ -722,9 +692,7 @@ def plan_installation(
                 ActionType.REUSE,
                 (check_id,),
                 deps=tool_deps,
-                params={"required_version": required_version}
-                if required_version
-                else {},
+                params=tool_params,
             )
         elif status == Status.FAIL:
             permitted = (
@@ -741,19 +709,31 @@ def plan_installation(
                         )
                     )
                     continue
-                params = (
-                    {"required_version": required_version} if required_version else {}
+                add(
+                    f"{key}.install",
+                    kind,
+                    (check_id,),
+                    deps=tool_deps,
+                    params=tool_params,
+                    confirm=(
+                        ConfirmationType.INDIVIDUAL
+                        if key in {"node", "uv", "api_python"}
+                        else ConfirmationType.PLAN
+                    ),
                 )
-                if preferred_version:
-                    params["preferred_version"] = preferred_version
-                add(f"{key}.install", kind, (check_id,), deps=tool_deps, params=params)
             else:
                 issues.append(
                     PlanIssue("choice_required", "planner.choice.required", check_id)
                 )
         elif status in {Status.SKIPPED, Status.WARNING}:
             # Neither state proves that the tool is missing.
-            add(f"{key}.verify", ActionType.VERIFY, (check_id,), deps=tool_deps)
+            add(
+                f"{key}.verify",
+                ActionType.VERIFY,
+                (check_id,),
+                deps=tool_deps,
+                params=tool_params,
+            )
             issues.append(
                 PlanIssue("tool_unverified", "planner.tool.unverified", check_id)
             )
@@ -766,6 +746,11 @@ def plan_installation(
     uv_action = ids.get("uv.reuse") or ids.get("uv.install")
     python_action = ids.get("api_python.reuse") or ids.get("api_python.install")
     frontend_status = checks["dependencies.frontend"].status
+    frontend_params = {
+        "node_requirement": node_req,
+        "pnpm_version": pnpm_req,
+        "preferred_node": node_preferred or "",
+    }
     # A changed Node/pnpm runtime invalidates the Doctor probe's environment
     # evidence; resync the frozen workspace before relying on it.
     tool_actions = {action.action_id: action for action in actions}
@@ -781,6 +766,7 @@ def plan_installation(
             ActionType.REUSE,
             ("dependencies.frontend",),
             deps=tuple(x for x in (node_action, pnpm_action) if x),
+            params=frontend_params,
         )
     elif (
         frontend_status in {Status.PASS, Status.FAIL, Status.SKIPPED}
@@ -792,6 +778,7 @@ def plan_installation(
             ActionType.SYNC,
             ("dependencies.frontend",),
             deps=(node_action, pnpm_action),
+            params=frontend_params,
         )
     else:
         frontend = add(
@@ -799,6 +786,7 @@ def plan_installation(
             ActionType.VERIFY,
             ("dependencies.frontend",),
             deps=tuple(x for x in (node_action, pnpm_action) if x),
+            params=frontend_params,
         )
         if frontend_status in {Status.FAIL, Status.SKIPPED, Status.ERROR}:
             issues.append(
@@ -824,6 +812,7 @@ def plan_installation(
             ActionType.REUSE,
             ("dependencies.api",),
             deps=tuple(x for x in (uv_action, python_action) if x),
+            params={"python_requirement": f">={python_req}"},
         )
     elif (
         api_status in {Status.PASS, Status.FAIL, Status.SKIPPED}
@@ -835,6 +824,7 @@ def plan_installation(
             ActionType.SYNC,
             ("dependencies.api",),
             deps=(uv_action, python_action),
+            params={"python_requirement": f">={python_req}"},
         )
     else:
         add(
@@ -842,6 +832,7 @@ def plan_installation(
             ActionType.VERIFY,
             ("dependencies.api",),
             deps=tuple(x for x in (uv_action, python_action) if x),
+            params={"python_requirement": f">={python_req}"},
         )
         if api_status in {Status.FAIL, Status.SKIPPED, Status.ERROR}:
             issues.append(
@@ -868,6 +859,7 @@ def plan_installation(
         deps=(frontend, *build_tools),
         required=True,
         verification_ids=("widget.bundle",),
+        params=frontend_params,
     )
     if not can_build_widget:
         issues.append(

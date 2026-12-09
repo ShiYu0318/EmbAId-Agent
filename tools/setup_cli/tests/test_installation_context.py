@@ -1,4 +1,5 @@
 import os
+import sys
 import tempfile
 import unittest
 import venv
@@ -18,6 +19,7 @@ from setup_cli.deployments.local import (
     run_diagnostics,
 )
 from setup_cli.installation.context import ExecutionContext
+from setup_cli.installation.models import ExecutionContextUpdate
 from setup_cli.providers.ollama import check_installation_in_context
 
 
@@ -290,11 +292,17 @@ class ExecutionContextTests(unittest.TestCase):
                 name: root / "isolated tools" / name
                 for name in ("node", "pnpm", "uv", "ollama")
             }
+            selected["pnpm"] = (
+                root / ".setup" / "runtimes" / "pnpm" / "node_modules" / ".bin" / "pnpm"
+            )
+            selected["pnpm"].parent.mkdir(parents=True)
+            selected["pnpm"].write_text("#!/usr/bin/env node\n", encoding="utf-8")
+            selected["pnpm"].chmod(0o700)
             selected["api_python"] = root / "api-python"
             context = ExecutionContext(
                 repo_root=root,
                 node_path=selected["node"],
-                pnpm_path=selected["pnpm"],
+                pnpm_path=None,
                 uv_path=selected["uv"],
                 api_python_path=selected["api_python"],
                 ollama_path=selected["ollama"],
@@ -309,6 +317,8 @@ class ExecutionContextTests(unittest.TestCase):
             }
 
             def command_result(command, **kwargs):
+                if len(command) > 2 and command[1] == str(selected["pnpm"]):
+                    return CommandResult(command[0], 0, expected["pnpm"])
                 return CommandResult(command[0], 0, expected[Path(command[0]).name])
 
             with (
@@ -361,9 +371,20 @@ class ExecutionContextTests(unittest.TestCase):
                     )(),
                     execution_context=context,
                 )
-            commands = [call.args[0][0] for call in run.call_args_list]
+            commands = [
+                argument for call in run.call_args_list for argument in call.args[0]
+            ]
             for tool in ("node", "pnpm", "uv", "api_python"):
                 self.assertIn(str(selected[tool]), commands)
+            pnpm_result = next(item for item in checks if item.check_id == "tool.pnpm")
+            self.assertEqual(pnpm_result.status, Status.PASS)
+            self.assertEqual(pnpm_result.detected_version, "10.33.0")
+            pnpm_call = next(
+                call
+                for call in run.call_args_list
+                if len(call.args[0]) > 2 and call.args[0][1] == str(selected["pnpm"])
+            )
+            self.assertEqual(pnpm_call.args[0][0], str(selected["node"]))
             for call in run.call_args_list:
                 self.assertIn(
                     str((root / "isolated tools").absolute()),
@@ -634,6 +655,41 @@ class ExecutionContextTests(unittest.TestCase):
                     _python_tool_check(dangling_root, "3.13").status, Status.ERROR
                 )
                 self.assertEqual(_api_dependencies(dangling_root).status, Status.ERROR)
+
+    def test_api_sync_context_update_is_bound_to_repository_venv_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            expected_venv = root / "apps" / "api" / ".venv"
+            prepare_venv_structure(expected_venv)
+            python = expected_venv / "bin" / "python"
+            python.parent.mkdir(parents=True)
+            python.write_text("synthetic interpreter", encoding="utf-8")
+            python.chmod(0o700)
+            context = ExecutionContext(root)
+            updated = context.with_update(
+                ExecutionContextUpdate("api.sync", "api_python", python, expected_venv)
+            )
+            self.assertEqual(updated.api_venv_path, expected_venv)
+            self.assertEqual(updated.api_python_path, python)
+
+            other_venv = root / "other" / ".venv"
+            prepare_venv_structure(other_venv)
+            other_python = other_venv / "bin" / "python"
+            other_python.parent.mkdir(parents=True)
+            other_python.write_text("foreign interpreter", encoding="utf-8")
+            other_python.chmod(0o700)
+            with self.assertRaises(ValueError):
+                context.with_update(
+                    ExecutionContextUpdate(
+                        "api.sync", "api_python", other_python, other_venv
+                    )
+                )
+            with self.assertRaises(ValueError):
+                context.with_update(
+                    ExecutionContextUpdate(
+                        "api.sync", "api_python", Path(sys.executable), expected_venv
+                    )
+                )
 
 
 class InjectedCommandEnvironmentTests(unittest.TestCase):

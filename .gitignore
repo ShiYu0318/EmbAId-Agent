@@ -3,6 +3,7 @@
 .env.local
 *.env
 .setup/backups/
+.setup/runtimes/
 apps/api/.env.setup-*
 
 .claude/

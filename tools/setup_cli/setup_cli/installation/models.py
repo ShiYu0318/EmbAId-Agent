@@ -8,7 +8,7 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
@@ -32,6 +32,17 @@ class ActionType(StrEnum):
     SKIP = "skip"
     START_TEMPORARY_SERVICE = "start_temporary_service"
     STOP_TEMPORARY_SERVICE = "stop_temporary_service"
+
+
+_CHECK_EVIDENCE_ACTION_TYPES = frozenset(
+    {
+        ActionType.REUSE,
+        ActionType.INSTALL,
+        ActionType.SYNC,
+        ActionType.CONFIGURE,
+        ActionType.VERIFY,
+    }
+)
 
 
 class ActionStatus(StrEnum):
@@ -137,6 +148,44 @@ class OwnedResource:
         _nonempty(self.action_id, "action_id")
         if self.handle is None:
             raise ValueError("owned resource handle must not be None")
+
+
+@dataclass(frozen=True)
+class ExecutionContextUpdate:
+    """Verified executable handoff emitted only by the action that prepared it."""
+
+    action_id: str
+    tool: str
+    executable: Path = field(repr=False)
+    api_venv_path: Path | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        allowed = {
+            "node.reuse": "node",
+            "node.verify": "node",
+            "node.install": "node",
+            "pnpm.reuse": "pnpm",
+            "pnpm.verify": "pnpm",
+            "pnpm.install": "pnpm",
+            "uv.reuse": "uv",
+            "uv.verify": "uv",
+            "uv.install": "uv",
+            "api_python.reuse": "api_python",
+            "api_python.verify": "api_python",
+            "api_python.install": "api_python",
+            "api.sync": "api_python",
+        }
+        if allowed.get(self.action_id) != self.tool:
+            raise ValueError("context update does not match its producing action")
+        if not isinstance(self.executable, Path) or not self.executable.is_absolute():
+            raise ValueError("context executable must be an absolute Path")
+        if self.action_id in {"api.sync", "api_python.reuse", "api_python.verify"}:
+            if self.api_venv_path is not None and not self.api_venv_path.is_absolute():
+                raise ValueError("API venv path must be absolute")
+            if self.action_id == "api.sync" and self.api_venv_path is None:
+                raise ValueError("API sync must provide its venv path")
+        elif self.api_venv_path is not None:
+            raise ValueError("only API Python actions may update the API venv path")
 
 
 class CancellationToken:
@@ -698,6 +747,7 @@ class ActionResult:
     exit_code: int | None = None
     bootstrap_ready: bool | None = None
     satisfied_verification_ids: tuple[str, ...] = ()
+    context_update: ExecutionContextUpdate | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         _nonempty(self.action_id, "action_id")
@@ -729,6 +779,12 @@ class ActionResult:
             raise TypeError("bootstrap_ready must be a boolean or None")
         if self.bootstrap_ready is not None and self.status != ActionStatus.SUCCESS:
             raise ValueError("bootstrap readiness requires a successful verification")
+        if self.context_update is not None and (
+            not isinstance(self.context_update, ExecutionContextUpdate)
+            or self.context_update.action_id != self.action_id
+            or self.status != ActionStatus.SUCCESS
+        ):
+            raise ValueError("context update requires matching successful action")
         _validate_params(self.message_params)
         if len(set(self.satisfied_check_ids)) != len(self.satisfied_check_ids):
             raise ValueError("satisfied_check_ids must be unique")
@@ -1070,10 +1126,17 @@ class InstallationResult:
                 result.satisfied_verification_ids
             ):
                 return False
+            # A completed operation is not proof that its declared Doctor
+            # checks passed. Conditional probe completion is handled separately
+            # by _dependency_satisfied and retains PRESENT/MISSING semantics.
+            if (
+                action.check_ids
+                and action.action_type in _CHECK_EVIDENCE_ACTION_TYPES
+                and not set(action.check_ids) <= set(result.satisfied_check_ids)
+            ):
+                return False
             if action.action_type != ActionType.VERIFY or not action.check_ids:
                 return True
-            if not set(action.check_ids) <= set(result.satisfied_check_ids):
-                return False
             evidence = {item.check_id: item for item in result.condition_evidence}
             endpoint_checks = (
                 set(action.check_ids)

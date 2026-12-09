@@ -213,7 +213,7 @@ UNRELATED_SETTING=keep-me
 
 class ConfigurationManagerTests(unittest.TestCase):
     def test_planner_dimension_target_matches_manager_preview(self) -> None:
-        from test_installation_planner import report
+        from tools.setup_cli.tests.test_installation_planner import report
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -321,8 +321,9 @@ class ConfigurationManagerTests(unittest.TestCase):
         from unittest.mock import patch
 
         from setup_cli.installation.executor import execute_installation
-        from test_installation_executor import FakeInstaller
         from test_installation_planner import report
+
+        from tools.setup_cli.tests.test_installation_executor import FakeInstaller
 
         cases = (
             ("chat-only", "other-chat", None, None, False),
@@ -1054,12 +1055,34 @@ class ConfigurationManagerTests(unittest.TestCase):
             self.assertEqual(preview.secret_action, SecretAction.GENERATE)
             authorization = authorization_for_plan(planning, context, preview)
 
+            from setup_cli.installation.macos import MacOSInstallerAdapter
+
+            macos = MacOSInstallerAdapter(
+                configuration_manager=manager,
+                configuration_preview=preview,
+                planning_result=planning,
+                authorization=authorization,
+            )
+
             class Installer(FakeInstaller):
+                def validate_execution_binding(
+                    self, current_plan, current_context, current_authorization
+                ):
+                    return macos.validate_execution_binding(
+                        current_plan, current_context, current_authorization
+                    )
+
                 def execute(self, action, execution_context, **kwargs):
                     if action.action_id.startswith("config."):
-                        return manager.execute_action(
-                            action, preview, planning, authorization
-                        ).to_action_result(action)
+                        return macos.execute(
+                            action,
+                            execution_context,
+                            cancellation=kwargs["cancellation"],
+                            prior_results=kwargs["prior_results"],
+                            owned_resources=kwargs["owned_resources"],
+                            register_owned_resource=kwargs["register_owned_resource"],
+                            on_progress=kwargs.get("on_progress"),
+                        )
                     return super().execute(action, execution_context, **kwargs)
 
             with (
@@ -1088,8 +1111,9 @@ class ConfigurationManagerTests(unittest.TestCase):
         from unittest.mock import patch
 
         from setup_cli.installation.executor import execute_installation
-        from test_installation_executor import FakeInstaller
-        from test_installation_planner import report
+
+        from tools.setup_cli.tests.test_installation_executor import FakeInstaller
+        from tools.setup_cli.tests.test_installation_planner import report
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1678,20 +1702,70 @@ class ConfigurationManagerTests(unittest.TestCase):
                 ),
             )
 
+            from setup_cli.installation.macos import MacOSInstallerAdapter
+
+            macos = MacOSInstallerAdapter(
+                configuration_manager=manager,
+                configuration_preview=preview,
+                planning_result=planning,
+                authorization=authorization,
+            )
+
             class ConfigurationFakeInstaller(FakeInstaller):
+                def __init__(self):
+                    super().__init__()
+                    self.binding_results = []
+
+                def validate_execution_binding(
+                    self, current_plan, current_context, current_authorization
+                ):
+                    binding = macos.validate_execution_binding(
+                        current_plan, current_context, current_authorization
+                    )
+                    self.binding_results.append(binding)
+                    return binding
+
                 def execute(self, action, execution_context, **kwargs):
                     if action.action_id in {
+                        "config.configure.backup",
                         "config.configure",
                         "config.configure.verify",
                     }:
-                        write_result = manager.execute_action(
-                            action, preview, planning, authorization
+                        return macos.execute(
+                            action,
+                            execution_context,
+                            cancellation=kwargs["cancellation"],
+                            prior_results=kwargs["prior_results"],
+                            owned_resources=kwargs["owned_resources"],
+                            register_owned_resource=kwargs["register_owned_resource"],
+                            on_progress=kwargs.get("on_progress"),
                         )
-                        return write_result.to_action_result(action)
                     return super().execute(action, execution_context, **kwargs)
 
             adapter = ConfigurationFakeInstaller()
+            self.assertTrue(
+                adapter.validate_execution_binding(planning, context, authorization)
+            )
+            self.assertTrue(
+                macos.validate_execution_binding(planning, context, authorization),
+                (planning.repo_root, context.repo_root, preview, authorization),
+            )
+            mismatched_authorization = ExecutionAuthorization(
+                authorization.plan_fingerprint,
+                authorization.plan_confirmed,
+                authorization.individually_confirmed_action_ids,
+                frozenset(
+                    binding
+                    for binding in authorization.configuration_preview_bindings
+                    if binding[0] != "config.configure"
+                ),
+            )
             with (
+                patch.object(
+                    adapter,
+                    "validate_execution_binding",
+                    wraps=adapter.validate_execution_binding,
+                ) as binding_mock,
                 patch(
                     "setup_cli.installation.executor.platform.system",
                     return_value="Darwin",
@@ -1701,8 +1775,30 @@ class ConfigurationManagerTests(unittest.TestCase):
                     return_value="arm64",
                 ),
             ):
+                rejected = execute_installation(
+                    planning, context, adapter, mismatched_authorization
+                )
+                self.assertNotEqual(rejected.status.value, "success")
+                self.assertFalse((api_dir / ".env").exists())
                 result = execute_installation(planning, context, adapter, authorization)
-            self.assertEqual(result.status.value, "success")
+            self.assertEqual(
+                result.status.value,
+                "success",
+                (
+                    adapter.binding_results,
+                    [
+                        (
+                            item.action_id,
+                            item.status.value,
+                            item.error_code,
+                            item.satisfied_check_ids,
+                        )
+                        for item in result.action_results
+                    ],
+                ),
+            )
+            self.assertTrue(binding_mock.called)
+            self.assertEqual(adapter.binding_results, [True, False, True])
             self.assertTrue(result.installation_ready)
             by_id = {item.action_id: item for item in result.action_results}
             self.assertEqual(

@@ -222,9 +222,10 @@ verification relies on saved evidence rather than requiring the temporary servic
 `ExecutionContext`, an `InstallerAdapter`, and explicit `ExecutionAuthorization`. Plan approval is
 bound to a deterministic fingerprint of that exact plan and its explicit selected tool paths and
 PATH entries; changing those selections requires renewed approval. It is not a cryptographic
-signature or proof of approver identity. A future installer may hand off a changed context only
-through an explicit, separately approved flow; this phase does not implement that handoff. The
-Executor validates the supported runtime platform, plan gates, dependencies, adapter capabilities,
+signature or proof of approver identity. Phase 2.5 supports action-scoped context updates after a
+successful install or API sync; updates are limited to the tool produced by that action and do not
+replace the original plan authorization. The Executor validates the supported runtime platform,
+plan gates, dependencies, adapter capabilities,
 and repository identity before calling an operation. It executes synchronously and does not parse
 Doctor terminal output. Preflight checks required Doctor-check paths and typed Widget Bundle and
 Embedding Dimension verification paths; a final action cannot substitute for omitted prerequisites.
@@ -250,8 +251,9 @@ the adapter retains responsibility for the resource it has not transferred. Adap
 display strings are replaced with stable safe result keys. A structured finalizer attempts cleanup
 after ordinary exceptions and `KeyboardInterrupt`, but cannot guarantee cleanup after forced process
 termination, a crash, or power loss.
-This is not a system sandbox and this phase includes no real installer; future adapters remain
-responsible for safe process execution, output handling, and promptly reporting resource ownership.
+This is not a system sandbox. The Phase 2.5 macOS adapter is limited to the documented tool,
+dependency, Widget, and configuration actions; later adapters remain responsible for safe process
+execution, output handling, and promptly reporting resource ownership.
 
 ### Configuration manager foundation
 
@@ -318,6 +320,71 @@ reduce accidental and common race hazards but are not a system sandbox or a guar
 malicious concurrent writer, process crash, or power loss. This phase does not validate provider
 credentials, probe actual model dimensions, migrate vector indexes, or provide full rollback.
 Process environment values remain higher priority and are never copied as secrets into `.env`.
+
+### macOS installer adapter (Phase 2.5)
+
+`setup_cli.installation.macos.MacOSInstallerAdapter` is a UI-independent `InstallerAdapter` for the
+macOS Apple Silicon local setup profile. `InstallationCommandRunner` uses fixed argument vectors
+with `shell=False`, confines working directories to the repository, creates a curated child
+environment, and uses non-blocking POSIX pipe readers with a 64 KiB capture cap per stream while
+continuing to drain excess output. On timeout or cooperative cancellation it sends bounded TERM,
+then KILL if the invocation's process group remains. Its runtime deadline begins immediately before
+process creation; tool install and dependency sync actions use a two-hour limit, Widget build uses
+30 minutes, and the Homebrew prefix query uses 15 seconds. Long operations emit elapsed-time
+heartbeats only; transfer amount, speed and ETA stay unknown. It does not expose raw command output
+or exception strings in results. Descendants that escape the created session cannot be guaranteed
+to stop, and process-group checks cannot eliminate every PID/PGID reuse race. This is not a system
+sandbox.
+
+Supported action families are platform and shared CLI Bootstrap verification; tool reuse,
+verification, and selected installation routes for Node.js, pnpm, uv, and API Python; frozen
+frontend/API dependency sync and verification; the Widget-only build and artifact verification;
+and authorized Configuration Manager reuse, backup, configure, and verify actions. Frontend sync
+runs `pnpm install --frozen-lockfile` at the repository root. API sync runs
+`uv sync --frozen --extra dev` in `apps/api`, then validates the API venv and dependencies. Widget
+build runs only `pnpm --filter @embaid/widget build` and requires a non-empty regular
+`apps/widget/dist/widget.js`, the artifact consumed by the API.
+
+Homebrew is optional and is never bootstrapped by this adapter. Node.js, uv, and API Python installs
+use an already available Homebrew formula route, which changes the existing Homebrew prefix and is
+reachable only through the separately authorized install action. A `brew install` may also add or
+upgrade formula dependencies inside that prefix. The adapter does not install
+Command Line Tools, invoke `sudo`, or edit shell profiles. If Homebrew is unavailable, these
+install routes fail closed. pnpm is installed at the exact repository `packageManager` pin into the
+ignored `.setup/runtimes/pnpm` directory using the selected Node.js runtime and the pinned package
+version. Existing compatible tools are reused; `.nvmrc` is a preference, while `engines.node` and
+the exact pnpm pin are requirements. No minimum uv version is invented. Corepack network access
+stays disabled; the pnpm route invokes a recognized npm JavaScript entry point with the selected
+Node.js executable, a fixed public registry, and package scripts disabled. Unsupported or ambiguous
+entry points fail closed. A major-only `.nvmrc` preference selects the matching Homebrew `node@N`
+formula when installation is needed; the adapter does not silently switch formulas if unavailable.
+
+After successful tool REUSE, VERIFY, or INSTALL, the adapter may return an action-scoped
+`ExecutionContextUpdate` only with matching successful tool-check evidence. The Executor validates
+the action, tool identity, status, and evidence before creating a new immutable context for later
+actions. REUSE and VERIFY cannot replace an already selected executable; API Python handoffs must
+belong to this repository's `apps/api/.venv` when that venv is selected. Global PATH, process
+environment, and CWD are not changed. Selected paths govern direct invocations. PATH ordering for
+transitive subprocesses remains best effort and is not a runtime isolation guarantee. The handoff
+does not replace the original plan authorization. Repository tool requirements are parsed once by
+a shared read-only parser and rechecked from each planned tool or dependency action before it runs.
+The effective immutable context is scoped to one Executor run; carrying it into a later diagnosis or
+run is an Orchestrator responsibility. Configuration actions additionally require the adapter's
+saved plan, initial context, preview snapshot, and authorization to match the Executor invocation;
+tool handoffs do not change that original binding.
+Tool/check evidence is action-specific: a passing command or generic action status cannot provide
+unrelated Doctor checks or typed Widget evidence. The Widget build checks its output path before
+running; existing symlinks and non-regular artifacts are rejected. API sync is pinned to this
+repository's `apps/api/.venv` and checks existing `bin`, `lib`, and versioned `site-packages`
+directories before and after mutation. These checks reduce accidental external writes but are not a
+complete defense against a hostile concurrent filesystem actor.
+
+Ollama installation and lifecycle, model download, real model or embedding-dimension probes, and
+final Installation Ready verification remain Phase 2.6 work and are unsupported here. The adapter
+therefore cannot make a plan with required Phase 2.6 actions executable and does not claim that a
+complete installation is ready. Fake adapters in tests exercise orchestration only; they are not
+production Ollama support. Tests use temporary repositories and fake runners and do not install
+tools, sync dependencies, build the Widget, or modify the user's environment.
 
 ## 繁體中文
 
@@ -495,7 +562,7 @@ Quick 模式可以提出設定建立步驟，但仍須經計畫及個別操作�
 `setup_cli.installation.executor.execute_installation()` 接收 `PlanningResult`、Repository 相符的
 `ExecutionContext`、`InstallerAdapter` 與明確的 `ExecutionAuthorization`。計畫授權綁定該份計畫及明確選定工具路徑、
 PATH 項目的確定性指紋；替換選定路徑須重新取得授權。這不是密碼學簽章，也不證明核准者身分。未來 Installer
-若要交接變更後的 context，必須採用明確且另行確認的流程；本階段尚未實作交接。Executor 會在呼叫操作前驗證
+Phase 2.5 支援安裝或 API 同步成功後，以 Action 範圍更新工具 Context。更新僅限該 Action 產生的工具，不會取代原計畫授權。Executor 會在呼叫操作前驗證
 執行平台、必要 Doctor 檢查的操作路徑、Widget Bundle 與 Embedding Dimension 型別化驗證路徑、計畫閘門、依賴、
 Adapter 能力及 Repository 身分，並以同步方式執行，不解析 Doctor 終端文字。獨立且不支援的非必要操作會明確標記阻擋，
 不會被當成已滿足。
@@ -511,7 +578,7 @@ handle；啟動操作回報成功本身不代表本次流程擁有服務。登�
 仍由 Adapter 負責。一般操作取消不會取消使用獨立 token 的必要清理。進度 callback 發生錯誤後會停止後續回報；
 callback 的 `KeyboardInterrupt` 會要求取消，同時仍會嘗試清理已擁有資源。Adapter 例外及顯示文字會轉為穩定且安全的結果鍵。
 Executor 會在一般例外與 `KeyboardInterrupt` 後透過結構化清理嘗試釋放資源；程序強制終止、崩潰或斷電不在保證範圍內。
-本階段不提供系統沙盒或真實安裝器；後續 Adapter 仍須負責安全執行程序、處理輸出並即時回報資源所有權。
+這不是系統沙盒。Phase 2.5 macOS Adapter 僅支援文件列出的工具、依賴、Widget 與設定操作；後續 Adapter 仍須負責安全執行程序、處理輸出並即時回報資源所有權。
 
 
 ### 設定管理器基礎
@@ -547,3 +614,44 @@ Planner facts 會分別表示 `.env` 是否存在及設定是否完整。修改�
 這些檢查可降低常見意外與競爭風險，但不是系統沙盒，也不能保證抵抗惡意並行寫入、程序崩潰或斷電。
 本階段不驗證 Provider 憑證、不探測實際模型維度、不遷移向量索引，也不提供完整回復機制。程序環境仍優先於 `.env`，
 且其中的秘密不會複製到設定檔。
+
+### macOS 安裝 Adapter（Phase 2.5）
+
+`setup_cli.installation.macos.MacOSInstallerAdapter` 是供 macOS Apple Silicon 本機設定流程使用的
+UI-independent `InstallerAdapter`。`InstallationCommandRunner` 使用固定參數與 `shell=False`，將工作目錄
+限制在 repository 內，建立經篩選的子程序環境，使用 POSIX non-blocking pipe reader 排空輸出並將每個 stream
+的擷取上限設為 64 KiB。逾時或合作式取消時，會有界傳送 TERM；若本次程序群組仍存在，再傳送 KILL。執行期限從建立程序前開始；工具安裝及依賴同步上限為兩小時、Widget build 為 30 分鐘、Homebrew prefix 查詢為 15 秒。長操作只回報經過時間，傳輸量、速度與 ETA 維持未知。原始命令輸出及例外文字不會放入結果。逃離本次 session 的子程序不保證能停止，程序群組檢查也無法排除所有 PID／PGID 重用競爭；這不是系統沙盒。
+
+目前支援平台與共用 CLI Bootstrap 驗證、Node.js／pnpm／uv／API Python 工具重用及驗證，以及指定安裝路徑；
+前端與 API frozen 依賴同步及驗證；僅 Widget 套件的建置與產物驗證；以及經授權後委派給 Configuration Manager
+的設定重用、備份、寫入與驗證。前端同步在 repository 根目錄執行 `pnpm install --frozen-lockfile`；API
+同步在 `apps/api` 執行 `uv sync --frozen --extra dev`，之後驗證 API venv 與依賴。Widget 只執行
+`pnpm --filter @embaid/widget build`，並要求 API 實際消費的 `apps/widget/dist/widget.js` 是非空的一般檔案。
+
+Homebrew 是選用工具，Adapter 不會安裝 Homebrew。Node.js、uv 與 API Python 的安裝路徑使用已存在的 Homebrew
+formula；這會修改既有 Homebrew prefix，且只能透過各自獲得授權的安裝操作執行。Adapter 不安裝 Command Line
+Tools、不呼叫 `sudo`、也不修改 shell profile。`brew install` 也可能在該 prefix 新增或升級相依 formula。
+若沒有有效 Homebrew，這些安裝路徑會安全失敗。pnpm 依 Repository
+精確 `packageManager` 版本，使用選定 Node.js 安裝至 Git 忽略的 `.setup/runtimes/pnpm`。相容既有工具會優先
+重用；`.nvmrc` 是偏好，`engines.node` 與 pnpm 精確版本才是需求；不會捏造 uv 最低版本。
+Corepack 網路存取保持停用；pnpm 安裝使用所選 Node.js 直接執行可辨識的 npm JavaScript entry point、固定公開
+registry 並停用套件 script。無法確認 entry point 時會安全拒絕。若需要安裝 Node.js，僅支援 major-only
+`.nvmrc` 對應的 Homebrew `node@N` formula；不可用時不會靜默改用其他 formula。
+
+工具 REUSE、VERIFY 或 INSTALL 成功且帶有相符工具檢查證據後，Adapter 才可回傳 action-scoped
+`ExecutionContextUpdate`。Executor 會驗證 Action、工具身分、狀態及證據，再建立新的不可變 Context 交給後續操作。
+REUSE／VERIFY 不可替換已明確選定的 executable；API Python venv 交接必須屬於目標 repository 的
+`apps/api/.venv`。不修改全域 PATH、程序環境或 CWD。明確路徑只保證直接呼叫；工具啟動子程序時的 PATH 順序仍是
+盡力而為，不能視為 runtime 隔離。Context 交接不會取代原計畫授權。Planner 與 Adapter 共用唯讀 Repository
+需求解析器，並在各工具或依賴操作執行前重新確認計畫需求仍符合 Repository 設定。有效 Context 只在單次
+Executor 執行期間傳遞；跨流程重新診斷或延續 Context 留待 Orchestrator 處理。設定操作也會確認 Adapter
+保存的原計畫、初始 Context、Preview snapshot 與授權均符合本次 Executor 呼叫；工具交接不會改變此綁定。
+工具檢查證據只可滿足對應的 canonical Action／Check；一般命令成功不能提供無關 Doctor 檢查或 Widget 型別證據。
+Widget Build 會先檢查產物路徑，拒絕既有 symlink 與非一般檔案。API sync 固定使用本 repository 的
+`apps/api/.venv`，並在同步前後檢查既有 `bin`、`lib` 與版本化 `site-packages` 目錄。這些檢查可降低意外寫到
+repository 外的風險，但不是抵禦惡意並行檔案操作的完整防護。
+
+Ollama 安裝與服務生命週期、模型下載、實際模型或嵌入維度探測，以及最終 Installation Ready 驗證仍屬
+Phase 2.6，本階段不支援。若計畫包含必要的 Phase 2.6 操作，Adapter 不會讓該計畫變成可執行，也不會宣稱
+完整安裝已就緒。測試用 Fake Adapter 只驗證協調流程，不代表正式支援 Ollama。測試使用暫存 repository
+與 Fake Runner，不安裝工具、不同步依賴、不建置 Widget，也不修改使用者環境。

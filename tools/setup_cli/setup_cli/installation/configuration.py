@@ -336,6 +336,7 @@ class ConfigurationWriteResult:
         success = self.success and (
             self.action_id == action.action_id
             and self.action_type == action.action_type
+            and (action.action_type != ActionType.CONFIGURE or self.facts is not None)
         )
         error_code = self.error_code
         if self.success and not success:
@@ -356,7 +357,8 @@ class ConfigurationWriteResult:
             else "configuration.action.failed",
             satisfied_check_ids=action.check_ids
             if success
-            and action.action_type in {ActionType.VERIFY, ActionType.REUSE}
+            and action.action_type
+            in {ActionType.CONFIGURE, ActionType.VERIFY, ActionType.REUSE}
             and self.action_id == action.action_id
             and self.action_type == action.action_type
             else (),

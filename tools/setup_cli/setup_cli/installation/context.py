@@ -3,15 +3,77 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+from setup_cli.installation.models import ExecutionContextUpdate
 
 
 def _anchor(path: Path, root: Path) -> Path:
     candidate = path if path.is_absolute() else root / path
     # Keep executable shims and symlinks intact; Path.resolve() would dereference them.
     return Path(os.path.abspath(os.fspath(candidate)))
+
+
+def is_pnpm_javascript_entrypoint(executable: Path | None) -> bool:
+    """Accept only pnpm entrypoints that can run under the selected Node.js."""
+    if executable is None or not executable.is_file():
+        return False
+    try:
+        target = executable.resolve(strict=True)
+        with target.open("rb") as source:
+            first_line = source.readline(512).decode("utf-8", errors="ignore")
+        return target.suffix in {".js", ".cjs", ".mjs"} or (
+            first_line.startswith("#!") and "node" in first_line.casefold()
+        )
+    except OSError:
+        return False
+
+
+def discover_repository_pnpm(repo_root: Path) -> Path | None:
+    """Find a safe Wizard-local pnpm executable without changing the repository."""
+    root = Path(os.path.abspath(os.fspath(repo_root)))
+    runtime = root / ".setup" / "runtimes" / "pnpm"
+    directories = (
+        root / ".setup",
+        root / ".setup" / "runtimes",
+        runtime,
+        runtime / "node_modules",
+        runtime / "node_modules" / ".bin",
+    )
+    for directory in directories:
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("repository-local pnpm runtime directory is unsafe")
+
+    executable = runtime / "node_modules" / ".bin" / "pnpm"
+    try:
+        info = executable.lstat()
+    except FileNotFoundError:
+        return None
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+        raise ValueError("repository-local pnpm executable has an invalid file type")
+    try:
+        target = executable.resolve(strict=True)
+        target.relative_to(runtime.resolve(strict=True))
+        target_info = target.stat()
+    except (OSError, ValueError) as error:
+        raise ValueError("repository-local pnpm executable is unsafe") from error
+    if not stat.S_ISREG(target_info.st_mode):
+        raise ValueError("repository-local pnpm executable is not a regular file")
+    if not os.access(executable, os.X_OK):
+        raise ValueError("repository-local pnpm executable is not executable")
+    if not is_pnpm_javascript_entrypoint(executable):
+        raise ValueError(
+            "repository-local pnpm entrypoint is not a recognized Node.js script"
+        )
+    # Preserve the entrypoint/shim path instead of returning its resolved target.
+    return Path(os.path.abspath(os.fspath(executable)))
 
 
 @dataclass(frozen=True)
@@ -88,3 +150,31 @@ class ExecutionContext:
                 unique.append(value)
         result[path_key] = os.pathsep.join(unique)
         return result
+
+    def with_update(self, update: ExecutionContextUpdate) -> ExecutionContext:
+        """Return a new context after checking an action-scoped executable handoff."""
+        if not isinstance(update, ExecutionContextUpdate):
+            raise TypeError("update must be an ExecutionContextUpdate")
+        executable = update.executable
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise ValueError("updated executable is unavailable")
+        field_name = {
+            "node": "node_path",
+            "pnpm": "pnpm_path",
+            "uv": "uv_path",
+            "api_python": "api_python_path",
+        }[update.tool]
+        changes = {field_name: executable}
+        if update.api_venv_path is not None:
+            expected_venv = self.repo_root / "apps" / "api" / ".venv"
+            venv = _anchor(update.api_venv_path, self.repo_root)
+            if venv != expected_venv or not venv.is_dir():
+                raise ValueError("updated API venv is not the target repository venv")
+            # Keep the Doctor's recognized Unix/Windows layout and venv identity
+            # checks as the single selection contract.
+            from setup_cli.deployments.local import _api_venv_python
+
+            if _api_venv_python(self.repo_root, executable, venv) != executable:
+                raise ValueError("updated interpreter is not the target API venv")
+            changes["api_venv_path"] = venv
+        return replace(self, **changes)

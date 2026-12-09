@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -23,6 +24,7 @@ from setup_cli.installation.models import (
     ConditionEvidence,
     ConditionOutcome,
     ConfirmationType,
+    ExecutionContextUpdate,
     InstallAction,
     InstallationStatus,
     ProgressEvent,
@@ -278,6 +280,195 @@ class InstallationExecutorTests(unittest.TestCase):
             )
         return result, adapter
 
+    def test_verified_tool_context_handoff_reaches_dependent_actions(self):
+        planned = self.make_plan(
+            doctor_report(**{"tool.node": Status.FAIL, "tool.pnpm": Status.FAIL})
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "node"
+            executable.write_text("synthetic node", encoding="utf-8")
+            executable.chmod(0o700)
+            context = ExecutionContext(ROOT)
+
+            class ContextInstaller(FakeInstaller):
+                def __init__(self):
+                    super().__init__()
+                    self.contexts = []
+
+                def execute(self, action, context, **kwargs):
+                    self.contexts.append((action.action_id, context.node_path))
+                    if action.action_id == "node.install":
+                        return ActionResult(
+                            action.action_id,
+                            ActionStatus.SUCCESS,
+                            "installer.verified",
+                            satisfied_check_ids=action.check_ids,
+                            context_update=ExecutionContextUpdate(
+                                action.action_id, "node", executable
+                            ),
+                        )
+                    return super().execute(action, context, **kwargs)
+
+            adapter = ContextInstaller()
+            result, _ = self.run_plan(planned, adapter, context=context)
+            self.assertEqual(result.status, InstallationStatus.SUCCESS)
+            install_position = next(
+                index
+                for index, (action_id, _) in enumerate(adapter.contexts)
+                if action_id == "node.install"
+            )
+            later_contexts = [
+                selected for _, selected in adapter.contexts[install_position + 1 :]
+            ]
+            self.assertTrue(later_contexts)
+            self.assertTrue(all(selected == executable for selected in later_contexts))
+            self.assertEqual(context.node_path, None)
+
+    def test_tool_reuse_handoff_reaches_later_actions(self):
+        planned = self.make_plan()
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "selected-node"
+            executable.write_text("synthetic", encoding="utf-8")
+            executable.chmod(0o700)
+            context = ExecutionContext(ROOT)
+
+            class ReuseContextInstaller(FakeInstaller):
+                def __init__(self):
+                    super().__init__()
+                    self.contexts = []
+
+                def execute(self, action, context, **kwargs):
+                    self.contexts.append((action.action_id, context.node_path))
+                    if action.action_id == "node.reuse":
+                        return ActionResult(
+                            action.action_id,
+                            ActionStatus.SUCCESS,
+                            "installer.verified",
+                            satisfied_check_ids=action.check_ids,
+                            context_update=ExecutionContextUpdate(
+                                action.action_id, "node", executable
+                            ),
+                        )
+                    return super().execute(action, context, **kwargs)
+
+            adapter = ReuseContextInstaller()
+            result, _ = self.run_plan(planned, adapter, context=context)
+            self.assertEqual(result.status, InstallationStatus.SUCCESS)
+            pnpm_context = next(
+                selected
+                for action_id, selected in adapter.contexts
+                if action_id in {"pnpm.reuse", "pnpm.verify"}
+            )
+            self.assertEqual(pnpm_context, executable)
+            self.assertIsNone(context.node_path)
+
+    def test_success_without_check_evidence_blocks_required_dependency(self):
+        planned = self.make_plan()
+
+        class MissingCheckEvidenceInstaller(FakeInstaller):
+            def execute(self, action, context, **kwargs):
+                if action.action_id == "node.reuse":
+                    self.calls.append(action.action_id)
+                    return ActionResult(
+                        action.action_id,
+                        ActionStatus.SUCCESS,
+                        "installer.completed_without_probe_evidence",
+                    )
+                return super().execute(action, context, **kwargs)
+
+        adapter = MissingCheckEvidenceInstaller()
+        result, _ = self.run_plan(planned, adapter)
+        by_id = {item.action_id: item for item in result.action_results}
+        self.assertEqual(by_id["node.reuse"].status, ActionStatus.SUCCESS)
+        self.assertEqual(by_id["pnpm.reuse"].status, ActionStatus.BLOCKED)
+        self.assertNotIn("pnpm.reuse", adapter.calls)
+        self.assertNotEqual(result.status, InstallationStatus.SUCCESS)
+
+    def test_context_update_without_matching_success_evidence_is_rejected(self):
+        planned = self.make_plan()
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = Path(temporary) / "node"
+            executable.write_text("synthetic", encoding="utf-8")
+            executable.chmod(0o700)
+
+            class InvalidEvidenceInstaller(FakeInstaller):
+                def __init__(self):
+                    super().__init__()
+                    self.actions_seen = []
+
+                def execute(self, action, context, **kwargs):
+                    self.actions_seen.append(action.action_id)
+                    if action.action_id == "node.reuse":
+                        return ActionResult(
+                            action.action_id,
+                            ActionStatus.SUCCESS,
+                            "installer.verified",
+                            context_update=ExecutionContextUpdate(
+                                action.action_id, "node", executable
+                            ),
+                        )
+                    return super().execute(action, context, **kwargs)
+
+            adapter = InvalidEvidenceInstaller()
+            result, _ = self.run_plan(planned, adapter)
+            node_result = next(
+                item for item in result.action_results if item.action_id == "node.reuse"
+            )
+            self.assertEqual(node_result.status, ActionStatus.FAILED)
+            self.assertEqual(node_result.error_code, "adapter_result_invalid")
+            self.assertNotIn("pnpm.reuse", adapter.actions_seen)
+
+    def test_reuse_context_update_cannot_replace_explicit_tool_selection(self):
+        planned = self.make_plan()
+        with tempfile.TemporaryDirectory() as temporary:
+            selected = Path(temporary) / "selected-node"
+            replacement = Path(temporary) / "replacement-node"
+            for executable in (selected, replacement):
+                executable.write_text("synthetic", encoding="utf-8")
+                executable.chmod(0o700)
+            context = ExecutionContext(ROOT, node_path=selected)
+
+            class ReplacementInstaller(FakeInstaller):
+                def __init__(self):
+                    super().__init__()
+                    self.actions_seen = []
+
+                def execute(self, action, context, **kwargs):
+                    self.actions_seen.append(action.action_id)
+                    if action.action_id == "node.reuse":
+                        return ActionResult(
+                            action.action_id,
+                            ActionStatus.SUCCESS,
+                            "installer.verified",
+                            satisfied_check_ids=action.check_ids,
+                            context_update=ExecutionContextUpdate(
+                                action.action_id, "node", replacement
+                            ),
+                        )
+                    return super().execute(action, context, **kwargs)
+
+            adapter = ReplacementInstaller()
+            result, _ = self.run_plan(planned, adapter, context=context)
+            node_result = next(
+                item for item in result.action_results if item.action_id == "node.reuse"
+            )
+            self.assertEqual(node_result.status, ActionStatus.FAILED)
+            self.assertEqual(node_result.error_code, "adapter_result_invalid")
+            self.assertNotIn("pnpm.reuse", adapter.actions_seen)
+
+    def test_homebrew_backed_install_requires_individual_authorization(self):
+        planned = self.make_plan(doctor_report(**{"tool.node": Status.FAIL}))
+        context = ExecutionContext(ROOT)
+        auth = ExecutionAuthorization(
+            planning_fingerprint(planned, context), True, frozenset()
+        )
+        result, adapter = self.run_plan(planned, FakeInstaller(), auth, context=context)
+        self.assertEqual(adapter.calls, [])
+        node_result = next(
+            item for item in result.action_results if item.action_id == "node.install"
+        )
+        self.assertEqual(node_result.status, ActionStatus.BLOCKED)
+
     def test_healthy_real_plan_reuses_present_models_and_reaches_ready(self):
         planned = self.make_plan()
         result, adapter = self.run_plan(planned)
@@ -456,6 +647,34 @@ class InstallationExecutorTests(unittest.TestCase):
         self.assertNotIn("node.install", adapter.calls)
         self.assertNotIn("pnpm.install", adapter.calls)
         self.assertNotEqual(result.status, InstallationStatus.SUCCESS)
+
+    def test_bootstrap_failure_code_is_preserved_and_blocks_mutation(self):
+        planned = self.make_plan(
+            doctor_report(**{"tool.node": Status.FAIL, "tool.pnpm": Status.FAIL})
+        )
+
+        class BootstrapNotReady(FakeInstaller):
+            def execute(self, action, context, **kwargs):
+                if action.action_id == "bootstrap.verify":
+                    self.calls.append(action.action_id)
+                    return ActionResult(
+                        action.action_id,
+                        ActionStatus.FAILED,
+                        "installer.bootstrap.not_ready",
+                        error_code="installer.bootstrap_not_ready",
+                    )
+                return super().execute(action, context, **kwargs)
+
+        adapter = BootstrapNotReady()
+        result, _ = self.run_plan(planned, adapter)
+        by_id = {item.action_id: item for item in result.action_results}
+        self.assertEqual(
+            by_id["bootstrap.verify"].error_code,
+            "installer.bootstrap_not_ready",
+        )
+        self.assertNotIn("node.install", adapter.calls)
+        self.assertNotIn("pnpm.install", adapter.calls)
+        self.assertEqual(result.status, InstallationStatus.FAILED)
 
     def test_required_failure_blocks_dependents_and_keeps_completed_results(self):
         from setup_cli.installation.models import SetupMode

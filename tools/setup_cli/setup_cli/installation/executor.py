@@ -6,7 +6,7 @@ import hashlib
 import json
 import platform
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from setup_cli.installation.context import ExecutionContext
@@ -53,6 +53,9 @@ _INDIVIDUAL_TYPES = frozenset(
         ActionType.START_TEMPORARY_SERVICE,
     }
 )
+_HOMEBREW_BACKED_INSTALLS = frozenset(
+    {"node.install", "uv.install", "api_python.install"}
+)
 _SAFE_UNITS = frozenset({"bytes", "items", "steps"})
 _SAFE_CONFIGURATION_ERRORS = frozenset(
     {
@@ -84,11 +87,109 @@ _SAFE_CONFIGURATION_ERRORS = frozenset(
         "config.platform_unsupported",
     }
 )
+_SAFE_INSTALLER_ERRORS = frozenset(
+    {
+        "installer.api_tools_missing",
+        "installer.api_venv_invalid",
+        "installer.api_python_invalid",
+        "installer.action_contract_invalid",
+        "installer.bootstrap_not_ready",
+        "installer.cancelled",
+        "installer.command_failed",
+        "installer.command_timeout",
+        "installer.executable_unavailable",
+        "installer.frontend_tools_missing",
+        "installer.frontend_tools_invalid",
+        "installer.homebrew_required",
+        "installer.homebrew_invalid",
+        "installer.install_path_invalid",
+        "installer.install_route_unsupported",
+        "installer.invalid_timeout",
+        "installer.node_required",
+        "installer.node_preference_unsupported",
+        "installer.output_incomplete",
+        "installer.pnpm_requirement_invalid",
+        "installer.platform_unsupported",
+        "installer.post_install_validation_failed",
+        "installer.process_cleanup_failed",
+        "installer.process_start_failed",
+        "installer.python_requirement_invalid",
+        "installer.repository_requirement_mismatch",
+        "installer.runner_internal_error",
+        "installer.runner_setup_failed",
+        "installer.runtime_path_unsafe",
+        "installer.unsupported_action",
+        "installer.validation_failed",
+        "installer.widget_bundle_invalid",
+        "installer.working_directory_invalid",
+    }
+)
 
 
 def _adapter_failure_code(code: str | None) -> str:
     """Preserve only reviewed, stable Configuration Manager error identifiers."""
-    return code if code in _SAFE_CONFIGURATION_ERRORS else "adapter_failed"
+    return (
+        code
+        if code in _SAFE_CONFIGURATION_ERRORS or code in _SAFE_INSTALLER_ERRORS
+        else "adapter_failed"
+    )
+
+
+def _safe_adapter_message_params(result: ActionResult) -> Mapping[str, str]:
+    """Keep only a reviewed stable cause code for command cleanup failures."""
+    if result.error_code != "installer.process_cleanup_failed":
+        return {}
+    cause = result.message_params.get("cause_code")
+    if cause in _SAFE_INSTALLER_ERRORS:
+        return {"cause_code": cause}
+    return {}
+
+
+def _validate_context_update(
+    action: InstallAction,
+    adapter_result: ActionResult,
+    context: ExecutionContext,
+) -> ExecutionContext:
+    """Apply only a successful, action-scoped tool update with matching evidence."""
+    update = adapter_result.context_update
+    if update is None:
+        return context
+    expected = {
+        "node.reuse": ("node", ActionType.REUSE, "tool.node"),
+        "node.verify": ("node", ActionType.VERIFY, "tool.node"),
+        "node.install": ("node", ActionType.INSTALL, "tool.node"),
+        "pnpm.reuse": ("pnpm", ActionType.REUSE, "tool.pnpm"),
+        "pnpm.verify": ("pnpm", ActionType.VERIFY, "tool.pnpm"),
+        "pnpm.install": ("pnpm", ActionType.INSTALL, "tool.pnpm"),
+        "uv.reuse": ("uv", ActionType.REUSE, "tool.uv"),
+        "uv.verify": ("uv", ActionType.VERIFY, "tool.uv"),
+        "uv.install": ("uv", ActionType.INSTALL, "tool.uv"),
+        "api_python.reuse": ("api_python", ActionType.REUSE, "tool.python"),
+        "api_python.verify": ("api_python", ActionType.VERIFY, "tool.python"),
+        "api_python.install": ("api_python", ActionType.INSTALL, "tool.python"),
+        "api.sync": ("api_python", ActionType.SYNC, "dependencies.api"),
+    }.get(action.action_id)
+    if (
+        expected is None
+        or update.action_id != action.action_id
+        or update.tool != expected[0]
+        or action.action_type != expected[1]
+        or expected[2] not in action.check_ids
+        or adapter_result.status != ActionStatus.SUCCESS
+        or expected[2] not in adapter_result.satisfied_check_ids
+    ):
+        raise ValueError("context update lacks matching successful action evidence")
+    if action.action_type in {ActionType.REUSE, ActionType.VERIFY}:
+        field_name = {
+            "node": "node_path",
+            "pnpm": "pnpm_path",
+            "uv": "uv_path",
+            "api_python": "api_python_path",
+        }[update.tool]
+        selected = getattr(context, field_name)
+        if selected is not None and selected != update.executable:
+            raise ValueError("reuse or verification cannot replace a selected tool")
+    return context.with_update(update)
 
 
 @dataclass(frozen=True)
@@ -190,11 +291,13 @@ def _safe_result(
     satisfied_verification_ids: tuple[str, ...] = (),
     error_code: str | None = None,
     exit_code: int | None = None,
+    message_params: Mapping[str, str] | None = None,
 ) -> ActionResult:
     return ActionResult(
         action.action_id,
         status,
         message_key,
+        message_params=message_params or {},
         satisfied_check_ids=satisfied_check_ids,
         condition_evidence=condition_evidence,
         condition_was_met=condition_was_met,
@@ -512,6 +615,7 @@ def _preflight_error(
                 return "mutation_confirmation_missing", "executor.authorization.invalid"
         sensitive = action.action_type != ActionType.STOP_TEMPORARY_SERVICE and (
             action.requires_privilege
+            or action.action_id in _HOMEBREW_BACKED_INSTALLS
             or (
                 action.action_id.startswith("homebrew.")
                 and action.action_type in _MUTATING_TYPES
@@ -557,6 +661,14 @@ def _preflight_error(
         return "authorization_mismatch", "executor.authorization.mismatch"
     if authorization.individually_confirmed_action_ids - action_ids:
         return "authorization_action_unknown", "executor.authorization.invalid"
+    binding_validator = getattr(adapter, "validate_execution_binding", None)
+    if binding_validator is not None:
+        try:
+            binding_valid = binding_validator(result, context, authorization)
+        except Exception:  # noqa: BLE001 - integration binding fails closed
+            binding_valid = False
+        if binding_valid is not True:
+            return "adapter_execution_binding_invalid", "executor.plan.invalid"
     return None
 
 
@@ -658,6 +770,7 @@ def execute_installation(
         )
 
     results: dict[str, ActionResult] = {}
+    effective_context = context
     owned: dict[str, OwnedResource] = {}
     limitations: list[str] = []
     callback_enabled = on_progress is not None
@@ -774,7 +887,7 @@ def execute_installation(
         try:
             adapter_result = adapter.execute(
                 action,
-                context,
+                effective_context,
                 cancellation=CancellationToken(),
                 prior_results=tuple(
                     results[item.action_id]
@@ -1116,7 +1229,7 @@ def execute_installation(
             try:
                 adapter_result = adapter.execute(
                     action,
-                    context,
+                    effective_context,
                     cancellation=cleanup_token if cleanup else cancellation,
                     prior_results=prior_results,
                     owned_resources=resources_for_action,
@@ -1258,6 +1371,7 @@ def execute_installation(
                         action,
                         safe_status,
                         _progress_key(safe_status),
+                        message_params=_safe_adapter_message_params(adapter_result),
                         satisfied_check_ids=adapter_result.satisfied_check_ids,
                         satisfied_verification_ids=adapter_result.satisfied_verification_ids,
                         condition_evidence=adapter_result.condition_evidence,
@@ -1275,6 +1389,10 @@ def execute_installation(
                         ),
                         exit_code=adapter_result.exit_code,
                     )
+                    if adapter_result.context_update is not None:
+                        effective_context = _validate_context_update(
+                            action, adapter_result, effective_context
+                        )
                 except (TypeError, ValueError):
                     result = _safe_result(
                         action,

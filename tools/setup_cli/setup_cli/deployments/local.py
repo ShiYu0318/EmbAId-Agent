@@ -143,6 +143,7 @@ def _tool(
     cwd: Path | None = None,
     environment: Mapping[str, str] | None = None,
     executable: Path | None = None,
+    node_executable: Path | None = None,
 ) -> CheckResult:
     required_version = f"=={minimum}" if exact else f">={minimum}" if minimum else None
     tool_name = {
@@ -152,7 +153,13 @@ def _tool(
         "tool.uv": "uv",
         "tool.python": "Python",
     }.get(check_id, check_id.removeprefix("tool."))
-    selected_command = [str(executable), *command[1:]] if executable else command
+    selected_command = (
+        [str(node_executable), str(executable), *command[1:]]
+        if executable is not None and node_executable is not None
+        else [str(executable), *command[1:]]
+        if executable
+        else command
+    )
     options = {"timeout": 3}
     if cwd is not None:
         options["cwd"] = cwd
@@ -867,6 +874,25 @@ def run_diagnostics(
             "api_python": execution_context.api_python_path,
             "ollama": execution_context.ollama_path,
         }
+    local_pnpm_error = False
+    local_pnpm_selected = False
+    if selected_tools.get("pnpm") is None:
+        try:
+            from setup_cli.installation.context import discover_repository_pnpm
+
+            selected_tools["pnpm"] = discover_repository_pnpm(root)
+            local_pnpm_selected = selected_tools["pnpm"] is not None
+        except (OSError, ValueError):
+            local_pnpm_error = True
+    else:
+        try:
+            from setup_cli.installation.context import discover_repository_pnpm
+
+            local_pnpm_selected = selected_tools["pnpm"] == discover_repository_pnpm(
+                root
+            )
+        except (OSError, ValueError):
+            local_pnpm_error = True
     checks = [platform_check]
     package = json.loads((root / "package.json").read_text(encoding="utf-8"))
     node_min = package.get("engines", {}).get("node", ">=20").lstrip(">= ")
@@ -875,6 +901,51 @@ def run_diagnostics(
     pyproject = python_project.read_text(encoding="utf-8")
     py_min_match = re.search(r'requires-python\s*=\s*">=([0-9.]+)"', pyproject)
     python_min = py_min_match.group(1) if py_min_match else None
+    pnpm_node = selected_tools.get("node")
+    if pnpm_node is None and local_pnpm_selected:
+        path_value = (
+            next(
+                (value for key, value in environment.items() if key.lower() == "path"),
+                "",
+            )
+            if environment is not None
+            else None
+        )
+        node_value = shutil.which("node", path=path_value)
+        pnpm_node = Path(os.path.abspath(node_value)) if node_value else None
+        if pnpm_node is None:
+            local_pnpm_error = True
+    if local_pnpm_selected:
+        try:
+            from setup_cli.installation.context import is_pnpm_javascript_entrypoint
+
+            if not is_pnpm_javascript_entrypoint(selected_tools.get("pnpm")):
+                local_pnpm_error = True
+        except (OSError, ValueError):
+            local_pnpm_error = True
+    pnpm_check = (
+        CheckResult(
+            "tool.pnpm",
+            "tool",
+            Status.ERROR,
+            "Could not safely inspect the repository-local package manager.",
+            required=True,
+            message_key="tool.execution_error",
+            message_params={"tool": "pnpm"},
+        )
+        if local_pnpm_error
+        else _tool(
+            "tool.pnpm",
+            ["pnpm", "--version"],
+            True,
+            pnpm_exact,
+            exact=True,
+            cwd=root,
+            environment=environment,
+            executable=selected_tools.get("pnpm"),
+            node_executable=pnpm_node if local_pnpm_selected else None,
+        )
+    )
     checks.extend(
         [
             _tool(
@@ -889,16 +960,7 @@ def run_diagnostics(
                 environment=environment,
                 executable=selected_tools.get("node"),
             ),
-            _tool(
-                "tool.pnpm",
-                ["pnpm", "--version"],
-                True,
-                pnpm_exact,
-                exact=True,
-                cwd=root,
-                environment=environment,
-                executable=selected_tools.get("pnpm"),
-            ),
+            pnpm_check,
             _tool(
                 "tool.uv",
                 ["uv", "--version"],

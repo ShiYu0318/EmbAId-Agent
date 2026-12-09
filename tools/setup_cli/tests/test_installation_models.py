@@ -137,6 +137,31 @@ class InstallationModelTests(unittest.TestCase):
                 False,
             )
 
+    def test_check_producing_success_requires_matching_check_evidence(self):
+        reused = InstallAction(
+            "api.reuse",
+            ActionType.REUSE,
+            ("dependencies.api",),
+            description_key="action.reuse",
+        )
+        dependent = InstallAction(
+            "widget.build",
+            ActionType.BUILD,
+            (),
+            depends_on=("api.reuse",),
+            description_key="action.build",
+            verification_ids=("widget.bundle",),
+        )
+        missing_evidence = ActionResult(
+            "api.reuse", ActionStatus.SUCCESS, "action.succeeded"
+        )
+        self.assertFalse(InstallationResult._action_satisfied(reused, missing_evidence))
+        self.assertFalse(
+            InstallationResult._dependency_satisfied(
+                dependent, reused, missing_evidence
+            )
+        )
+
     def test_typed_verification_requires_evidence_for_success_and_dependency(self):
         widget = action(
             "widget.build",
@@ -720,7 +745,12 @@ class InstallationModelTests(unittest.TestCase):
                 SetupMode.QUICK, "darwin-arm64", True, (verify, final, optional)
             ),
             (
-                ActionResult("reuse", ActionStatus.SUCCESS, "existing.verified"),
+                ActionResult(
+                    "reuse",
+                    ActionStatus.SUCCESS,
+                    "existing.verified",
+                    satisfied_check_ids=("check.existing",),
+                ),
                 ActionResult(
                     "final",
                     ActionStatus.SUCCESS,
