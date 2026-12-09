@@ -774,6 +774,7 @@ def execute_installation(
     *,
     on_progress: ProgressCallback | None = None,
     cancellation: CancellationToken | None = None,
+    on_effective_context: Callable[[ExecutionContext], None] | None = None,
 ) -> InstallationResult:
     """Execute one confirmed plan synchronously and preserve acquired cleanup duties.
 
@@ -1369,6 +1370,7 @@ def execute_installation(
             finally:
                 revoke_registration()
                 active_progress[action.action_id] = False
+            handoff_context: ExecutionContext | None = None
             if result is None:
                 try:
                     if type(adapter_result) is not ActionResult:
@@ -1537,9 +1539,10 @@ def execute_installation(
                         exit_code=adapter_result.exit_code,
                     )
                     if adapter_result.context_update is not None:
-                        effective_context = _validate_context_update(
+                        handoff_context = _validate_context_update(
                             action, adapter_result, effective_context
                         )
+                        effective_context = handoff_context
                 except (TypeError, ValueError):
                     result = _safe_result(
                         action,
@@ -1553,6 +1556,17 @@ def execute_installation(
                     )
 
             mark(action, result)
+            if handoff_context is not None and on_effective_context is not None:
+                try:
+                    # The result is already recorded. Handoff observer failures
+                    # cannot rewrite a verified adapter result.
+                    on_effective_context(handoff_context)
+                except KeyboardInterrupt:
+                    raise
+                except Exception:  # noqa: BLE001 - observer errors are non-fatal
+                    limitation = "executor.context.handoff_callback_failed"
+                    if limitation not in limitations:
+                        limitations.append(limitation)
             if cleanup:
                 if result.status == ActionStatus.SUCCESS:
                     owned.pop(action.condition_action_id or "", None)

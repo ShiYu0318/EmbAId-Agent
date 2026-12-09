@@ -725,6 +725,24 @@ def plan_installation(
                 issues.append(
                     PlanIssue("choice_required", "planner.choice.required", check_id)
                 )
+        elif (
+            status == Status.WARNING
+            and checks[check_id].message_key == "tool.version_mismatch"
+            and options.mode == SetupMode.CUSTOM
+            and key in options.selected_installations
+        ):
+            add(
+                f"{key}.install",
+                kind,
+                (check_id,),
+                deps=tool_deps,
+                params=tool_params,
+                confirm=(
+                    ConfirmationType.INDIVIDUAL
+                    if key in {"node", "uv", "api_python"}
+                    else ConfirmationType.PLAN
+                ),
+            )
         elif status in {Status.SKIPPED, Status.WARNING}:
             # Neither state proves that the tool is missing.
             add(
@@ -1055,6 +1073,28 @@ def plan_installation(
             and config.embedding_model is not None
             and options.selected_embedding_model != config.embedding_model
         )
+        if embedding_model_changed:
+            issues.append(
+                PlanIssue(
+                    "embedding_model_index_compatibility_unknown",
+                    "planner.embedding.index_compatibility_unknown",
+                    "ollama.embedding_model",
+                    False,
+                )
+            )
+        elif (
+            config.embedding_model is not None
+            and config.embedding_dimension is None
+            and selected_dimension is not None
+        ):
+            issues.append(
+                PlanIssue(
+                    "embedding_index_compatibility_unknown",
+                    "planner.embedding.index_compatibility_unknown",
+                    "ollama.embedding_model",
+                    False,
+                )
+            )
         if dimension_choice_missing or (
             embedding_model_changed and selected_dimension is None
         ):
@@ -1346,16 +1386,6 @@ def plan_installation(
         and config.embedding_model is not None
         and options.selected_embedding_model != config.embedding_model
     )
-    if incomplete_embedding_model_changed:
-        issues.append(
-            PlanIssue(
-                "embedding_model_index_compatibility_unknown",
-                "planner.embedding.index_compatibility_unknown",
-                "ollama.embedding_model",
-                False,
-            )
-        )
-
     if options.selected_embedding_dimension is not None:
         if config.state not in {
             ConfigurationState.VALID_OLLAMA,
@@ -1436,11 +1466,11 @@ def plan_installation(
                 "embedding_dimension": str(
                     options.selected_embedding_dimension
                     if options.selected_embedding_dimension is not None
-                    else config.embedding_dimension
-                    if embed == config.embedding_model
                     else DEFAULT_EMBEDDING_DIMENSION
                     if embed == DEFAULT_EMBEDDING_MODEL
-                    and config.embedding_model is None
+                    and config.embedding_dimension is None
+                    else config.embedding_dimension
+                    if embed == config.embedding_model
                     else ""
                 )
             }
@@ -1483,10 +1513,11 @@ def plan_installation(
             "embedding_dimension": str(
                 options.selected_embedding_dimension
                 if options.selected_embedding_dimension is not None
-                else config.embedding_dimension
-                if embed == config.embedding_model
                 else DEFAULT_EMBEDDING_DIMENSION
                 if embed == DEFAULT_EMBEDDING_MODEL
+                and config.embedding_dimension is None
+                else config.embedding_dimension
+                if embed == config.embedding_model
                 else ""
             ),
             "ollama_base_url": endpoint or "",

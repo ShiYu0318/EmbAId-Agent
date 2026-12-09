@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import ipaddress
 import os
 import platform
@@ -11,7 +10,6 @@ import re
 import shutil
 import stat
 import subprocess
-import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
@@ -28,6 +26,7 @@ from setup_cli.deployments.local import (
     _python_tool_check,
     _tool,
 )
+from setup_cli.installation.bootstrap import cli_bootstrap_ready
 from setup_cli.installation.command import (
     InstallationCommandRunner,
     InstallCommandResult,
@@ -384,6 +383,9 @@ class MacOSInstallerAdapter(InstallerAdapter):
             or planning_result.repo_root != context.repo_root
             or self._configuration_preview.blocked
             or self._configuration_preview.snapshot_id is None
+            or not self._configuration_manager.preview_matches_plan(
+                planning_result, self._configuration_preview
+            )
         ):
             return False
         snapshot_id = self._configuration_preview.snapshot_id
@@ -1824,15 +1826,7 @@ def _command_failure(
 
 
 def _bootstrap_ready(context: ExecutionContext) -> bool:
-    expected = context.repo_root / "tools" / "setup_cli" / ".venv"
-    try:
-        return (
-            Path(sys.prefix) == expected
-            and sys.version_info >= (3, 13)
-            and importlib.util.find_spec("rich") is not None
-        )
-    except (ImportError, ValueError):
-        return False
+    return cli_bootstrap_ready(context)
 
 
 def _selected_tool(context: ExecutionContext, tool: str | None) -> Path | None:

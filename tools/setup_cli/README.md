@@ -437,9 +437,71 @@ Frontend runtime services are not Installation Ready requirements. The gate does
 cleaned service or claim Runtime Ready. HTTP cancellation closes this client's request and has
 bounded reader cleanup, but cannot prove server-side pull work stopped. Integration tests use fake
 Ollama/processes and temporary repositories; real HTTP transport is exercised only against an
-isolated localhost test server. Homebrew bootstrap, Wizard orchestration, and real-environment
-end-to-end acceptance remain incomplete; no real model download, service operation, dependency
-sync, or system installation was run.
+isolated localhost test server. The Phase 2.7 Wizard orchestration and terminal UI are implemented,
+but remain subject to final review and real-environment acceptance. Homebrew bootstrap remains
+unsupported; no real model download, service operation, dependency sync, or system installation was
+run.
+
+### Installation Wizard CLI (Phase 2.7)
+
+Run the interactive Wizard from the prepared CLI environment:
+
+```sh
+tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard
+tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard --lang zh-TW --mode custom
+tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard --mode quick --dry-run
+```
+
+The CLI also accepts `--lang en`, `--mode quick|custom`, `--verbose`, `--root PATH`, and `--help`.
+Repository discovery is anchored to the Wizard module's resolved repository, not the caller's
+working directory. An explicit `--root` must be absolute, have the EmbAId-Agent project identity,
+and contain regular manifests for the root, setup CLI and API plus the expected application
+directories. A `.git` directory is not required. Help only parses arguments. A non-interactive
+terminal cannot authorize an installation; a non-interactive Quick dry run uses English and safe
+defaults, while Custom dry run requires an interactive terminal and is otherwise refused.
+
+The UI uses Rich for tables and progress display and Rich's terminal input for prompts; Questionary
+is not declared or required. Bootstrap readiness checks Python 3.13+, the active
+`tools/setup_cli/.venv` identity, and that Rich Console can be imported and instantiated. The Wizard does not install Python packages or
+bootstrap Homebrew/Command Line Tools. If the prepared CLI runtime is unavailable, prepare it using
+the documented `uv sync --project tools/setup_cli --locked` step before running the Wizard.
+
+Quick mode uses current Doctor and Configuration Manager facts to propose the minimum plan,
+including local Ollama configuration and the guarded temporary-service path when appropriate.
+Custom mode asks only about currently relevant missing tools, repairable version mismatches,
+settings and independently selectable chat model, embedding model or dimension changes. Neither
+mode grants authorization. The Wizard displays the Planner's actions, dependencies, conditions,
+blocking issues, safe configuration preview, index compatibility warnings and individual approval
+requirements before asking for approval. Configuration Preview values exclude JWT contents; an
+authorized configuration action generates a missing JWT only when it executes. Refusing a required
+unconditional individual approval prevents execution from starting. Refusing a conditional model
+download does not block a fresh PRESENT result: the download is skipped and verification continues.
+If the fresh probe reports MISSING without download authorization, the download and its required
+dependents are blocked. UNKNOWN or ERROR never authorizes a download.
+
+`--dry-run` permits diagnostics, configuration inspection, planning and a safe preview, but creates
+no execution authorization and does not call the Executor. It returns `INCOMPLETE` / exit code 2
+because no installation was performed, even when the proposed plan is structurally executable.
+Normal exit codes follow `WizardExitCode`: success 0, failed 1, incomplete 2, cancelled 130.
+Installation Ready does not mean Runtime Ready; the Wizard does not start API, Dashboard or a
+permanent Ollama service.
+
+Progress is action-scoped. A determinate bar appears only when an action provides a valid completed
+and total pair; otherwise the UI shows an elapsed-time spinner. It does not invent ETA, speed,
+overall installation percentage, or Ollama whole-model percentage. Results show final status and
+exit code, Installation Ready, per-action terminal states, safe error codes, cleanup outcome and
+limitations. Ctrl+C is passed through the Executor cancellation token so owned temporary resources
+still receive cleanup. Rendering errors do not rewrite an Executor result. A failed or incomplete run
+can offer re-diagnosis; accepting it creates a new report, plan, configuration preview and
+authorization. Cleanup uncertainty (including process or Ollama stream cleanup errors) blocks
+normal retry and asks the user to resolve the leftover resource first. Retry confirmation must be
+explicit. Only validated Context handoffs are retained inside the current Orchestrator run;
+executable paths are rechecked immediately before re-diagnosis. No global PATH, CWD or environment
+changes are made.
+
+Phase 2.8 Bootstrap and real-machine end-to-end acceptance are not complete. This CLI requires the
+prepared Doctor/Wizard environment and the documented macOS Apple Silicon support profile. Prompts
+use Rich Console input; Questionary and a self-installing Bootstrap flow are not included.
 
 ## 繁體中文
 
@@ -741,5 +803,43 @@ Embedding Dimension 透過實際 `/api/embed` 回應計算向量長度、檢查�
 暫時服務所有權且成功清理時，才允許以清理前證據解釋清理造成的離線狀態；重用的既有服務須依目前狀態驗證，且不會被停止。
 API 與 Frontend runtime service 不是 Installation Ready 必要條件。最終 Gate 不會重新啟動已清理服務，也不代表 Runtime Ready。
 HTTP 取消會關閉本次 client request 並有界清理 reader，但不能證明 server 端 pull 工作已停止。整合測試使用 fake Ollama／process
-及暫存 Repository；真實 HTTP transport 僅以隔離 localhost 測試伺服器驗證。Homebrew Bootstrap、Wizard Orchestration 與真實環境
-端到端驗收仍未完成；本次未執行真實模型下載、服務操作、依賴同步或系統安裝。
+及暫存 Repository；真實 HTTP transport 僅以隔離 localhost 測試伺服器驗證。Wizard Orchestration 與終端 UI 已實作，仍待最終人工驗收及
+真實環境測試；Homebrew Bootstrap 尚未支援。本次未執行真實模型下載、服務操作、依賴同步或系統安裝。
+
+### 安裝精靈 CLI（Phase 2.7）
+
+請使用已準備好的 CLI 環境啟動互動精靈：
+
+```sh
+tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard
+tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard --lang zh-TW --mode custom
+tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard --mode quick --dry-run
+```
+
+CLI 也接受 `--lang en`、`--mode quick|custom`、`--verbose`、`--root PATH` 與 `--help`。
+Repository 依精靈模組所在位置解析，不依賴呼叫時的工作目錄；明確指定的 `--root` 必須是絕對路徑，
+並具有 EmbAId-Agent 專案識別、根目錄／setup CLI／API 一般檔案 manifest 與預期應用目錄。不要求 `.git`。
+Help 只解析參數。非互動終端不能授權安裝；非互動 Quick dry-run 使用英文與安全預設值，Custom dry-run
+則需要互動終端，否則會安全拒絕。
+
+介面使用 Rich 顯示表格與進度，並使用 Rich 終端輸入提示；Repository 未宣告也不要求 Questionary。
+Bootstrap readiness 會檢查 Python 3.13 以上、目前執行環境確實是 `tools/setup_cli/.venv`，以及 Rich Console
+能否匯入並建立。精靈不會安裝
+Python 套件，也不會安裝 Homebrew／Command Line Tools。若 CLI 環境尚未準備，請先依文件執行
+`uv sync --project tools/setup_cli --locked`。
+
+Quick 模式依目前 Doctor 與 Configuration Manager facts 提出最少必要計畫，適當時包含本機 Ollama 設定與受保護的暫時服務準備路徑。
+Custom 模式只詢問目前相關的缺少工具、可修復版本不符、設定，以及可分開選擇的聊天模型、嵌入模型或維度變更。
+兩種模式都不代表授權。精靈會在確認前顯示 Planner 產生的操作、依賴、條件、阻擋問題、安全設定預覽、索引相容性警告及個別授權要求。
+設定預覽不含 JWT 內容；缺少的 JWT 只會在設定操作獲得授權並開始執行後生成。拒絕無條件必要操作的個別授權時，不會開始執行。
+拒絕條件式模型下載時，若新探測確認模型已存在，會略過下載並繼續驗證；若確認模型缺少，下載及其必要下游操作會受阻擋。UNKNOWN 或 ERROR 不會授權下載。
+
+`--dry-run` 可執行診斷、唯讀設定檢查、規劃與安全預覽，但不建立執行授權，也不呼叫 Executor。
+即使計畫結構上可執行，dry-run 仍回報 `INCOMPLETE`／exit code 2，因為沒有進行安裝。一般 Exit Code
+沿用 `WizardExitCode`：成功 0、失敗 1、未完成 2、取消 130。安裝就緒不等於執行就緒；精靈不會啟動 API、Dashboard 或永久 Ollama 服務。
+
+進度以個別操作為單位；只有操作提供有效 completed／total 時才顯示該操作的進度列，否則顯示經過時間 spinner。介面不虛構 ETA、速度或整體安裝百分比，也不把 Ollama 單一 layer 事件當成整體模型進度。
+結果摘要包含最終狀態與 Exit Code、Installation Ready、各操作終止狀態、安全錯誤代碼、清理狀態及重要限制。執行中的 Ctrl+C 交由 Executor cancellation token 處理，讓本次擁有的暫時資源仍可清理；畫面更新失敗不會改寫 Executor 結果。失敗或未完成後，精靈可詢問是否重新診斷；同意後會建立新的報告、計畫、設定預覽及授權，不會自動重試。程序或 Ollama stream 清理狀態不明時會阻擋一般重試，要求先處理遺留資源。重試必須明確確認，並在重新診斷前再次檢查保留的 executable。
+只有驗證過的 Context handoff 會留在本次 Orchestrator 執行中。不修改全域 PATH、CWD 或環境變數。
+
+Phase 2.7 Orchestrator 與終端 UI 已實作，仍待最終人工驗收及真實環境測試。Phase 2.8 Bootstrap 尚未完成；此 CLI 需要已準備好的 Doctor／Wizard 環境，目前提示使用 Rich Console input，不使用 Questionary，並只支援文件所列的 macOS Apple Silicon 範圍。

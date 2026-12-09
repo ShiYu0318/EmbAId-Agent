@@ -754,6 +754,57 @@ class ConfigurationManager:
         )
         return preview
 
+    def preview_matches_plan(
+        self, planning_result: PlanningResult, preview: ConfigurationPreview
+    ) -> bool:
+        """Validate one live preview against every configuration action in a plan.
+
+        This is a read-only preflight used before the Executor can start any
+        mutation. The Executor and ``execute_action`` still repeat their own
+        authorization and snapshot checks at execution time.
+        """
+        if (
+            not planning_result.is_executable
+            or planning_result.blocking_issues
+            or planning_result.repo_root not in {None, self.context.repo_root}
+            or preview.blocked
+            or preview.snapshot_id is None
+            or not self._repository_identity_matches()
+            or not self._environment_matches()
+        ):
+            return False
+        prepared = self._prepared.get(preview.snapshot_id)
+        if (
+            prepared is None
+            or prepared.preview != preview
+            or prepared.snapshot.path != self.config_path
+            or not self._matches(prepared.snapshot)
+        ):
+            return False
+
+        actions = tuple(
+            action
+            for action in planning_result.plan.actions
+            if action.action_id.startswith("config.")
+        )
+        if not actions:
+            return False
+        for action in actions:
+            if not _valid_configuration_action_contract(
+                action, planning_result, prepared
+            ):
+                return False
+            target_action = action
+            if action.action_type == ActionType.BACKUP:
+                target_action = _paired_configure(action, planning_result)
+            elif action.action_type == ActionType.VERIFY:
+                target_action = _configuration_source(action, planning_result)
+            if target_action is None or not _preview_matches_action(
+                preview, target_action, prepared.target_values
+            ):
+                return False
+        return True
+
     def execute_action(
         self,
         action: InstallAction,
