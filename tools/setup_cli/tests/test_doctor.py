@@ -23,6 +23,7 @@ from setup_cli.deployments.local import (
     _api_dependencies,
     _api_venv_python,
     _config_check,
+    _find_python,
     _frontend_dependencies,
     _python_tool_check,
     _service,
@@ -31,9 +32,10 @@ from setup_cli.deployments.local import (
     run_diagnostics,
 )
 from setup_cli.doctor import main
-from setup_cli.platforms import darwin, get_platform_adapter
+from setup_cli.platforms import darwin, get_platform_adapter, windows
 from setup_cli.platforms.darwin import DarwinPlatformAdapter
 from setup_cli.platforms.unsupported import UnsupportedPlatformAdapter
+from setup_cli.platforms.windows import WindowsPlatformAdapter
 from setup_cli.providers.ollama import (
     canonical_model_name,
     check_model,
@@ -142,20 +144,87 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(check.status, Status.PASS)
 
     def test_platform_selection_uses_explicit_unsupported_adapter(self):
-        adapter = get_platform_adapter("Windows")
+        adapter = get_platform_adapter("Linux")
         self.assertIsInstance(adapter, UnsupportedPlatformAdapter)
         with patch(
             "setup_cli.platforms.unsupported.platform.system",
-            return_value="Windows",
+            return_value="Linux",
         ):
             info, check = adapter.identify()
-        self.assertEqual(info["operating_system"], "Windows")
+        self.assertEqual(info["operating_system"], "Linux")
         self.assertIs(info["supported"], False)
         self.assertEqual(check.status, Status.WARNING)
         self.assertEqual(DoctorReport(info, [check]).exit_code, 3)
 
     def test_platform_selection_uses_darwin_adapter(self):
         self.assertIsInstance(get_platform_adapter("Darwin"), DarwinPlatformAdapter)
+
+    def test_platform_selection_uses_windows_adapter(self):
+        self.assertIsInstance(get_platform_adapter("Windows"), WindowsPlatformAdapter)
+
+    def test_windows_adapter_supports_windows_10_and_11_x64(self):
+        cases = (
+            ("10", "10.0.19045", "AMD64"),
+            ("11", "10.0.26200", "AMD64"),
+            ("11", "10.0.22631", "x86_64"),
+        )
+        for release, version, machine in cases:
+            with (
+                self.subTest(release=release, machine=machine),
+                patch.object(windows.platform, "system", return_value="Windows"),
+                patch.object(windows.platform, "release", return_value=release),
+                patch.object(windows.platform, "version", return_value=version),
+                patch.object(windows.platform, "machine", return_value=machine),
+                patch.object(
+                    windows.platform,
+                    "architecture",
+                    return_value=("64bit", "WindowsPE"),
+                ),
+            ):
+                info, check = WindowsPlatformAdapter().identify()
+            self.assertIs(info["supported"], True)
+            self.assertEqual(info["operating_system"], "Windows")
+            self.assertEqual(info["os_release"], release)
+            self.assertEqual(info["os_version"], version)
+            self.assertEqual(info["architecture"], machine.lower())
+            self.assertEqual(info["python_architecture"], "64bit")
+            self.assertEqual(check.check_id, "platform.support")
+            self.assertEqual(check.status, Status.PASS)
+            self.assertEqual(check.message_key, "platform.supported.windows")
+            self.assertEqual(DoctorReport(info, [check]).exit_code, 0)
+
+    def test_windows_adapter_marks_unsupported_versions_architectures_and_32bit_as_warning(
+        self,
+    ):
+        cases = (
+            ("Windows", "8.1", "6.3.9600", "AMD64", "64bit"),
+            ("Windows", "2022Server", "10.0.20348", "AMD64", "64bit"),
+            ("Windows", "11", "10.0.26200", "ARM64", "64bit"),
+            ("Windows", "10", "10.0.19045", "x86", "32bit"),
+            ("Windows", "11", "10.0.26200", "AMD64", "32bit"),
+            ("Linux", "6.6.87-microsoft-standard-WSL2", "#1", "x86_64", "64bit"),
+        )
+        for system, release, version, machine, py_arch in cases:
+            with (
+                self.subTest(
+                    system=system, release=release, machine=machine, py_arch=py_arch
+                ),
+                patch.object(windows.platform, "system", return_value=system),
+                patch.object(windows.platform, "release", return_value=release),
+                patch.object(windows.platform, "version", return_value=version),
+                patch.object(windows.platform, "machine", return_value=machine),
+                patch.object(
+                    windows.platform,
+                    "architecture",
+                    return_value=(py_arch, "WindowsPE"),
+                ),
+            ):
+                info, check = windows.identify()
+            self.assertIs(info["supported"], False)
+            self.assertTrue(check.required)
+            self.assertEqual(check.status, Status.WARNING)
+            self.assertEqual(check.message_key, "platform.unsupported.windows")
+            self.assertEqual(DoctorReport(info, [check]).exit_code, 3)
 
 
 class PythonRuntimeTests(unittest.TestCase):
@@ -315,6 +384,106 @@ class PythonRuntimeTests(unittest.TestCase):
         self.assertEqual(check.status, Status.PASS)
         self.assertEqual(run.call_args.args[0][0], str(api_python))
 
+    def test_windows_find_python_prefers_native_python_and_skips_store_alias(self):
+        store_python = r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\python.exe"
+        native_python = r"C:\Program Files\Python313\python.exe"
+        py_launcher = r"C:\Windows\py.exe"
+
+        def which_with_store_and_py(name, path=None):
+            if name == "python" and path is None:
+                return store_python
+            if name == "py":
+                return py_launcher
+            return None
+
+        with (
+            patch(
+                "setup_cli.deployments.local.shutil.which",
+                side_effect=which_with_store_and_py,
+            ),
+            patch.dict(
+                os.environ,
+                {"PATH": r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps"},
+                clear=False,
+            ),
+        ):
+            self.assertEqual(_find_python(is_windows=True), py_launcher)
+
+        def which_with_store_before_native(name, path=None):
+            if name == "python" and path is None:
+                return store_python
+            if name == "python" and path is not None:
+                return native_python
+            return None
+
+        with (
+            patch(
+                "setup_cli.deployments.local.shutil.which",
+                side_effect=which_with_store_before_native,
+            ),
+            patch.dict(
+                os.environ,
+                {
+                    "PATH": os.pathsep.join(
+                        [
+                            r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps",
+                            r"C:\Program Files\Python313",
+                        ]
+                    )
+                },
+                clear=False,
+            ),
+        ):
+            self.assertEqual(_find_python(is_windows=True), native_python)
+
+    def test_windows_store_alias_stub_reports_missing_while_working_store_python_passes(
+        self,
+    ):
+        store_python = r"C:\Users\alice\AppData\Local\Microsoft\WindowsApps\python.exe"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                patch(
+                    "setup_cli.deployments.local._find_python",
+                    return_value=store_python,
+                ),
+                patch(
+                    "setup_cli.deployments.local.run_command",
+                    return_value=CommandResult(store_python, None, error="execution_failed"),
+                ),
+            ):
+                missing_check = _python_tool_check(root, "3.13")
+            with (
+                patch(
+                    "setup_cli.deployments.local._find_python",
+                    return_value=store_python,
+                ),
+                patch(
+                    "setup_cli.deployments.local.run_command",
+                    return_value=CommandResult(store_python, 0, "Python 3.13.5"),
+                ),
+            ):
+                working_check = _python_tool_check(root, "3.13")
+        self.assertEqual(missing_check.status, Status.FAIL)
+        self.assertEqual(missing_check.message_key, "tool.missing")
+        self.assertEqual(DoctorReport({}, [missing_check]).exit_code, 1)
+        self.assertEqual(working_check.status, Status.PASS)
+        self.assertEqual(working_check.detected_version, "3.13.5")
+
+    def test_broken_api_venv_without_interpreter_reports_error_without_path_fallback(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "apps/api/.venv").mkdir(parents=True)
+            with patch(
+                "setup_cli.deployments.local._find_python",
+                side_effect=AssertionError("broken venv must not fall back to PATH"),
+            ):
+                check = _python_tool_check(root, "3.13")
+        self.assertEqual(check.status, Status.ERROR)
+        self.assertEqual(DoctorReport({}, [check]).exit_code, 2)
+
 
 class CommandTests(unittest.TestCase):
     def test_run_command_uses_requested_cwd_without_changing_process_cwd(self):
@@ -421,13 +590,85 @@ class CommandTests(unittest.TestCase):
     def test_child_environment_filters_secrets_and_disables_corepack_network(self):
         with patch.dict(
             os.environ,
-            {"PATH": "/bin", "OPENAI_API_KEY": "secret", "PYTHONPATH": "/evil"},
+            {
+                "PATH": "/bin",
+                "USERPROFILE": r"C:\Users\alice",
+                "APPDATA": r"C:\Users\alice\AppData\Roaming",
+                "LOCALAPPDATA": r"C:\Users\alice\AppData\Local",
+                "COMSPEC": r"C:\Windows\System32\cmd.exe",
+                "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+                "OPENAI_API_KEY": "secret",
+                "JWT_SECRET": "jwt-secret",
+                "PYTHONPATH": "/evil",
+            },
             clear=True,
         ):
             env = _child_environment()
         self.assertNotIn("OPENAI_API_KEY", env)
+        self.assertNotIn("JWT_SECRET", env)
         self.assertNotIn("PYTHONPATH", env)
+        self.assertEqual(env["USERPROFILE"], r"C:\Users\alice")
+        self.assertEqual(env["APPDATA"], r"C:\Users\alice\AppData\Roaming")
+        self.assertEqual(env["LOCALAPPDATA"], r"C:\Users\alice\AppData\Local")
+        self.assertEqual(env["COMSPEC"], r"C:\Windows\System32\cmd.exe")
         self.assertEqual(env["COREPACK_ENABLE_NETWORK"], "0")
+        self.assertEqual(env["COREPACK_ENABLE_DOWNLOAD_PROMPT"], "0")
+
+    @unittest.skipUnless(sys.platform == "win32", "tests Windows .cmd wrapper and PATHEXT")
+    def test_windows_relative_path_cmd_executable_is_anchored_before_child_cwd_changes(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "測試 spaces"
+            origin = base / "origin bin"
+            target = base / "target 專案"
+            origin.mkdir(parents=True)
+            target.mkdir(parents=True)
+            (origin / "doctor-probe.cmd").write_text(
+                "@echo off\r\necho origin\r\necho %CD%\r\n", encoding="utf-8"
+            )
+            (target / "doctor-probe.cmd").write_text(
+                "@echo off\r\necho target\r\n", encoding="utf-8"
+            )
+            code = (
+                "from pathlib import Path; "
+                "from setup_cli.core.commands import run_command; "
+                "import sys; "
+                "result=run_command(['doctor-probe'], cwd=Path(sys.argv[1])); "
+                "print(result.stdout.strip())"
+            )
+            system32 = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
+            child_env = dict(os.environ, PATH=f".{os.pathsep}{system32}")
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", code, str(target)],
+                cwd=origin,
+                env=child_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=10,
+                check=True,
+            )
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        self.assertEqual(lines[0], "origin")
+        self.assertEqual(Path(lines[1]).resolve(), target.resolve())
+
+    @unittest.skipUnless(sys.platform == "win32", "tests Windows PATHEXT .cmd resolution")
+    def test_windows_pathext_resolves_cmd_wrapper_over_extensionless_shim(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shim_dir = Path(directory) / "npm shims"
+            shim_dir.mkdir()
+            (shim_dir / "toolshim").write_text("#!/bin/sh\necho unix\n", encoding="utf-8")
+            (shim_dir / "toolshim.cmd").write_text(
+                "@echo off\r\necho 10.33.0\r\n", encoding="utf-8"
+            )
+            with patch.dict(
+                os.environ,
+                {"PATH": f"{shim_dir}{os.pathsep}{os.environ.get('PATH', '')}"},
+            ):
+                result = run_command(["toolshim", "--version"], timeout=5)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "10.33.0")
 
     def test_output_capture_is_bounded(self):
         result = run_command([sys.executable, "-c", "print('x'*10000)"])
@@ -613,6 +854,25 @@ class ConfigurationTests(unittest.TestCase):
             rendered = render_json(DoctorReport({}, [env_check, *checks]))
             self.assertNotIn(secret, rendered)
             self.assertEqual(path.read_bytes(), original)
+
+    def test_dotenv_supports_windows_crlf_and_utf8_bom(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            self.add_api_settings(path)
+            path.write_bytes(
+                b"\xef\xbb\xbfDEFAULT_CHAT_PROVIDER=ollama\r\n"
+                b"DEFAULT_EMBEDDING_PROVIDER=ollama\r\n"
+                b"DEFAULT_CHAT_MODEL=llama3\r\n"
+                b"DEFAULT_EMBEDDING_MODEL=nomic-embed-text\r\n"
+            )
+            env_status, checks, values = _config_check(path, {})
+        self.assertEqual(env_status.status, Status.PASS)
+        self.assertEqual(values["DEFAULT_CHAT_PROVIDER"], "ollama")
+        self.assertEqual(values["DEFAULT_EMBEDDING_PROVIDER"], "ollama")
+        self.assertEqual(values["DEFAULT_CHAT_MODEL"], "llama3")
+        self.assertEqual(values["DEFAULT_EMBEDDING_MODEL"], "nomic-embed-text")
+        provider_check = next(check for check in checks if check.check_id == "config.provider")
+        self.assertEqual(provider_check.status, Status.PASS)
 
     def test_unreadable_env_is_error(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -953,6 +1213,160 @@ class DependencyTests(unittest.TestCase):
         probe = command[command.index("-c") + 1]
         self.assertIn("sys.platform=='win32'", probe)
 
+    @unittest.skipUnless(
+        sys.platform == "win32", "runs real Windows venv python.exe dependency probe"
+    )
+    def test_windows_api_probe_executes_real_venv_python_with_spaces_and_unicode(self):
+        import venv
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "測試 workspace"
+            venv_dir = root / "apps/api/.venv"
+            venv.create(venv_dir, symlinks=False, with_pip=False)
+            site_packages = venv_dir / "Lib/site-packages"
+            stale_unix_site = venv_dir / "lib/python3.9/site-packages"
+            stale_unix_site.mkdir(parents=True)
+            for name in ("fastapi", "uvicorn", "pydantic", "sqlalchemy", "faiss"):
+                (stale_unix_site / name).mkdir()
+
+            # Packages only in stale Unix site-packages must NOT satisfy Windows Lib/site-packages.
+            missing_check = _api_dependencies(root)
+            self.assertEqual(missing_check.status, Status.FAIL)
+            self.assertEqual(missing_check.message_key, "dependencies.api.incomplete")
+
+            for name in ("fastapi", "uvicorn", "pydantic", "sqlalchemy", "faiss"):
+                (site_packages / name).mkdir()
+            complete_check = _api_dependencies(root)
+            self.assertEqual(complete_check.status, Status.PASS)
+            self.assertEqual(DoctorReport({}, [complete_check]).exit_code, 0)
+
+    def test_windows_local_deployment_skips_homebrew_and_keeps_all_17_check_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "package.json").write_text(
+                '{"packageManager":"pnpm@10.33.0","engines":{"node":">=20"}}',
+                encoding="utf-8",
+            )
+            (root / "apps/api").mkdir(parents=True)
+            (root / "apps/api/pyproject.toml").write_text(
+                '[project]\nrequires-python = ">=3.13"\n', encoding="utf-8"
+            )
+            ConfigurationTests.add_api_settings(root / "apps/api/.env")
+            (root / "apps/api/.env").write_text(
+                "DEFAULT_CHAT_PROVIDER=ollama\r\n"
+                "DEFAULT_EMBEDDING_PROVIDER=ollama\r\n"
+                "DEFAULT_CHAT_MODEL=llama3\r\n"
+                "DEFAULT_EMBEDDING_MODEL=nomic-embed-text\r\n",
+                encoding="utf-8",
+            )
+            called_commands: list[str] = []
+
+            def fake_run(command, timeout=3, cwd=None):
+                called_commands.append(command[0])
+                if command[0] == "node" and "--version" in command:
+                    return CommandResult("node", 0, "v22.12.0")
+                if command[0] == "pnpm":
+                    return CommandResult("pnpm", 0, "10.33.0")
+                if command[0] == "uv":
+                    return CommandResult("uv", 0, "uv 0.8.0")
+                if command[0] == "python":
+                    return CommandResult("python", 0, "Python 3.13.4")
+                if command[0] == "node":
+                    return CommandResult("node", 0, "")
+                return CommandResult(command[0], 1)
+
+            platform_adapter = MagicMock()
+            platform_adapter.identify.return_value = (
+                {
+                    "operating_system": "Windows",
+                    "os_release": "11",
+                    "os_version": "10.0.26200",
+                    "architecture": "amd64",
+                    "python_architecture": "64bit",
+                    "python_version": "3.13.4",
+                    "supported": True,
+                },
+                CheckResult(
+                    "platform.support",
+                    "platform",
+                    Status.PASS,
+                    "Supported: Windows 10/11 (64-bit x64).",
+                    required=True,
+                    message_key="platform.supported.windows",
+                ),
+            )
+            provider = MagicMock()
+            provider.check_installation.return_value = CheckResult(
+                "ollama.installed",
+                "provider",
+                Status.PASS,
+                "Ollama CLI is installed.",
+                detected_version="0.6.0",
+                required=True,
+                message_key="ollama.installation.available",
+            )
+            provider.check_service.return_value = (
+                CheckResult(
+                    "ollama.service",
+                    "service",
+                    Status.PASS,
+                    "Ollama service is reachable.",
+                    message_key="ollama.service.available",
+                ),
+                ["llama3:latest", "nomic-embed-text:latest"],
+            )
+            provider.check_model.side_effect = check_model
+
+            with (
+                patch("setup_cli.deployments.local.run_command", side_effect=fake_run),
+                patch("setup_cli.deployments.local._find_python", return_value="python"),
+                patch(
+                    "setup_cli.deployments.local._api_dependencies",
+                    return_value=CheckResult(
+                        "dependencies.api",
+                        "dependency",
+                        Status.PASS,
+                        "ok",
+                        required=True,
+                        message_key="dependencies.api.available",
+                    ),
+                ),
+                patch(
+                    "setup_cli.deployments.local._service",
+                    side_effect=lambda check_id, url, required: CheckResult(
+                        check_id, "service", Status.WARNING, "stopped", required=required
+                    ),
+                ),
+            ):
+                info, checks = run_diagnostics(root, provider, platform_adapter)
+
+        expected_ids = [
+            "platform.support",
+            "tool.homebrew",
+            "tool.node",
+            "tool.pnpm",
+            "tool.uv",
+            "tool.python",
+            "dependencies.frontend",
+            "dependencies.api",
+            "config.env",
+            "config.required",
+            "config.provider",
+            "ollama.installed",
+            "ollama.service",
+            "ollama.chat_model",
+            "ollama.embedding_model",
+            "service.api",
+            "service.frontend",
+        ]
+        self.assertEqual([check.check_id for check in checks], expected_ids)
+        homebrew = next(check for check in checks if check.check_id == "tool.homebrew")
+        self.assertEqual(homebrew.status, Status.SKIPPED)
+        self.assertFalse(homebrew.required)
+        self.assertEqual(homebrew.message_key, "tool.homebrew.not_applicable")
+        self.assertNotIn("brew", called_commands)
+        self.assertEqual(DoctorReport(info, checks).exit_code, 0)
+
     def test_node_and_pnpm_probes_use_target_root_from_external_working_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "target"
@@ -1096,6 +1510,8 @@ class OutputAndExitTests(unittest.TestCase):
         model_names = [
             "/opt/local/synthetic-user/models/private",
             r"C:\Users\synthetic-user\models\private",
+            "C:/Users/synthetic-user/models/private",
+            r"\\fileserver\share\models\private",
             "registry.example:5000/team/model:Q4",
             "namespace/model:latest",
         ]
@@ -1108,8 +1524,78 @@ class OutputAndExitTests(unittest.TestCase):
         )
         payload = json.loads(render_json(report))
         displayed_names = [check["model_name"] for check in payload["checks"]]
-        self.assertEqual(displayed_names[:2], ["[local path omitted]"] * 2)
-        self.assertEqual(displayed_names[2:], model_names[2:])
+        self.assertEqual(displayed_names[:4], ["[local path omitted]"] * 4)
+        self.assertEqual(displayed_names[4:], model_names[4:])
+
+    def test_windows_forward_slash_and_unc_paths_in_messages_are_redacted(self):
+        report = DoctorReport(
+            {},
+            [
+                CheckResult(
+                    "x",
+                    "x",
+                    Status.WARNING,
+                    r"Paths C:/Users/synthetic-user/app and \\corpserver\share\secret.env",
+                )
+            ],
+        )
+        rendered_json = render_json(report)
+        rendered_terminal = io.StringIO()
+        render_terminal(
+            report,
+            "en",
+            Console(file=rendered_terminal, color_system=None, force_terminal=False),
+        )
+        for rendered in (rendered_json, rendered_terminal.getvalue()):
+            self.assertNotIn("synthetic-user", rendered)
+            self.assertNotIn("corpserver", rendered)
+            self.assertIn("[local path omitted]", rendered)
+
+    def test_windows_localization_uses_windows_recommendations_without_changing_message_keys(
+        self,
+    ):
+        from setup_cli.locales import localize_check
+
+        missing_node = CheckResult(
+            "tool.node",
+            "tool",
+            Status.FAIL,
+            "Missing",
+            required=True,
+            message_key="tool.missing",
+            message_params={"tool": "Node.js"},
+        )
+        win_en = localize_check(missing_node, "en", operating_system="Windows")
+        win_zh = localize_check(missing_node, "zh-TW", operating_system="Windows")
+        mac_en = localize_check(missing_node, "en", operating_system="Darwin")
+        self.assertEqual(win_en.message_key, "tool.missing")
+        self.assertIn("Windows", win_en.recommendation)
+        self.assertIn("Windows", win_zh.recommendation)
+        self.assertNotIn("Windows", mac_en.recommendation)
+
+    @unittest.skipUnless(
+        sys.platform == "win32", "verifies Windows non-UTF-8 stdout reconfiguration"
+    )
+    def test_windows_cli_zh_tw_succeeds_under_cp1252_stdout(self):
+        env = dict(os.environ, PYTHONIOENCODING="cp1252")
+        for extra_args in (["--lang", "zh-TW", "--format", "json"], ["--lang", "zh-TW"]):
+            with self.subTest(args=extra_args):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-m", "setup_cli.doctor", *extra_args],
+                    env=env,
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertIn(result.returncode, (0, 1, 2, 3))
+                self.assertEqual(result.stderr, b"")
+                decoded = result.stdout.decode("utf-8")
+                if "--format" in extra_args:
+                    payload = json.loads(decoded)
+                    self.assertEqual(payload["schema_version"], "1.0")
+                    self.assertEqual(payload["platform"]["operating_system"], "Windows")
+                else:
+                    self.assertIn("EmbAId Agent 環境診斷", decoded)
 
     def test_missing_model_recommendation_does_not_leak_absolute_path(self):
         model_path = "/opt/local/synthetic-user/models/private"

@@ -23,6 +23,15 @@ def _child_environment() -> dict[str, str]:
     allowed = {
         "path",
         "home",
+        "userprofile",
+        "homedrive",
+        "homepath",
+        "appdata",
+        "localappdata",
+        "comspec",
+        "programdata",
+        "programfiles",
+        "programfiles(x86)",
         "tmp",
         "temp",
         "tmpdir",
@@ -35,6 +44,10 @@ def _child_environment() -> dict[str, str]:
         "mise_data_dir",
         "volta_home",
         "nvm_dir",
+        "nvm_home",
+        "nvm_symlink",
+        "fnm_dir",
+        "fnm_multishell_path",
         "pnpm_home",
     }
     env = {key: value for key, value in os.environ.items() if key.lower() in allowed}

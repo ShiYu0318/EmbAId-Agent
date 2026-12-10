@@ -3,7 +3,7 @@ import json
 import os
 import re
 import shutil
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from setup_cli.core.commands import run_command
 from setup_cli.core.http import open_without_redirect, validate_loopback_http_url
@@ -46,7 +46,7 @@ def read_env(
         try:
             if not path.is_file():
                 return None
-            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = path.read_text(encoding="utf-8-sig").splitlines()
         except (OSError, UnicodeError):
             return None
         file_values = {}
@@ -228,14 +228,55 @@ def _tool(
     )
 
 
-def _find_python() -> str:
-    return shutil.which("python3") or shutil.which("python") or "python3"
+def _is_windows_store_alias_dir(directory: str) -> bool:
+    """Return True if a PATH entry points to the Microsoft Store WindowsApps shim folder."""
+    parts = [part.lower() for part in PureWindowsPath(directory).parts]
+    return len(parts) >= 2 and parts[-2:] == ["microsoft", "windowsapps"]
+
+
+def _is_windows_store_alias(executable: str) -> bool:
+    """Return True if an executable path points to a Microsoft Store App Execution Alias."""
+    parts = [part.lower() for part in PureWindowsPath(executable).parts]
+    return len(parts) >= 3 and parts[-3:-1] == ["microsoft", "windowsapps"]
+
+
+def _find_python(is_windows: bool | None = None) -> str:
+    windows = (os.name == "nt") if is_windows is None else is_windows
+    if not windows:
+        return shutil.which("python3") or shutil.which("python") or "python3"
+    store_candidate: str | None = None
+    non_store_path: str | None = None
+    for candidate in ("python", "python3", "py"):
+        found = shutil.which(candidate)
+        if not found:
+            continue
+        if not _is_windows_store_alias(found):
+            return found
+        if store_candidate is None:
+            store_candidate = found
+        if non_store_path is None:
+            entries = [
+                entry
+                for entry in os.environ.get("PATH", "").split(os.pathsep)
+                if entry and not _is_windows_store_alias_dir(entry)
+            ]
+            non_store_path = os.pathsep.join(entries)
+        if non_store_path:
+            alternate = shutil.which(candidate, path=non_store_path)
+            if alternate and not _is_windows_store_alias(alternate):
+                return alternate
+    return store_candidate or "python"
 
 
 def _api_venv_python(root: Path) -> Path | None:
     """Return the API environment interpreter using its Unix or Windows layout."""
     venv = root / "apps/api/.venv"
-    for candidate in (venv / "bin/python", venv / "Scripts/python.exe"):
+    candidates = (
+        (venv / "Scripts/python.exe", venv / "bin/python")
+        if os.name == "nt"
+        else (venv / "bin/python", venv / "Scripts/python.exe")
+    )
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
     return None
@@ -262,7 +303,22 @@ def _python_tool_check(root: Path, minimum: str | None) -> CheckResult:
             message_key="tool.execution_error",
             message_params={"tool": "Python"},
         )
-    return _tool("tool.python", [_find_python(), "--version"], True, minimum)
+    python_executable = _find_python()
+    check = _tool("tool.python", [python_executable, "--version"], True, minimum)
+    if check.status == Status.ERROR and _is_windows_store_alias(python_executable):
+        required_version = f">={minimum}" if minimum else None
+        return CheckResult(
+            "tool.python",
+            "tool",
+            Status.FAIL,
+            "Required tool is not installed.",
+            "Install this tool if your selected workflow needs it.",
+            required=True,
+            required_version=required_version,
+            message_key="tool.missing",
+            message_params={"tool": "Python"},
+        )
+    return check
 
 
 def _frontend_dependencies(root: Path) -> CheckResult:
@@ -358,7 +414,7 @@ def _api_dependencies(root: Path) -> CheckResult:
         "paths=json.loads(sys.argv[1]); "
         "version=f'python{sys.version_info.major}.{sys.version_info.minor}'; "
         "paths=[p for p in paths if pathlib.Path(p).parent.name==version or "
-        "(sys.platform=='win32' and pathlib.Path(p).parent.name=='Lib')]; "
+        "(sys.platform=='win32' and pathlib.Path(p).parent.name.lower()=='lib')]; "
         f"names={names!r}; "
         "missing=[n for n in names if importlib.machinery.PathFinder.find_spec(n,paths) is None]; "
         "print(','.join(missing)); sys.exit(bool(missing))"
@@ -609,9 +665,23 @@ def run_diagnostics(
     pyproject = python_project.read_text(encoding="utf-8")
     py_min_match = re.search(r'requires-python\s*=\s*">=([0-9.]+)"', pyproject)
     python_min = py_min_match.group(1) if py_min_match else None
+    homebrew_check = (
+        CheckResult(
+            "tool.homebrew",
+            "tool",
+            Status.SKIPPED,
+            "Homebrew is not applicable on Windows; check skipped.",
+            "",
+            required=False,
+            message_key="tool.homebrew.not_applicable",
+            message_params={"tool": "Homebrew"},
+        )
+        if platform_info.get("operating_system") == "Windows"
+        else _tool("tool.homebrew", ["brew", "--version"], False)
+    )
     checks.extend(
         [
-            _tool("tool.homebrew", ["brew", "--version"], False),
+            homebrew_check,
             _tool("tool.node", ["node", "--version"], True, node_min, cwd=root),
             _tool(
                 "tool.pnpm",
