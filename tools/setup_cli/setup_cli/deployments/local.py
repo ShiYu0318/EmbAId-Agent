@@ -582,7 +582,7 @@ def _config_check(
 def _read_api_setting_defaults(config_path: Path) -> dict[str, str]:
     """Read literal Pydantic Settings defaults without importing API code."""
     try:
-        tree = ast.parse(config_path.read_text(encoding="utf-8"))
+        tree = ast.parse(config_path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, SyntaxError):
         return {}
     defaults: dict[str, str] = {}
@@ -658,11 +658,11 @@ def run_diagnostics(
     platform_adapter = platform_adapter or get_platform_adapter()
     platform_info, platform_check = platform_adapter.identify()
     checks = [platform_check]
-    package = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    package = json.loads((root / "package.json").read_text(encoding="utf-8-sig"))
     node_min = package.get("engines", {}).get("node", ">=20").lstrip(">= ")
     pnpm_exact = package.get("packageManager", "pnpm").split("@")[-1].split("+")[0]
     python_project = root / "apps/api/pyproject.toml"
-    pyproject = python_project.read_text(encoding="utf-8")
+    pyproject = python_project.read_text(encoding="utf-8-sig")
     py_min_match = re.search(r'requires-python\s*=\s*">=([0-9.]+)"', pyproject)
     python_min = py_min_match.group(1) if py_min_match else None
     homebrew_check = (

@@ -1243,13 +1243,12 @@ class DependencyTests(unittest.TestCase):
     def test_windows_local_deployment_skips_homebrew_and_keeps_all_17_check_ids(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "package.json").write_text(
-                '{"packageManager":"pnpm@10.33.0","engines":{"node":">=20"}}',
-                encoding="utf-8",
+            (root / "package.json").write_bytes(
+                b'\xef\xbb\xbf{"packageManager":"pnpm@10.33.0","engines":{"node":">=20"}}\r\n'
             )
             (root / "apps/api").mkdir(parents=True)
-            (root / "apps/api/pyproject.toml").write_text(
-                '[project]\nrequires-python = ">=3.13"\n', encoding="utf-8"
+            (root / "apps/api/pyproject.toml").write_bytes(
+                b'\xef\xbb\xbf[project]\r\nrequires-python = ">=3.13"\r\n'
             )
             ConfigurationTests.add_api_settings(root / "apps/api/.env")
             (root / "apps/api/.env").write_text(
