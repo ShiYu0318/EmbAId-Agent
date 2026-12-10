@@ -619,13 +619,15 @@ class CommandTests(unittest.TestCase):
         self,
     ):
         with tempfile.TemporaryDirectory() as directory:
-            base = Path(directory) / "測試 spaces"
+            base = Path(directory) / "doctor spaces"
             origin = base / "origin bin"
             target = base / "target 專案"
             origin.mkdir(parents=True)
             target.mkdir(parents=True)
             (origin / "doctor-probe.cmd").write_text(
-                "@echo off\r\necho origin\r\necho %CD%\r\n", encoding="utf-8"
+                f'@echo off\r\n"{sys.executable}" -B -c '
+                '"import json, os; print(json.dumps([\'origin\', os.getcwd()]))"\r\n',
+                encoding="utf-8",
             )
             (target / "doctor-probe.cmd").write_text(
                 "@echo off\r\necho target\r\n", encoding="utf-8"
@@ -635,10 +637,15 @@ class CommandTests(unittest.TestCase):
                 "from setup_cli.core.commands import run_command; "
                 "import sys; "
                 "result=run_command(['doctor-probe'], cwd=Path(sys.argv[1])); "
+                "assert result.returncode == 0, result; "
                 "print(result.stdout.strip())"
             )
             system32 = str(Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32")
-            child_env = dict(os.environ, PATH=f".{os.pathsep}{system32}")
+            child_env = dict(
+                os.environ,
+                PATH=f".{os.pathsep}{system32}",
+                PYTHONIOENCODING="utf-8",
+            )
             result = subprocess.run(
                 [sys.executable, "-B", "-c", code, str(target)],
                 cwd=origin,
@@ -649,9 +656,9 @@ class CommandTests(unittest.TestCase):
                 timeout=10,
                 check=True,
             )
-        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-        self.assertEqual(lines[0], "origin")
-        self.assertEqual(Path(lines[1]).resolve(), target.resolve())
+        label, child_cwd = json.loads(result.stdout.strip())
+        self.assertEqual(label, "origin")
+        self.assertEqual(Path(child_cwd).resolve(), target.resolve())
 
     @unittest.skipUnless(sys.platform == "win32", "tests Windows PATHEXT .cmd resolution")
     def test_windows_pathext_resolves_cmd_wrapper_over_extensionless_shim(self):
