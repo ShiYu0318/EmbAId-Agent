@@ -10,6 +10,9 @@ from pathlib import Path
 
 from setup_cli.installation.models import ExecutionContextUpdate
 
+BOOTSTRAP_API_BASE_PYTHON_ENV = "EMBAID_SETUP_API_BASE_PYTHON"
+BOOTSTRAP_API_BASE_PYTHON_IDENTITY_ENV = "EMBAID_SETUP_API_BASE_PYTHON_IDENTITY"
+
 
 def _anchor(path: Path, root: Path) -> Path:
     candidate = path if path.is_absolute() else root / path
@@ -30,6 +33,32 @@ def is_pnpm_javascript_entrypoint(executable: Path | None) -> bool:
         )
     except OSError:
         return False
+
+
+def discover_repository_uv(repo_root: Path) -> Path | None:
+    """Discover only the Bootstrap-managed uv executable, without mutation."""
+    root = Path(os.path.abspath(os.fspath(repo_root)))
+    setup = root / ".setup"
+    runtime = setup / "bootstrap-uv"
+    for directory in (setup, runtime):
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(info.st_mode):
+            return None
+    executable = runtime / "uv"
+    try:
+        info = executable.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or not os.access(executable, os.X_OK):
+        return None
+    try:
+        executable.resolve(strict=True).relative_to(runtime.resolve(strict=True))
+    except (OSError, ValueError):
+        return None
+    return executable
 
 
 def discover_repository_pnpm(repo_root: Path) -> Path | None:
@@ -96,6 +125,8 @@ class ExecutionContext:
     node_path: Path | None = field(default=None, repr=False)
     pnpm_path: Path | None = field(default=None, repr=False)
     uv_path: Path | None = field(default=None, repr=False)
+    api_base_python_path: Path | None = field(default=None, repr=False)
+    api_base_python_identity: str | None = field(default=None, repr=False)
     api_python_path: Path | None = field(default=None, repr=False)
     ollama_path: Path | None = field(default=None, repr=False)
     path_entries: tuple[Path, ...] = field(default=(), repr=False)
@@ -104,10 +135,24 @@ class ExecutionContext:
     def __post_init__(self) -> None:
         root = Path(os.path.abspath(os.fspath(self.repo_root)))
         object.__setattr__(self, "repo_root", root)
+        if self.api_base_python_path is None:
+            handoff = os.environ.get(BOOTSTRAP_API_BASE_PYTHON_ENV)
+            if handoff:
+                object.__setattr__(self, "api_base_python_path", Path(handoff))
+                object.__setattr__(
+                    self,
+                    "api_base_python_identity",
+                    os.environ.get(BOOTSTRAP_API_BASE_PYTHON_IDENTITY_ENV, ""),
+                )
+        if self.uv_path is None:
+            local_uv = discover_repository_uv(root)
+            if local_uv is not None:
+                object.__setattr__(self, "uv_path", local_uv)
         for name in (
             "node_path",
             "pnpm_path",
             "uv_path",
+            "api_base_python_path",
             "api_python_path",
             "ollama_path",
             "api_venv_path",
@@ -127,6 +172,8 @@ class ExecutionContext:
         """Return a fresh child mapping; never alter the caller or ``os.environ``."""
         source = os.environ if base_environment is None else base_environment
         result = dict(source)
+        result.pop(BOOTSTRAP_API_BASE_PYTHON_ENV, None)
+        result.pop(BOOTSTRAP_API_BASE_PYTHON_IDENTITY_ENV, None)
         path_key = next((key for key in result if key.lower() == "path"), "PATH")
         inherited = result.get(path_key, "")
         selected = (

@@ -1,4 +1,7 @@
+import json
 import os
+import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -57,6 +60,182 @@ class RecordingOllamaProvider:
 
 
 class ExecutionContextTests(unittest.TestCase):
+    @staticmethod
+    def _write_repository_requirements(root: Path) -> None:
+        (root / "package.json").write_text(
+            json.dumps(
+                {
+                    "name": "embaid-agent",
+                    "engines": {"node": ">=20"},
+                    "packageManager": "pnpm@10.33.0",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (root / "apps/api").mkdir(parents=True, exist_ok=True)
+        (root / "apps/api/pyproject.toml").write_text(
+            '[project]\nname="embaid-api"\nrequires-python=">=3.13"\n',
+            encoding="utf-8",
+        )
+
+    def test_bootstrap_managed_uv_is_discovered_without_mutation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            uv = root / ".setup/bootstrap-uv/uv"
+            uv.parent.mkdir(parents=True)
+            uv.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            uv.chmod(0o700)
+            context = ExecutionContext(root)
+            self.assertEqual(context.uv_path, uv)
+            self.assertEqual(
+                context.subprocess_environment({"PATH": "/usr/bin"})["PATH"].split(
+                    os.pathsep
+                )[0],
+                str(uv.parent),
+            )
+            self.assertEqual(sorted(path.name for path in uv.parent.iterdir()), ["uv"])
+
+    def test_bootstrap_python_handoff_is_explicit_and_child_local(self):
+        from setup_cli.installation.context import (
+            BOOTSTRAP_API_BASE_PYTHON_ENV,
+            BOOTSTRAP_API_BASE_PYTHON_IDENTITY_ENV,
+        )
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            executable = Path(sys.executable).resolve()
+            info = executable.stat()
+            identity = (
+                f"{executable}\n{info.st_dev}:{info.st_ino}:"
+                f"{format(stat.S_IMODE(info.st_mode), 'o')}:{info.st_size}:"
+                f"{int(info.st_mtime)}"
+            )
+            with patch.dict(
+                os.environ,
+                {
+                    BOOTSTRAP_API_BASE_PYTHON_ENV: str(executable),
+                    BOOTSTRAP_API_BASE_PYTHON_IDENTITY_ENV: identity,
+                },
+            ):
+                context = ExecutionContext(root)
+                self.assertEqual(context.api_base_python_path, executable)
+                self.assertEqual(context.api_base_python_identity, identity)
+                self.assertIsNone(context.api_python_path)
+                child = context.subprocess_environment({"PATH": "/usr/bin"})
+                self.assertNotIn(BOOTSTRAP_API_BASE_PYTHON_ENV, child)
+                self.assertNotIn(BOOTSTRAP_API_BASE_PYTHON_IDENTITY_ENV, child)
+                self.assertEqual(child["PATH"], "/usr/bin")
+
+    def test_handed_off_base_python_is_revalidated_and_matches_adapter_probe(self):
+        from setup_cli.installation.macos import _inspect_tool
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self._write_repository_requirements(root)
+            executable = Path(sys.executable).resolve()
+            info = executable.stat()
+            identity = (
+                f"{executable}\n{info.st_dev}:{info.st_ino}:"
+                f"{format(stat.S_IMODE(info.st_mode), 'o')}:{info.st_size}:"
+                f"{int(info.st_mtime)}"
+            )
+            self._write_repository_requirements(root)
+            (root / ".nvmrc").write_text("v20.11.0\n", encoding="utf-8")
+            from setup_cli.installation.context import (
+                BOOTSTRAP_API_BASE_PYTHON_ENV,
+                BOOTSTRAP_API_BASE_PYTHON_IDENTITY_ENV,
+            )
+
+            with patch.dict(
+                os.environ,
+                {
+                    BOOTSTRAP_API_BASE_PYTHON_ENV: str(executable),
+                    BOOTSTRAP_API_BASE_PYTHON_IDENTITY_ENV: identity,
+                },
+            ):
+                context = ExecutionContext(root)
+                environment = context.subprocess_environment(
+                    {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+                )
+                doctor = _python_tool_check(
+                    root,
+                    "3.13",
+                    environment,
+                    selected_base_python=context.api_base_python_path,
+                    selected_base_python_identity=context.api_base_python_identity,
+                )
+                adapter = _inspect_tool(
+                    "tool.python", "api_python", executable, context
+                )
+            self.assertEqual(doctor.status, Status.PASS)
+            self.assertEqual(adapter.status, doctor.status)
+            self.assertEqual(adapter.detected_version, doctor.detected_version)
+
+            changed_identity = identity.replace(str(info.st_ino), "0", 1)
+            invalid = _python_tool_check(
+                root,
+                "3.13",
+                environment,
+                selected_base_python=executable,
+                selected_base_python_identity=changed_identity,
+            )
+            self.assertEqual(invalid.status, Status.ERROR)
+
+    def test_api_venv_has_priority_and_corruption_never_falls_back_to_base(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            api_venv = root / "apps/api/.venv"
+            venv.EnvBuilder(with_pip=False).create(api_venv)
+            self._write_repository_requirements(root)
+            (root / ".nvmrc").write_text("v20.11.0\n", encoding="utf-8")
+            base = Path(sys.executable).resolve()
+            selected_api_python = _api_venv_python(root)
+            self.assertIsNotNone(selected_api_python)
+            self.assertTrue(selected_api_python.is_relative_to(api_venv))
+            preferred = _python_tool_check(
+                root,
+                "3.13",
+                {"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                selected_base_python=base,
+                selected_base_python_identity="",
+            )
+            self.assertEqual(preferred.status, Status.PASS)
+            self.assertEqual(
+                preferred.detected_version,
+                f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+            )
+            base_check = _python_tool_check(
+                root,
+                "3.13",
+                {"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                selected_base_python=base,
+                selected_base_python_identity="",
+            )
+            self.assertEqual(base_check.status, Status.PASS)
+
+            shutil.rmtree(api_venv)
+            api_venv.mkdir(parents=True)
+            with patch("setup_cli.deployments.local.run_command") as run:
+                damaged = _python_tool_check(
+                    root,
+                    "3.13",
+                    {"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+                    selected_base_python=base,
+                )
+            self.assertEqual(damaged.status, Status.ERROR)
+            run.assert_not_called()
+
+    def test_bootstrap_managed_uv_symlink_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            outside = Path(temp) / "outside"
+            outside.mkdir()
+            runtime = root / ".setup/bootstrap-uv"
+            runtime.mkdir(parents=True)
+            runtime.rmdir()
+            runtime.symlink_to(outside, target_is_directory=True)
+            self.assertIsNone(ExecutionContext(root).uv_path)
+
     def test_real_temporary_venv_probe_validates_identity_and_package_search(self):
         package_names = ("fastapi", "uvicorn", "pydantic", "sqlalchemy", "faiss")
         with tempfile.TemporaryDirectory() as temp:

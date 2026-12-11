@@ -5,6 +5,8 @@ import json
 import os
 import re
 import shutil
+import stat
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,7 +14,7 @@ from typing import TYPE_CHECKING
 from setup_cli.core.commands import _anchored_path_value, run_command
 from setup_cli.core.http import open_without_redirect, validate_loopback_http_url
 from setup_cli.core.interfaces import PlatformAdapter, ProviderAdapter
-from setup_cli.core.models import CheckResult, Status
+from setup_cli.core.models import CheckResult, ProbeFailureReason, Status
 from setup_cli.core.versions import at_least, is_prerelease, parse_version
 from setup_cli.platforms import get_platform_adapter
 from setup_cli.providers.ollama import OllamaProvider
@@ -180,6 +182,7 @@ def _tool(
             required_version=required_version,
             message_key="tool.missing" if required else "tool.optional_missing",
             message_params={"tool": tool_name},
+            probe_failure_reason=ProbeFailureReason.EXECUTABLE_NOT_FOUND,
         )
     if result.timed_out or result.error or result.returncode != 0:
         return CheckResult(
@@ -192,6 +195,13 @@ def _tool(
             required_version=required_version,
             message_key="tool.execution_error",
             message_params={"tool": tool_name},
+            probe_failure_reason=(
+                ProbeFailureReason.TIMEOUT
+                if result.timed_out
+                else ProbeFailureReason.NONZERO_EXIT
+                if result.returncode not in (0, None)
+                else ProbeFailureReason.EXECUTION_ERROR
+            ),
         )
     text = (result.stdout or result.stderr).strip()
     version_line = text.splitlines()[0].strip() if text else ""
@@ -212,6 +222,7 @@ def _tool(
             required_version=required_version,
             message_key="tool.version_unparsed",
             message_params={"tool": tool_name},
+            probe_failure_reason=ProbeFailureReason.VERSION_PARSE_FAILURE,
         )
     if minimum:
         compatible = at_least(version, minimum)
@@ -241,6 +252,7 @@ def _tool(
                 required_version=required_version,
                 message_key="tool.version_mismatch",
                 message_params={"tool": tool_name},
+                probe_failure_reason=ProbeFailureReason.VERSION_MISMATCH,
             )
     return CheckResult(
         check_id,
@@ -274,6 +286,48 @@ def _find_python(environment: Mapping[str, str] | None = None) -> str | None:
         if executable is not None:
             return os.path.abspath(executable)
     return None
+
+
+def _apple_python_shim_state(
+    executable: str, environment: Mapping[str, str] | None
+) -> str:
+    """Return available/missing/unknown without executing Apple's Python shim."""
+    if sys.platform != "darwin":
+        return "available"
+    try:
+        candidate = Path(executable)
+        if not candidate.is_absolute():
+            search_path = (environment or {}).get("PATH")
+            if environment is not None and not search_path:
+                return "unknown"
+            located = shutil.which(
+                executable,
+                path=search_path if environment is not None else None,
+            )
+            if located is None:
+                return "unknown"
+            candidate = Path(located)
+        resolved = candidate.resolve(strict=True)
+    except OSError:
+        return "unknown"
+    if resolved != Path("/usr/bin/python3"):
+        return "available"
+    if not Path("/usr/bin/xcode-select").is_file():
+        return "unknown"
+    result = run_command(["/usr/bin/xcode-select", "-p"], timeout=3, env=environment)
+    if result.error or result.timed_out:
+        return "unknown"
+    if result.returncode == 0:
+        output = result.stdout.strip()
+        return (
+            "available"
+            if output.startswith("/") and Path(output).is_dir()
+            else "unknown"
+        )
+    detail = (result.stderr + "\n" + result.stdout).lower()
+    if "unable to get active developer directory" in detail:
+        return "missing"
+    return "unknown"
 
 
 def _api_venv_python(
@@ -347,6 +401,28 @@ except (OSError, StopIteration, ValueError):
     identity_valid = False
 """
 
+_BASE_PYTHON_IDENTITY_CODE = """
+import os, pathlib, platform, sys
+expected = pathlib.Path(sys.argv[1]).resolve(strict=True)
+reported = pathlib.Path(sys.executable).resolve(strict=True)
+prefix = pathlib.Path(sys.prefix).resolve(strict=True)
+base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
+api_venv = pathlib.Path(sys.argv[2])
+cli_venv = pathlib.Path(sys.argv[3])
+norm = lambda path: os.path.normcase(os.path.abspath(os.fspath(path)))
+within = lambda path, parent: os.path.commonpath((norm(path), norm(parent))) == norm(parent)
+is_arm = sys.platform != "darwin" or platform.machine().lower() in ("arm64", "aarch64")
+valid = (
+    norm(reported) == norm(expected)
+    and norm(prefix) == norm(base_prefix)
+    and not within(reported, api_venv)
+    and not within(reported, cli_venv)
+    and is_arm
+)
+print(f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
+sys.exit(0 if valid else 2)
+"""
+
 
 def _path_is_within(path: Path, parent: Path) -> bool:
     normalize = lambda value: os.path.normcase(
@@ -366,16 +442,63 @@ def _python_tool_check(
     environment: Mapping[str, str] | None = None,
     selected_python: Path | None = None,
     api_venv_path: Path | None = None,
+    selected_base_python: Path | None = None,
+    selected_base_python_identity: str | None = None,
 ) -> CheckResult:
     """Check the API interpreter first, falling back to PATH only without a venv."""
     venv = api_venv_path or root / "apps/api/.venv"
     api_python = _api_venv_python(root, selected_python, api_venv_path)
     venv_present = _path_exists_or_symlink(venv)
+    if (
+        venv_present
+        and selected_python is not None
+        and selected_base_python is not None
+        and selected_python == selected_base_python
+    ):
+        # A base-runtime handoff never substitutes for the API venv once it exists.
+        selected_python = None
+        api_python = _api_venv_python(root, None, api_venv_path)
+    if selected_base_python is not None and not venv_present:
+        if selected_python is not None and selected_python != selected_base_python:
+            return CheckResult(
+                "tool.python",
+                "tool",
+                Status.ERROR,
+                "The selected API Python does not match the verified base interpreter.",
+                required=True,
+                required_version=f">={minimum}" if minimum else None,
+                message_key="tool.execution_error",
+                message_params={"tool": "Python"},
+            )
+        return _base_python_check(
+            root,
+            minimum,
+            environment,
+            selected_base_python,
+            selected_base_python_identity,
+        )
     selected_inside_venv = selected_python is not None and _path_is_within(
         selected_python, venv
     )
     if selected_python is not None and not venv_present and not selected_inside_venv:
         # Without an API venv, an explicitly selected interpreter is the normal fallback.
+        shim_state = _apple_python_shim_state(str(selected_python), environment)
+        if shim_state in {"missing", "unknown"}:
+            status = Status.FAIL if shim_state == "missing" else Status.ERROR
+            return CheckResult(
+                "tool.python",
+                "tool",
+                status,
+                "No usable Python interpreter was found."
+                if status == Status.FAIL
+                else "Could not safely inspect the selected Python interpreter.",
+                required=True,
+                required_version=f">={minimum}" if minimum else None,
+                message_key="tool.missing"
+                if status == Status.FAIL
+                else "tool.execution_error",
+                message_params={"tool": "Python"},
+            )
         return _tool(
             "tool.python",
             [str(selected_python), "--version"],
@@ -384,6 +507,21 @@ def _python_tool_check(
             environment=environment,
         )
     if api_python is not None:
+        # A venv executable can itself be a symlink to Apple's developer-tools
+        # shim. Check the resolved target before the identity probe executes it.
+        # An existing unusable venv is an error; never fall back to PATH here.
+        shim_state = _apple_python_shim_state(str(api_python), environment)
+        if shim_state in {"missing", "unknown"}:
+            return CheckResult(
+                "tool.python",
+                "tool",
+                Status.ERROR,
+                "Could not safely inspect the selected API Python environment.",
+                required=True,
+                required_version=f">={minimum}" if minimum else None,
+                message_key="tool.execution_error",
+                message_params={"tool": "Python"},
+            )
         identity_version_probe = (
             _API_VENV_IDENTITY_CODE
             + "\nprint(f'Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}')\n"
@@ -418,9 +556,131 @@ def _python_tool_check(
             message_key="tool.execution_error",
             message_params={"tool": "Python"},
         )
+    discovered = _find_python(environment)
+    if discovered is not None:
+        shim_state = _apple_python_shim_state(discovered, environment)
+        if shim_state == "missing":
+            return CheckResult(
+                "tool.python",
+                "tool",
+                Status.FAIL,
+                "No usable Python interpreter was found.",
+                "Prepare a compatible Python runtime before API setup.",
+                required=True,
+                required_version=f">={minimum}" if minimum else None,
+                message_key="tool.missing",
+                message_params={"tool": "Python"},
+            )
+        if shim_state == "unknown":
+            return CheckResult(
+                "tool.python",
+                "tool",
+                Status.ERROR,
+                "Could not safely inspect the system Python shim.",
+                required=True,
+                required_version=f">={minimum}" if minimum else None,
+                message_key="tool.execution_error",
+                message_params={"tool": "Python"},
+            )
     return _tool(
         "tool.python",
-        [_find_python(environment) or "python3", "--version"],
+        [discovered or "python3", "--version"],
+        True,
+        minimum,
+        environment=environment,
+    )
+
+
+def _base_python_check(
+    root: Path,
+    minimum: str | None,
+    environment: Mapping[str, str] | None,
+    executable: Path,
+    expected_identity: str | None = None,
+) -> CheckResult:
+    """Revalidate an explicitly handed-off base interpreter, never a venv."""
+    required_version = f">={minimum}" if minimum else None
+    try:
+        if not executable.is_file() or not os.access(executable, os.X_OK):
+            raise OSError
+        resolved = executable.resolve(strict=True)
+        if resolved == (root / "apps/api/.venv").resolve(strict=False) or resolved == (
+            root / "tools/setup_cli/.venv"
+        ).resolve(strict=False):
+            raise OSError
+        if expected_identity is not None:
+            identity_lines = expected_identity.splitlines()
+            info = resolved.stat()
+            current_identity = (
+                f"{info.st_dev}:{info.st_ino}:{format(stat.S_IMODE(info.st_mode), 'o')}"
+                f":{info.st_size}:{int(info.st_mtime)}"
+            )
+            if (
+                len(identity_lines) != 2
+                or identity_lines[0] != str(resolved)
+                or identity_lines[1] != current_identity
+            ):
+                raise OSError
+    except OSError:
+        return CheckResult(
+            "tool.python",
+            "tool",
+            Status.ERROR,
+            "Could not inspect this tool.",
+            required=True,
+            required_version=required_version,
+            message_key="tool.execution_error",
+            message_params={"tool": "Python"},
+        )
+    shim_state = _apple_python_shim_state(str(resolved), environment)
+    if shim_state in {"missing", "unknown"}:
+        status = Status.FAIL if shim_state == "missing" else Status.ERROR
+        return CheckResult(
+            "tool.python",
+            "tool",
+            status,
+            "No usable Python interpreter was found."
+            if status == Status.FAIL
+            else "Could not safely inspect the selected Python interpreter.",
+            required=True,
+            required_version=required_version,
+            message_key="tool.missing"
+            if status == Status.FAIL
+            else "tool.execution_error",
+            message_params={"tool": "Python"},
+        )
+    cli_venv = root / "tools/setup_cli/.venv"
+    api_venv = root / "apps/api/.venv"
+    probe = run_command(
+        [
+            str(resolved),
+            "-I",
+            "-S",
+            "-B",
+            "-c",
+            _BASE_PYTHON_IDENTITY_CODE,
+            str(resolved),
+            str(api_venv),
+            str(cli_venv),
+        ],
+        timeout=5,
+        cwd=root,
+        env=environment,
+    )
+    if probe.error or probe.timed_out or probe.returncode != 0:
+        return CheckResult(
+            "tool.python",
+            "tool",
+            Status.ERROR,
+            "Could not inspect this tool.",
+            required=True,
+            required_version=required_version,
+            message_key="tool.execution_error",
+            message_params={"tool": "Python"},
+        )
+    return _tool(
+        "tool.python",
+        [str(resolved), "--version"],
         True,
         minimum,
         environment=environment,
@@ -646,8 +906,9 @@ sys.exit(bool(missing))
 def _config_check(
     env_path: Path, environ: dict[str, str] | None = None
 ) -> tuple[CheckResult, list[CheckResult], dict[str, str]]:
+    process_environment = os.environ if environ is None else environ
     env_exists = env_path.is_file()
-    values = read_env(env_path, environ)
+    values = read_env(env_path, process_environment)
     if values is None:
         return (
             CheckResult(
@@ -664,6 +925,18 @@ def _config_check(
         )
     # Restrict secrets to the process lifetime; they are never attached to a CheckResult.
     api_defaults = _read_api_setting_defaults(env_path.parent / "src/config.py")
+    model_sources = _configuration_value_sources(
+        env_path,
+        process_environment,
+        api_defaults,
+        ("DEFAULT_CHAT_MODEL", "DEFAULT_EMBEDDING_MODEL"),
+    )
+    provider_sources = _configuration_value_sources(
+        env_path,
+        process_environment,
+        api_defaults,
+        ("DEFAULT_CHAT_PROVIDER", "DEFAULT_EMBEDDING_PROVIDER"),
+    )
     for key, default in api_defaults.items():
         # API's _clean_env_strings replaces a cleaned string beginning with '#'
         # with that setting's default. Keep this check local and side-effect free.
@@ -704,6 +977,7 @@ def _config_check(
                 if missing
                 else "config.required.present"
             ),
+            configuration_sources=model_sources,
         )
     ]
     chat_provider = values.get("DEFAULT_CHAT_PROVIDER", "anthropic")
@@ -724,6 +998,7 @@ def _config_check(
             message_key="config.provider.supported"
             if supported
             else "config.provider.unsupported",
+            configuration_sources=provider_sources,
         )
     )
     env_check = CheckResult(
@@ -738,6 +1013,32 @@ def _config_check(
         message_key="config.env.present" if env_exists else "config.env.missing",
     )
     return env_check, checks, values
+
+
+def _configuration_value_sources(
+    env_path: Path,
+    process_environment: Mapping[str, str],
+    api_defaults: Mapping[str, str],
+    keys: tuple[str, ...],
+) -> tuple[str, ...]:
+    """Classify effective values without returning any configuration values."""
+    try:
+        dotenv_text = env_path.read_text(encoding="utf-8") if env_path.is_file() else ""
+        dotenv_keys = set(parse_env_text(dotenv_text, {}))
+    except (OSError, UnicodeError, ValueError):
+        return ("unknown",)
+    environment_keys = {key.upper() for key in process_environment}
+    sources = set()
+    for key in keys:
+        if key in environment_keys:
+            sources.add("process_environment")
+        elif key in dotenv_keys:
+            sources.add("dotenv")
+        elif key in api_defaults:
+            sources.add("api_defaults")
+        else:
+            sources.add("missing")
+    return tuple(sorted(sources)) if sources else ("unknown",)
 
 
 def _read_api_setting_defaults(config_path: Path) -> dict[str, str]:
@@ -847,6 +1148,48 @@ def _provider_installation_check(
     )
 
 
+def diagnose_ollama_installation_target(
+    execution_context: ExecutionContext,
+    provider: ProviderAdapter | None = None,
+) -> CheckResult:
+    """Read-only Ollama executable probe for a Wizard-selected local target.
+
+    Doctor's normal Ollama checks intentionally follow the API's effective
+    provider configuration. The Wizard may choose a local Ollama target while
+    that configuration is still absent, so it needs a separate tool-only
+    probe. This result is not a rewrite of Doctor's original SKIPPED check.
+    """
+    executable = execution_context.ollama_path
+    if executable is not None and (
+        not executable.is_file() or not os.access(executable, os.X_OK)
+    ):
+        return CheckResult(
+            "ollama.installed",
+            "provider",
+            Status.ERROR,
+            "The explicitly selected Ollama executable cannot be verified.",
+            required=True,
+            message_key="ollama.installation.error",
+        )
+    result = _provider_installation_check(
+        provider or OllamaProvider(),
+        execution_context.subprocess_environment(),
+        executable,
+    )
+    if executable is not None and result.status == Status.FAIL:
+        # A selected path that disappears between lstat and process creation is
+        # a verification race, not proof that no Ollama executable is selected.
+        return CheckResult(
+            "ollama.installed",
+            "provider",
+            Status.ERROR,
+            "The explicitly selected Ollama executable could not be verified.",
+            required=True,
+            message_key="ollama.installation.error",
+        )
+    return result
+
+
 def run_diagnostics(
     root: Path,
     provider: ProviderAdapter | None = None,
@@ -871,9 +1214,16 @@ def run_diagnostics(
             "node": execution_context.node_path,
             "pnpm": execution_context.pnpm_path,
             "uv": execution_context.uv_path,
+            "api_base_python": execution_context.api_base_python_path,
             "api_python": execution_context.api_python_path,
             "ollama": execution_context.ollama_path,
         }
+        if selected_tools.get(
+            "api_python"
+        ) == execution_context.api_base_python_path and _path_exists_or_symlink(
+            execution_context.api_venv_path or root / "apps/api/.venv"
+        ):
+            selected_tools["api_python"] = None
     local_pnpm_error = False
     local_pnpm_selected = False
     if selected_tools.get("pnpm") is None:
@@ -976,6 +1326,22 @@ def run_diagnostics(
                 execution_context.api_venv_path
                 if execution_context is not None
                 else None,
+                selected_base_python=(
+                    selected_tools.get("api_base_python")
+                    if execution_context is not None
+                    and not _path_exists_or_symlink(
+                        execution_context.api_venv_path or root / "apps/api/.venv"
+                    )
+                    else None
+                ),
+                selected_base_python_identity=(
+                    execution_context.api_base_python_identity
+                    if execution_context is not None
+                    and not _path_exists_or_symlink(
+                        execution_context.api_venv_path or root / "apps/api/.venv"
+                    )
+                    else None
+                ),
             ),
         ]
     )

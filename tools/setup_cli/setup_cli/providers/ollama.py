@@ -1,4 +1,5 @@
 import json
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -6,8 +7,42 @@ from pathlib import Path
 
 from setup_cli.core.commands import run_command
 from setup_cli.core.http import open_without_redirect, validate_loopback_http_url
-from setup_cli.core.models import CheckResult, Status
+from setup_cli.core.models import CheckResult, ProbeFailureReason, Status
 from setup_cli.core.versions import parse_version
+
+_OLLAMA_VERSION_LABEL = re.compile(
+    r"(?<![A-Za-z0-9_])(?:ollama|client)[ \t]+version"
+    r"(?:[ \t]+is)?[ \t]*:?[ \t]*",
+    flags=re.IGNORECASE,
+)
+_OLLAMA_VERSION_VALUE = re.compile(
+    r"v?(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})",
+    flags=re.IGNORECASE,
+)
+
+
+def _ollama_version_from_output(stdout: str, stderr: str) -> str | None:
+    """Accept only complete, unambiguous three-part Ollama version labels."""
+    versions: list[str] = []
+    malformed_label = False
+    for stream in (stdout, stderr):
+        if type(stream) is not str:
+            return None
+        for line in stream.splitlines():
+            labels = tuple(_OLLAMA_VERSION_LABEL.finditer(line))
+            for index, label in enumerate(labels):
+                end = (
+                    labels[index + 1].start() if index + 1 < len(labels) else len(line)
+                )
+                token = line[label.end() : end].strip()
+                if _OLLAMA_VERSION_VALUE.fullmatch(token) is None:
+                    malformed_label = True
+                else:
+                    versions.append(token.removeprefix("v").removeprefix("V"))
+    if malformed_label or not versions or len(set(versions)) != 1:
+        return None
+    version = versions[0]
+    return version if parse_version(version) is not None else None
 
 
 def check_installation(
@@ -47,6 +82,7 @@ def _check_installation(
             "Install Ollama if you plan to use local models.",
             required=required,
             message_key="ollama.installation.missing",
+            probe_failure_reason=ProbeFailureReason.EXECUTABLE_NOT_FOUND,
         )
     if result.timed_out or result.error or result.returncode != 0:
         return CheckResult(
@@ -57,13 +93,15 @@ def _check_installation(
             "Check the Ollama installation and try again.",
             required=required,
             message_key="ollama.installation.error",
+            probe_failure_reason=(
+                ProbeFailureReason.TIMEOUT
+                if result.timed_out
+                else ProbeFailureReason.NONZERO_EXIT
+                if result.returncode not in (0, None)
+                else ProbeFailureReason.EXECUTION_ERROR
+            ),
         )
-    output = (result.stdout or result.stderr).strip()
-    import re
-
-    match = re.search(r"\d+(?:\.\d+){0,3}", output)
-    version = match.group(0) if match else None
-    if not version or parse_version(version) is None:
+    if result.stdout_truncated or result.stderr_truncated:
         return CheckResult(
             "ollama.installed",
             "provider",
@@ -71,6 +109,22 @@ def _check_installation(
             "Ollama is installed, but its version could not be parsed.",
             required=required,
             message_key="ollama.installation.version_unknown",
+            probe_failure_reason=ProbeFailureReason.VERSION_PARSE_FAILURE,
+        )
+
+    # CLI diagnostics may be written to either stream. Parse only values tied
+    # to a complete stable numeric version token. Prerelease/suffixed output is
+    # intentionally unsupported until the repository defines that contract.
+    version = _ollama_version_from_output(result.stdout, result.stderr)
+    if version is None:
+        return CheckResult(
+            "ollama.installed",
+            "provider",
+            Status.WARNING,
+            "Ollama is installed, but its version could not be parsed.",
+            required=required,
+            message_key="ollama.installation.version_unknown",
+            probe_failure_reason=ProbeFailureReason.VERSION_PARSE_FAILURE,
         )
     return CheckResult(
         "ollama.installed",

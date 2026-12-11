@@ -25,6 +25,8 @@ class CommandResult:
     stderr: str = ""
     timed_out: bool = False
     error: str | None = None
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
 
 
 def _child_environment(
@@ -66,15 +68,29 @@ def _child_environment(
     return env
 
 
-def _read_bounded(stream, limit: int, result: list[bytes]) -> None:
+def _read_bounded(
+    stream,
+    limit: int,
+    result: list[bytes],
+    truncated_result: list[bool],
+    reader_error_result: list[bool],
+) -> None:
     captured = bytearray()
+    truncated = False
+    reader_error = False
     try:
         while chunk := stream.read(4096):
             if len(captured) < limit:
-                captured.extend(chunk[: limit - len(captured)])
+                accepted = chunk[: limit - len(captured)]
+                captured.extend(accepted)
+                truncated = truncated or len(accepted) < len(chunk)
+            else:
+                truncated = True
     except (OSError, ValueError):
-        pass
+        reader_error = True
     result.append(bytes(captured))
+    truncated_result.append(truncated)
+    reader_error_result.append(reader_error)
 
 
 def run_command(
@@ -135,12 +151,30 @@ def run_command(
 
     stdout_bytes: list[bytes] = []
     stderr_bytes: list[bytes] = []
+    stdout_truncated: list[bool] = []
+    stderr_truncated: list[bool] = []
+    stdout_reader_error: list[bool] = []
+    stderr_reader_error: list[bool] = []
     readers = [
         threading.Thread(
-            target=_read_bounded, args=(process.stdout, MAX_STDOUT_BYTES, stdout_bytes)
+            target=_read_bounded,
+            args=(
+                process.stdout,
+                MAX_STDOUT_BYTES,
+                stdout_bytes,
+                stdout_truncated,
+                stdout_reader_error,
+            ),
         ),
         threading.Thread(
-            target=_read_bounded, args=(process.stderr, MAX_STDERR_BYTES, stderr_bytes)
+            target=_read_bounded,
+            args=(
+                process.stderr,
+                MAX_STDERR_BYTES,
+                stderr_bytes,
+                stderr_truncated,
+                stderr_reader_error,
+            ),
         ),
     ]
     for reader in readers:
@@ -164,11 +198,22 @@ def run_command(
     for stream in (process.stdout, process.stderr):
         if stream and not stream.closed:
             stream.close()
+    reader_incomplete = (
+        any(reader.is_alive() for reader in readers)
+        or len(stdout_bytes) != 1
+        or len(stderr_bytes) != 1
+        or len(stdout_reader_error) != 1
+        or len(stderr_reader_error) != 1
+        or any(stdout_reader_error)
+        or any(stderr_reader_error)
+    )
     return CommandResult(
         command[0],
         process.returncode,
         stdout_bytes[0].decode("utf-8", errors="replace") if stdout_bytes else "",
         stderr_bytes[0].decode("utf-8", errors="replace") if stderr_bytes else "",
         timed_out=timed_out,
-        error="timeout" if timed_out else None,
+        error="timeout" if timed_out else "reader_error" if reader_incomplete else None,
+        stdout_truncated=stdout_truncated[0] if stdout_truncated else True,
+        stderr_truncated=stderr_truncated[0] if stderr_truncated else True,
     )

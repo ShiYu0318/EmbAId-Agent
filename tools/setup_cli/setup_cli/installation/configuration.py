@@ -491,7 +491,11 @@ class ConfigurationManager:
                 ConfigState.UNSAFE, _unknown_facts(), "config.unsafe_path"
             )
         values = snapshot.values
-        state_facts, state = _safe_facts_and_state(values, snapshot.exists)
+        state_facts, state = _safe_facts_and_state(
+            values,
+            snapshot.exists,
+            _profile_configuration_sources(snapshot.raw, environment),
+        )
         state_facts = replace(
             state_facts,
             jwt_secret_from_environment=any(
@@ -524,7 +528,11 @@ class ConfigurationManager:
             return _blocked_preview("config.read_failed", request)
         if snapshot is None:
             return _blocked_preview("config.unsafe_path", request)
-        facts, state = _safe_facts_and_state(snapshot.values, snapshot.exists)
+        facts, state = _safe_facts_and_state(
+            snapshot.values,
+            snapshot.exists,
+            _profile_configuration_sources(snapshot.raw, self._environ),
+        )
         inspection = ConfigurationInspection(
             state,
             facts,
@@ -1325,8 +1333,35 @@ def _unknown_facts() -> ConfigurationFacts:
     return ConfigurationFacts(state=ConfigurationState.UNKNOWN)
 
 
+def _profile_configuration_sources(
+    raw: bytes, environment: Mapping[str, str]
+) -> tuple[str, ...]:
+    """Return safe provenance labels for explicitly supplied profile fields."""
+    profile_keys = {
+        "DEFAULT_CHAT_PROVIDER",
+        "DEFAULT_CHAT_MODEL",
+        "DEFAULT_EMBEDDING_PROVIDER",
+        "DEFAULT_EMBEDDING_MODEL",
+        "EMBEDDING_DIMENSIONS",
+        "OLLAMA_BASE_URL",
+    }
+    try:
+        file_values = parse_env_text(raw.decode("utf-8"), {})
+    except (UnicodeError, ValueError):
+        return ("unknown",)
+    environment_keys = {key.upper() for key in environment}
+    sources = set()
+    if profile_keys & environment_keys:
+        sources.add("process_environment")
+    if profile_keys & file_values.keys():
+        sources.add("dotenv")
+    return tuple(sorted(sources)) if sources else ("missing",)
+
+
 def _facts_and_state(
-    values: Mapping[str, str], exists: bool
+    values: Mapping[str, str],
+    exists: bool,
+    configuration_sources: tuple[str, ...] = ("unknown",),
 ) -> tuple[ConfigurationFacts, ConfigState]:
     chat_provider = values.get("DEFAULT_CHAT_PROVIDER") or None
     embedding_provider = values.get("DEFAULT_EMBEDDING_PROVIDER") or None
@@ -1342,6 +1377,7 @@ def _facts_and_state(
         "jwt_secret_present": jwt_present,
         "jwt_secret_empty": jwt_present and not (jwt_value or "").strip(),
         "config_file_exists": exists,
+        "configuration_sources": configuration_sources,
     }
     declared_profile = any(
         key in values
@@ -1430,10 +1466,12 @@ def _facts_and_state(
 
 
 def _safe_facts_and_state(
-    values: Mapping[str, str], exists: bool
+    values: Mapping[str, str],
+    exists: bool,
+    configuration_sources: tuple[str, ...] = ("unknown",),
 ) -> tuple[ConfigurationFacts, ConfigState]:
     try:
-        return _facts_and_state(values, exists)
+        return _facts_and_state(values, exists, configuration_sources)
     except (TypeError, ValueError, OverflowError):
         return ConfigurationFacts(state=ConfigurationState.INVALID), ConfigState.INVALID
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import stat
 import tomllib
 from collections.abc import Callable
@@ -11,8 +12,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Protocol
 
-from setup_cli.core.models import DoctorReport
-from setup_cli.deployments.local import run_diagnostics
+from setup_cli.core.models import CheckResult, DoctorReport, Status
+from setup_cli.deployments.local import (
+    diagnose_ollama_installation_target,
+    run_diagnostics,
+)
 from setup_cli.installation.bootstrap import cli_bootstrap_ready
 from setup_cli.installation.configuration import (
     ConfigurationManager,
@@ -39,6 +43,7 @@ from setup_cli.installation.models import (
     WizardExitCode,
 )
 from setup_cli.installation.planner import (
+    ConfigurationState,
     PlannerOptions,
     PlanningResult,
     plan_installation,
@@ -168,6 +173,115 @@ def bootstrap_readiness(context: ExecutionContext) -> bool:
     return cli_bootstrap_ready(context)
 
 
+def _target_scoped_ollama_report(
+    report: DoctorReport,
+    facts,
+    context: ExecutionContext,
+    diagnose: Callable[[ExecutionContext], CheckResult],
+) -> DoctorReport:
+    """Add fresh Ollama tool evidence for a missing local configuration target.
+
+    The original Doctor report remains untouched and is still what the
+    diagnostics screen renders. Only the planner-facing copy receives the
+    independent tool-only result.
+    """
+    if facts.state not in {ConfigurationState.MISSING, ConfigurationState.INCOMPLETE}:
+        return report
+    if any(
+        provider not in {None, "ollama"}
+        for provider in (facts.chat_provider, facts.embedding_provider)
+    ):
+        return report
+    if "unknown" in facts.configuration_sources:
+        return report
+
+    original = next(
+        (check for check in report.checks if check.check_id == "ollama.installed"),
+        None,
+    )
+    if (
+        original is None
+        or original.status != Status.SKIPPED
+        or original.message_key != "ollama.installation.not_selected"
+    ):
+        return report
+
+    target_check = diagnose(context)
+    if (
+        not isinstance(target_check, CheckResult)
+        or target_check.check_id != "ollama.installed"
+        or target_check.category != "provider"
+        or target_check.required is not True
+        or not isinstance(target_check.status, Status)
+    ):
+        target_check = CheckResult(
+            "ollama.installed",
+            "provider",
+            Status.ERROR,
+            "The selected Ollama target could not be safely diagnosed.",
+            required=True,
+            message_key="ollama.installation.error",
+        )
+    return DoctorReport(
+        dict(report.platform),
+        [
+            target_check if check.check_id == "ollama.installed" else check
+            for check in report.checks
+        ],
+    )
+
+
+def _check_evidence_signature(check: CheckResult | None) -> tuple | None:
+    if check is None:
+        return None
+    return (
+        check.check_id,
+        check.category,
+        check.status,
+        check.required,
+        check.detected_version,
+        check.required_version,
+        check.message_key,
+    )
+
+
+def _tool_executable_identity(context: ExecutionContext, tool: str) -> tuple | None:
+    """Return a private filesystem identity for the selected probe executable."""
+    selected = getattr(context, f"{tool}_path", None)
+    path_value = next(
+        (
+            value
+            for key, value in context.subprocess_environment().items()
+            if key.casefold() == "path"
+        ),
+        "",
+    )
+    candidate = Path(selected) if selected is not None else None
+    if candidate is None:
+        found = shutil.which("brew" if tool == "homebrew" else tool, path=path_value)
+        candidate = Path(found) if found else None
+    if candidate is None:
+        return None
+    try:
+        link_stat = candidate.lstat()
+        target = candidate.resolve(strict=True)
+        target_stat = target.stat()
+    except OSError:
+        return (os.path.abspath(os.fspath(candidate)), "unavailable")
+    return (
+        os.path.abspath(os.fspath(candidate)),
+        os.path.abspath(os.fspath(target)),
+        link_stat.st_dev,
+        link_stat.st_ino,
+        link_stat.st_mode,
+        target_stat.st_dev,
+        target_stat.st_ino,
+        target_stat.st_mode,
+        target_stat.st_size,
+        target_stat.st_mtime_ns,
+    )
+
+
 def _widget_present(root: Path) -> bool:
     artifact = root / "apps" / "widget" / "dist" / "widget.js"
     safe, identity = _widget_artifact_state(root, artifact)
@@ -233,6 +347,9 @@ class WizardOrchestrator:
         adapter_factory: Callable = MacOSInstallerAdapter,
         executor: Callable = execute_installation,
         readiness: Callable[[ExecutionContext], bool] = bootstrap_readiness,
+        ollama_target_diagnostics: Callable[
+            [ExecutionContext], CheckResult
+        ] = diagnose_ollama_installation_target,
     ) -> None:
         self.root = repository_root(root)
         self.interaction = interaction
@@ -243,6 +360,7 @@ class WizardOrchestrator:
         self.adapter_factory = adapter_factory
         self.executor = executor
         self.readiness = readiness
+        self.ollama_target_diagnostics = ollama_target_diagnostics
 
     def run(
         self,
@@ -309,12 +427,49 @@ class WizardOrchestrator:
                 )
                 manager = self.configuration_factory(context)
                 inspection = manager.inspect()
+                planning_report = _target_scoped_ollama_report(
+                    report,
+                    inspection.facts,
+                    context,
+                    self.ollama_target_diagnostics,
+                )
+                original_ollama_check = next(
+                    (
+                        check
+                        for check in report.checks
+                        if check.check_id == "ollama.installed"
+                    ),
+                    None,
+                )
+                planning_ollama_check = next(
+                    (
+                        check
+                        for check in planning_report.checks
+                        if check.check_id == "ollama.installed"
+                    ),
+                    None,
+                )
+                target_probe_used = _check_evidence_signature(
+                    original_ollama_check
+                ) != _check_evidence_signature(planning_ollama_check)
+                initial_homebrew_check = next(
+                    (
+                        check
+                        for check in report.checks
+                        if check.check_id == "tool.homebrew"
+                    ),
+                    None,
+                )
+                initial_ollama_identity = _tool_executable_identity(context, "ollama")
+                initial_homebrew_identity = _tool_executable_identity(
+                    context, "homebrew"
+                )
                 widget_present = _widget_present(self.root)
                 is_ready = self.readiness(context)
                 self.interaction.show_diagnostics(report, language)
                 selected = self.interaction.collect_options(
                     mode,
-                    report,
+                    planning_report,
                     inspection.facts,
                     widget_present,
                     is_ready,
@@ -329,7 +484,7 @@ class WizardOrchestrator:
                     widget_bundle_present=widget_present,
                     bootstrap_ready=is_ready,
                 )
-                planning = self.planner(report, self.root, options)
+                planning = self.planner(planning_report, self.root, options)
             except WizardCancelled:
                 return WizardOutcome(
                     WizardExitCode.CANCELLED, effective_context=context
@@ -363,8 +518,12 @@ class WizardOrchestrator:
                     self.interaction.show_message("wizard.preview_failed", language)
                 else:
                     try:
-                        preview_consistent = (
-                            manager.inspect().facts == inspection.facts
+                        # A blocked plan cannot pass the manager's executable-plan
+                        # binding check. Preserve its actual blocking diagnostics;
+                        # no authorization or mutation path is reachable below.
+                        preview_consistent = not planning.is_executable or (
+                            not planning.blocking_issues
+                            and manager.inspect().facts == inspection.facts
                             and manager.preview_matches_plan(planning, preview)
                         )
                     except Exception:  # noqa: BLE001 - configuration preflight fails closed
@@ -416,6 +575,7 @@ class WizardOrchestrator:
 
             try:
                 if self.interaction.confirm_plan(language) is not True:
+                    self.interaction.show_message("wizard.plan_declined", language)
                     _discard_preview(manager, preview, preview_leases)
                     return WizardOutcome(
                         WizardExitCode.CANCELLED,
@@ -424,7 +584,7 @@ class WizardOrchestrator:
                         preview=preview,
                     )
                 individually_confirmed: set[str] = set()
-                denied_required = False
+                denied_required: list[str] = []
                 for action in planning.plan.actions:
                     if (
                         action.confirmation_type == ConfirmationType.INDIVIDUAL
@@ -437,11 +597,17 @@ class WizardOrchestrator:
                             action.action_type == ActionType.DOWNLOAD
                             and action.condition == ActionCondition.IF_CHECKS_FAIL
                         ):
-                            denied_required = True
+                            denied_required.append(action.action_id)
                 if denied_required:
-                    self.interaction.show_message(
-                        "wizard.required_consent_missing", language
+                    refusal_reporter = getattr(
+                        self.interaction, "show_required_action_refusals", None
                     )
+                    if callable(refusal_reporter):
+                        refusal_reporter(tuple(denied_required), language)
+                    else:
+                        self.interaction.show_message(
+                            "wizard.required_consent_missing", language
+                        )
                     _discard_preview(manager, preview, preview_leases)
                     return WizardOutcome(
                         WizardExitCode.INCOMPLETE,
@@ -461,6 +627,63 @@ class WizardOrchestrator:
                     frozenset(individually_confirmed),
                     bindings,
                 )
+                requires_ollama_install = any(
+                    item.action_id == "ollama.install" for item in planning.plan.actions
+                )
+                if target_probe_used or requires_ollama_install:
+                    try:
+                        current_ollama_check = self.ollama_target_diagnostics(context)
+                        ollama_evidence_current = (
+                            isinstance(current_ollama_check, CheckResult)
+                            and _check_evidence_signature(current_ollama_check)
+                            == _check_evidence_signature(planning_ollama_check)
+                            and _tool_executable_identity(context, "ollama")
+                            == initial_ollama_identity
+                        )
+                        homebrew_evidence_current = True
+                        if requires_ollama_install:
+                            _fresh_platform, fresh_checks = self.diagnostics(
+                                self.root, execution_context=context
+                            )
+                            current_homebrew_check = next(
+                                (
+                                    check
+                                    for check in fresh_checks
+                                    if check.check_id == "tool.homebrew"
+                                ),
+                                None,
+                            )
+                            homebrew_evidence_current = (
+                                _check_evidence_signature(current_homebrew_check)
+                                == _check_evidence_signature(initial_homebrew_check)
+                                and _tool_executable_identity(context, "homebrew")
+                                == initial_homebrew_identity
+                            )
+                        if not ollama_evidence_current or not homebrew_evidence_current:
+                            self.interaction.show_message(
+                                "wizard.environment_evidence_changed_reinspect",
+                                language,
+                            )
+                            _discard_preview(manager, preview, preview_leases)
+                            return WizardOutcome(
+                                WizardExitCode.INCOMPLETE,
+                                planning,
+                                effective_context=context,
+                                preview=preview,
+                                message_key="wizard.environment_evidence_changed_reinspect",
+                            )
+                    except Exception:  # noqa: BLE001 - stale or unknown probe fails closed
+                        self.interaction.show_message(
+                            "wizard.environment_evidence_changed_reinspect", language
+                        )
+                        _discard_preview(manager, preview, preview_leases)
+                        return WizardOutcome(
+                            WizardExitCode.INCOMPLETE,
+                            planning,
+                            effective_context=context,
+                            preview=preview,
+                            message_key="wizard.environment_evidence_changed_reinspect",
+                        )
                 adapter = self.adapter_factory(
                     configuration_manager=manager,
                     configuration_preview=preview,

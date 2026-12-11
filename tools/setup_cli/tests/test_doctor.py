@@ -22,6 +22,7 @@ from setup_cli.deployments.local import (
     LocalDeployment,
     _api_dependencies,
     _api_venv_python,
+    _apple_python_shim_state,
     _config_check,
     _frontend_dependencies,
     _python_tool_check,
@@ -56,11 +57,259 @@ def _api_venv_layout(root: Path) -> tuple[Path, Path]:
         return venv / "Scripts/python.exe", venv / "Lib/site-packages"
     return (
         venv / "bin/python",
-        venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages",
+        venv
+        / "lib"
+        / f"python{sys.version_info.major}.{sys.version_info.minor}"
+        / "site-packages",
     )
 
 
 class VersionTests(unittest.TestCase):
+    def test_apple_python_shim_requires_read_only_developer_directory_probe(self):
+        from setup_cli.core.commands import CommandResult
+
+        original_resolve = Path.resolve
+        original_is_file = Path.is_file
+        original_is_dir = Path.is_dir
+
+        def resolve(path, strict=False):
+            if str(path) == "/usr/bin/python3":
+                return Path("/usr/bin/python3")
+            return original_resolve(path, strict=strict)
+
+        def is_file(path):
+            if str(path) == "/usr/bin/xcode-select":
+                return True
+            return original_is_file(path)
+
+        def is_dir(path):
+            if str(path) == "/Applications/Developer/CommandLineTools":
+                return True
+            return original_is_dir(path)
+
+        with (
+            patch("setup_cli.deployments.local.sys.platform", "darwin"),
+            patch.object(Path, "resolve", resolve),
+            patch.object(Path, "is_file", is_file),
+            patch.object(Path, "is_dir", is_dir),
+        ):
+            with patch(
+                "setup_cli.deployments.local.run_command",
+                return_value=CommandResult(
+                    "xcode-select", 2, "", "unable to get active developer directory"
+                ),
+            ) as command:
+                self.assertEqual(
+                    _apple_python_shim_state("/usr/bin/python3", {"PATH": "/usr/bin"}),
+                    "missing",
+                )
+                self.assertEqual(command.call_count, 1)
+                self.assertEqual(command.call_args.args[0][0], "/usr/bin/xcode-select")
+
+            with patch(
+                "setup_cli.deployments.local.run_command",
+                return_value=CommandResult(
+                    "xcode-select", 0, "/Applications/Developer/CommandLineTools\n"
+                ),
+            ) as command:
+                self.assertEqual(
+                    _apple_python_shim_state("/usr/bin/python3", {"PATH": "/usr/bin"}),
+                    "available",
+                )
+                command.assert_called_once()
+
+            with patch(
+                "setup_cli.deployments.local.run_command",
+                return_value=CommandResult("xcode-select", 1, "", "unexpected error"),
+            ) as command:
+                self.assertEqual(
+                    _apple_python_shim_state("/usr/bin/python3", {"PATH": "/usr/bin"}),
+                    "unknown",
+                )
+                command.assert_called_once()
+
+        with tempfile.TemporaryDirectory() as directory:
+
+            def resolve(path, strict=False):
+                if str(path) == "/usr/bin/python3":
+                    return Path("/usr/bin/python3")
+                return original_resolve(path, strict=strict)
+
+            with (
+                patch("setup_cli.deployments.local.sys.platform", "darwin"),
+                patch(
+                    "setup_cli.deployments.local._find_python",
+                    return_value="/usr/bin/python3",
+                ),
+                patch(
+                    "setup_cli.deployments.local._api_venv_python", return_value=None
+                ),
+                patch.object(Path, "resolve", resolve),
+                patch.object(Path, "is_file", is_file),
+                patch(
+                    "setup_cli.deployments.local.run_command",
+                    return_value=CommandResult(
+                        "xcode-select",
+                        2,
+                        "",
+                        "unable to get active developer directory",
+                    ),
+                ) as command,
+            ):
+                check = _python_tool_check(
+                    Path(directory), "3.13", {"PATH": "/usr/bin"}
+                )
+            self.assertEqual(check.status, Status.FAIL)
+            command.assert_called_once()
+            self.assertEqual(command.call_args.args[0][0], "/usr/bin/xcode-select")
+
+    def test_explicit_apple_python_shim_unavailable_is_not_executed(self):
+        with (
+            patch(
+                "setup_cli.deployments.local._apple_python_shim_state",
+                return_value="missing",
+            ),
+            patch("setup_cli.deployments.local.run_command") as command,
+        ):
+            check = _python_tool_check(
+                Path("/tmp/synthetic-repo"),
+                "3.13",
+                environment={"PATH": "/usr/bin:/bin"},
+                selected_python=Path("/usr/bin/python3"),
+            )
+        self.assertEqual(check.status, Status.FAIL)
+        command.assert_not_called()
+
+    def test_explicit_apple_python_shim_unknown_is_error_without_execution(self):
+        with (
+            patch(
+                "setup_cli.deployments.local._apple_python_shim_state",
+                return_value="unknown",
+            ),
+            patch("setup_cli.deployments.local.run_command") as command,
+        ):
+            check = _python_tool_check(
+                Path("/tmp/synthetic-repo"),
+                "3.13",
+                environment={"PATH": "/usr/bin:/bin"},
+                selected_python=Path("/usr/bin/python3"),
+            )
+        self.assertEqual(check.status, Status.ERROR)
+        command.assert_not_called()
+
+    def test_api_venv_symlink_to_apple_shim_is_checked_before_execution(self):
+        from setup_cli.core.commands import CommandResult
+
+        for shim_state, developer_result in (
+            (
+                "missing",
+                CommandResult(
+                    "xcode-select", 2, "", "unable to get active developer directory"
+                ),
+            ),
+            ("unknown", CommandResult("xcode-select", 1, "", "probe failed")),
+            (
+                "available",
+                CommandResult(
+                    "xcode-select", 0, "/Applications/Developer/CommandLineTools"
+                ),
+            ),
+        ):
+            with (
+                self.subTest(shim_state=shim_state),
+                tempfile.TemporaryDirectory() as d,
+            ):
+                root = Path(d)
+                venv_path = root / "apps/api/.venv"
+                python = venv_path / "bin/python"
+                python.parent.mkdir(parents=True)
+                target = root / "managed-python/bin/python3"
+                target.parent.mkdir(parents=True)
+                target.write_text("controlled shim target\n", encoding="utf-8")
+                target.chmod(0o700)
+                python.symlink_to(target)
+                (venv_path / "pyvenv.cfg").write_text(
+                    f"home = {target.parent}\n", encoding="utf-8"
+                )
+
+                real_resolve = Path.resolve
+                real_is_file = Path.is_file
+                real_is_dir = Path.is_dir
+
+                def resolve(
+                    path, strict=False, *, expected=python, resolver=real_resolve
+                ):
+                    if path == expected:
+                        return Path("/usr/bin/python3")
+                    return resolver(path, strict=strict)
+
+                def is_file(path, *, original=real_is_file):
+                    if path == Path("/usr/bin/xcode-select"):
+                        return True
+                    return original(path)
+
+                def is_dir(path, *, original=real_is_dir):
+                    if path == Path("/Applications/Developer/CommandLineTools"):
+                        return True
+                    return original(path)
+
+                expected = CheckResult("tool.python", "tool", Status.PASS, "available")
+                with (
+                    patch("setup_cli.deployments.local.sys.platform", "darwin"),
+                    patch.object(Path, "resolve", resolve),
+                    patch.object(Path, "is_file", is_file),
+                    patch.object(Path, "is_dir", is_dir),
+                    patch(
+                        "setup_cli.deployments.local.run_command",
+                        return_value=developer_result,
+                    ) as command,
+                    patch(
+                        "setup_cli.deployments.local._tool", return_value=expected
+                    ) as tool,
+                    patch("setup_cli.deployments.local._find_python") as find_python,
+                ):
+                    check = _python_tool_check(
+                        root,
+                        "3.13",
+                        {"PATH": str(root / "path-bin")},
+                        api_venv_path=venv_path,
+                    )
+
+                if shim_state == "available":
+                    self.assertEqual(check.status, Status.PASS)
+                    tool.assert_called_once()
+                    self.assertEqual(tool.call_args.args[1][0], str(python))
+                else:
+                    self.assertEqual(check.status, Status.ERROR)
+                    tool.assert_not_called()
+                self.assertEqual(command.call_count, 1)
+                command.assert_called_once_with(
+                    ["/usr/bin/xcode-select", "-p"],
+                    timeout=3,
+                    env={"PATH": str(root / "path-bin")},
+                )
+                find_python.assert_not_called()
+
+    def test_normal_api_venv_does_not_require_developer_directory_probe(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            venv_path = root / "apps/api/.venv"
+            python, _site = _api_venv_layout(root)
+            python.parent.mkdir(parents=True, exist_ok=True)
+            python.write_text("controlled API Python\n", encoding="utf-8")
+            expected = CheckResult("tool.python", "tool", Status.PASS, "valid")
+            with (
+                patch("setup_cli.deployments.local.sys.platform", "darwin"),
+                patch(
+                    "setup_cli.deployments.local._tool", return_value=expected
+                ) as tool,
+                patch("setup_cli.deployments.local.run_command") as command,
+            ):
+                check = _python_tool_check(root, "3.13", api_venv_path=venv_path)
+            self.assertEqual(check.status, Status.PASS)
+            tool.assert_called_once()
+            command.assert_not_called()
+
     def test_version_parse_and_compatibility(self):
         self.assertEqual(parse_version("v22.3.1"), (22, 3, 1))
         self.assertIsNone(parse_version("unknown"))
@@ -106,12 +355,19 @@ class VersionTests(unittest.TestCase):
                         required,
                         exact=tool == "pnpm",
                     )
-                self.assertEqual(check.detected_version, output.removeprefix("Python ").removeprefix("v"))
-                self.assertEqual(check.status, Status.PASS if compatible else Status.FAIL)
+                self.assertEqual(
+                    check.detected_version,
+                    output.removeprefix("Python ").removeprefix("v"),
+                )
+                self.assertEqual(
+                    check.status, Status.PASS if compatible else Status.FAIL
+                )
                 prerelease = any(
                     marker in output.lower() for marker in ("-rc", "rc1", "nightly")
                 )
-                self.assertEqual(is_prerelease(check.detected_version or ""), prerelease)
+                self.assertEqual(
+                    is_prerelease(check.detected_version or ""), prerelease
+                )
         with patch(
             "setup_cli.deployments.local.run_command",
             return_value=CommandResult("pnpm", None, error="not_found"),
@@ -328,8 +584,12 @@ class CommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory)
             before = Path.cwd()
-            with patch("setup_cli.core.commands.shutil.which", return_value=sys.executable):
-                result = run_command([sys.executable, "-c", "import os; print(os.getcwd())"], cwd=target)
+            with patch(
+                "setup_cli.core.commands.shutil.which", return_value=sys.executable
+            ):
+                result = run_command(
+                    [sys.executable, "-c", "import os; print(os.getcwd())"], cwd=target
+                )
             self.assertEqual(Path(result.stdout.strip()).resolve(), target.resolve())
             self.assertEqual(Path.cwd(), before)
 
@@ -340,11 +600,16 @@ class CommandTests(unittest.TestCase):
             before = Path.cwd()
             original_path = os.environ.get("PATH")
             with (
-                patch("setup_cli.core.commands.shutil.which", return_value="./corepack-shim"),
+                patch(
+                    "setup_cli.core.commands.shutil.which",
+                    return_value="./corepack-shim",
+                ),
                 patch("setup_cli.core.commands.subprocess.Popen") as popen,
                 patch(
                     "setup_cli.core.commands.Path.resolve",
-                    side_effect=AssertionError("the executable shim must not be dereferenced"),
+                    side_effect=AssertionError(
+                        "the executable shim must not be dereferenced"
+                    ),
                 ) as resolve,
             ):
                 process = popen.return_value
@@ -440,6 +705,56 @@ class CommandTests(unittest.TestCase):
         result = run_command([sys.executable, "-c", "print('x'*10000)"])
         self.assertLessEqual(len(result.stdout.encode()), 1000)
 
+    def test_reader_failure_marks_partial_version_output_as_execution_error(self):
+        class FailingStream:
+            def __init__(self, first_chunk: bytes, failure: type[Exception]) -> None:
+                self.first_chunk = first_chunk
+                self.failure = failure
+                self.read_count = 0
+                self.closed = False
+
+            def read(self, _size: int) -> bytes:
+                self.read_count += 1
+                if self.read_count == 1:
+                    return self.first_chunk
+                raise self.failure("synthetic reader failure")
+
+            def close(self) -> None:
+                self.closed = True
+
+        from setup_cli.providers.ollama import check_installation_in_context
+
+        for failure in (OSError, ValueError):
+            with self.subTest(failure=failure.__name__):
+                process = MagicMock()
+                process.stdout = FailingStream(b"client version is 0.40.21\n", failure)
+                process.stderr = io.BytesIO(b"")
+                process.wait.return_value = 0
+                process.returncode = 0
+                with (
+                    patch(
+                        "setup_cli.core.commands.shutil.which",
+                        return_value="/bin/ollama",
+                    ),
+                    patch(
+                        "setup_cli.core.commands.subprocess.Popen",
+                        return_value=process,
+                    ),
+                ):
+                    result = run_command(["ollama", "--version"], env={"PATH": "/bin"})
+
+                self.assertEqual(result.stdout, "client version is 0.40.21\n")
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.error, "reader_error")
+                with patch(
+                    "setup_cli.providers.ollama.run_command", return_value=result
+                ):
+                    check = check_installation_in_context(
+                        True, {"PATH": "/bin"}, Path("/bin/ollama")
+                    )
+                self.assertEqual(check.status, Status.ERROR)
+                self.assertIsNone(check.detected_version)
+
     def test_tool_absence_and_version_mismatch(self):
         from setup_cli.core.commands import CommandResult
 
@@ -519,16 +834,18 @@ class ConfigurationTests(unittest.TestCase):
             path = Path(directory) / ".env"
             self.add_api_settings(path)
             path.write_text(
-                'DEFAULT_CHAT_MODEL= # inline note\n'
-                'DEFAULT_EMBEDDING_MODEL=#literal\n'
+                "DEFAULT_CHAT_MODEL= # inline note\n"
+                "DEFAULT_EMBEDDING_MODEL=#literal\n"
                 'DEFAULT_CHAT_PROVIDER=" # quoted"\n'
-                'CUSTOM_EMPTY=\nCUSTOM_HASH=#literal\nTRAILING=value # note\n'
-                'OLLAMA_BASE_URL=http://localhost:11434 # trailing note\n',
+                "CUSTOM_EMPTY=\nCUSTOM_HASH=#literal\nTRAILING=value # note\n"
+                "OLLAMA_BASE_URL=http://localhost:11434 # trailing note\n",
                 encoding="utf-8",
             )
             env_status, checks, values = _config_check(path, {})
         self.assertEqual(env_status.status, Status.PASS)
-        required = next(check for check in checks if check.check_id == "config.required")
+        required = next(
+            check for check in checks if check.check_id == "config.required"
+        )
         self.assertEqual(required.status, Status.PASS)
         self.assertEqual(values["DEFAULT_CHAT_MODEL"], "chat-default")
         self.assertEqual(values["DEFAULT_EMBEDDING_MODEL"], "embedding-default")
@@ -538,13 +855,19 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(values["TRAILING"], "value")
         self.assertEqual(values["OLLAMA_BASE_URL"], "http://localhost:11434")
 
-    def test_process_environment_hash_value_overrides_dotenv_then_uses_api_default(self):
+    def test_process_environment_hash_value_overrides_dotenv_then_uses_api_default(
+        self,
+    ):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / ".env"
             self.add_api_settings(path)
             path.write_text("DEFAULT_CHAT_MODEL=file-model\n", encoding="utf-8")
-            _, checks, values = _config_check(path, {"DEFAULT_CHAT_MODEL": "# env note"})
-        required = next(check for check in checks if check.check_id == "config.required")
+            _, checks, values = _config_check(
+                path, {"DEFAULT_CHAT_MODEL": "# env note"}
+            )
+        required = next(
+            check for check in checks if check.check_id == "config.required"
+        )
         self.assertEqual(required.status, Status.PASS)
         self.assertEqual(values["DEFAULT_CHAT_MODEL"], "chat-default")
 
@@ -565,6 +888,26 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(status.status, Status.WARNING)
         self.assertEqual(checks[0].status, Status.PASS)
         self.assertEqual(values["DEFAULT_CHAT_PROVIDER"], "anthropic")
+        self.assertEqual(checks[0].configuration_sources, ("api_defaults",))
+        public = checks[0].as_dict()
+        self.assertNotIn("configuration_sources", public)
+
+    def test_configuration_source_provenance_tracks_mixed_explicit_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            self.add_api_settings(path)
+            path.write_text("DEFAULT_CHAT_MODEL=custom-chat\n", encoding="utf-8")
+            _, checks, _ = _config_check(
+                path,
+                {"DEFAULT_EMBEDDING_MODEL": "custom-embedding"},
+            )
+        required = next(
+            check for check in checks if check.check_id == "config.required"
+        )
+        self.assertEqual(
+            required.configuration_sources,
+            ("dotenv", "process_environment"),
+        )
 
     def test_required_empty_fields_and_provider_scope(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -787,7 +1130,9 @@ class DependencyTests(unittest.TestCase):
                     side_effect=AssertionError("Darwin implementation was called"),
                 ),
             ):
-                info, checks = LocalDeployment(provider, platform_adapter).diagnose(root)
+                info, checks = LocalDeployment(provider, platform_adapter).diagnose(
+                    root
+                )
 
         platform_adapter.identify.assert_called_once_with()
         self.assertEqual(info["operating_system"], "SyntheticOS")
@@ -942,7 +1287,9 @@ class DependencyTests(unittest.TestCase):
                 if expected_status == Status.FAIL:
                     self.assertEqual(check.message_key, "dependencies.api.incomplete")
 
-    @unittest.skipUnless(os.name == "posix", "tests Unix multi-version site-packages filtering")
+    @unittest.skipUnless(
+        os.name == "posix", "tests Unix multi-version site-packages filtering"
+    )
     def test_api_probe_does_not_accept_packages_from_other_python_site_packages(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -1043,8 +1390,13 @@ class DependencyTests(unittest.TestCase):
                 return CommandResult(command[0], 1)
 
             with (
-                patch("setup_cli.deployments.local.run_command", side_effect=command_result),
-                patch("setup_cli.deployments.local._find_python", return_value="python3"),
+                patch(
+                    "setup_cli.deployments.local.run_command",
+                    side_effect=command_result,
+                ),
+                patch(
+                    "setup_cli.deployments.local._find_python", return_value="python3"
+                ),
                 patch("setup_cli.deployments.local._service", return_value=ordinary),
             ):
                 before = Path.cwd()
@@ -1055,8 +1407,12 @@ class DependencyTests(unittest.TestCase):
                         identify=MagicMock(return_value=({"supported": True}, ordinary))
                     ),
                 )
-            pnpm_check = next(check for check in checks if check.check_id == "tool.pnpm")
-            node_check = next(check for check in checks if check.check_id == "tool.node")
+            pnpm_check = next(
+                check for check in checks if check.check_id == "tool.pnpm"
+            )
+            node_check = next(
+                check for check in checks if check.check_id == "tool.node"
+            )
             frontend_check = next(
                 check for check in checks if check.check_id == "dependencies.frontend"
             )
@@ -1183,7 +1539,9 @@ class OutputAndExitTests(unittest.TestCase):
         self.assertIn("[local path omitted]", json_output)
         self.assertIn("[local path omitted]", terminal_output.getvalue())
 
-        ordinary_check = check_model("llama3:latest", [], "ollama.chat_model", "provider")
+        ordinary_check = check_model(
+            "llama3:latest", [], "ollama.chat_model", "provider"
+        )
         ordinary_report = DoctorReport({}, [ordinary_check])
         self.assertIn("llama3:latest", render_json(ordinary_report))
         ordinary_terminal = io.StringIO()

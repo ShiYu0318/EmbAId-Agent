@@ -10,14 +10,16 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
 from setup_cli.core.http import validate_loopback_http_url
-from setup_cli.core.models import CheckResult, Status
+from setup_cli.core.models import CheckResult, ProbeFailureReason, Status
 from setup_cli.deployments.local import (
     _api_dependencies,
     _api_venv_python,
@@ -51,12 +53,22 @@ from setup_cli.installation.models import (
     ActionStatus,
     ActionType,
     CancellationToken,
+    CommandFailureDiagnostic,
+    CommandFailureReason,
+    CommandFailureStage,
+    CommandFailureTool,
     ConditionEvidence,
     ConditionOutcome,
     ConfirmationType,
+    ExecutableDiscovery,
+    ExecutablePathClass,
     ExecutionContextUpdate,
     InstallAction,
+    NpmErrorCode,
     OwnedResource,
+    PostInstallDiagnostic,
+    PostInstallStage,
+    PostInstallTool,
     ProgressCallback,
     ProgressEvent,
     ResourceRegistrationCallback,
@@ -71,6 +83,7 @@ from setup_cli.installation.ollama import (
 from setup_cli.installation.planner import ConfigurationState, PlanningResult
 from setup_cli.installation.requirements import read_repository_requirements
 from setup_cli.platforms.darwin import DarwinPlatformAdapter
+from setup_cli.providers.ollama import check_installation_in_context
 
 
 class CommandRunner(Protocol):
@@ -87,6 +100,9 @@ class CommandRunner(Protocol):
         extra_environment: Mapping[str, str] | None = None,
         timeout: float | None = None,
     ) -> InstallCommandResult: ...
+
+
+_HOMEBREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"))
 
 
 _TOOL_ACTIONS = {
@@ -1353,11 +1369,41 @@ class MacOSInstallerAdapter(InstallerAdapter):
             context,
         )
         if check.status != Status.PASS:
-            return _result(action, False, "installer.post_install_validation_failed")
+            diagnostic = (
+                _optional_post_install_diagnostic(
+                    tool=tool,
+                    candidate=candidate,
+                    check=check,
+                    required_version=action.description_params.get("required_version"),
+                    preferred_major=action.description_params.get("preferred_version"),
+                )
+                if tool in {"node", "ollama"}
+                else None
+            )
+            return _result(
+                action,
+                False,
+                "installer.post_install_validation_failed",
+                post_install_diagnostic=diagnostic,
+            )
         if tool == "node" and not _node_preference_matches(
             check.detected_version, action.description_params.get("preferred_version")
         ):
-            return _result(action, False, "installer.post_install_validation_failed")
+            diagnostic = _optional_post_install_diagnostic(
+                tool=tool,
+                candidate=candidate,
+                check=check,
+                required_version=action.description_params.get("required_version"),
+                preferred_major=action.description_params.get("preferred_version"),
+                stage=PostInstallStage.NODE_PREFERENCE,
+                failure_reason=ProbeFailureReason.PREFERENCE_MISMATCH,
+            )
+            return _result(
+                action,
+                False,
+                "installer.post_install_validation_failed",
+                post_install_diagnostic=diagnostic,
+            )
         update = ExecutionContextUpdate(action.action_id, tool, candidate)
         return _result(action, True, context_update=update)
 
@@ -1385,34 +1431,87 @@ class MacOSInstallerAdapter(InstallerAdapter):
         runtime = context.repo_root / ".setup" / "runtimes" / "pnpm"
         if not _secure_runtime_directory(context.repo_root, runtime):
             return _result(action, False, "installer.runtime_path_unsafe")
-        outcome = self._runner.run(
-            context.node_path,
-            (
-                str(npm),
-                "install",
-                "--prefix",
-                str(runtime),
-                "--no-save",
-                "--package-lock=false",
-                "--ignore-scripts",
-                "--no-audit",
-                "--no-fund",
-                "--userconfig",
-                "/dev/null",
-                "--globalconfig",
-                "/dev/null",
-                "--registry=https://registry.npmjs.org",
-                f"pnpm@{match.group(1)}",
-            ),
-            context,
-            cwd=context.repo_root,
-            cancellation=cancellation,
-            action_id=action.action_id,
-            on_progress=on_progress,
-            timeout=7200,
-        )
+        if not _npm_project_config_absent(runtime):
+            return _result(action, False, "installer.npm_config_unsafe")
+        try:
+            npm_configs = _create_npm_config_files()
+        except _NpmConfigCreationCancelled as exc:
+            cancellation.cancel()
+            return _result(
+                action,
+                False,
+                "installer.npm_config_cleanup_failed"
+                if exc.cleanup_failed
+                else "installer.cancelled",
+                cancelled=not exc.cleanup_failed,
+            )
+        except _NpmConfigCleanupFailed:
+            return _result(action, False, "installer.npm_config_cleanup_failed")
+        if npm_configs is None:
+            return _result(action, False, "installer.npm_config_unsafe")
+        try:
+            try:
+                outcome = self._runner.run(
+                    context.node_path,
+                    (
+                        str(npm),
+                        "install",
+                        "--prefix",
+                        str(runtime),
+                        "--no-save",
+                        "--package-lock=false",
+                        "--ignore-scripts",
+                        "--no-audit",
+                        "--no-fund",
+                        "--userconfig",
+                        str(npm_configs.userconfig),
+                        "--globalconfig",
+                        str(npm_configs.globalconfig),
+                        "--registry=https://registry.npmjs.org",
+                        f"pnpm@{match.group(1)}",
+                    ),
+                    context,
+                    cwd=context.repo_root,
+                    cancellation=cancellation,
+                    action_id=action.action_id,
+                    on_progress=on_progress,
+                    timeout=7200,
+                )
+            except KeyboardInterrupt:
+                cancellation.cancel()
+                outcome = InstallCommandResult(None, error_code="cancelled")
+            except Exception:  # noqa: BLE001 - do not expose runner exceptions
+                outcome = InstallCommandResult(None, error_code="runner_internal_error")
+        finally:
+            try:
+                npm_configs_cleaned = npm_configs.cleanup()
+            except KeyboardInterrupt:
+                cancellation.cancel()
+                npm_configs_cleaned = False
+            except Exception:  # noqa: BLE001 - cleanup failure must stay explicit
+                npm_configs_cleaned = False
         failed = _command_failure(action, outcome)
+        if not npm_configs_cleaned:
+            diagnostic = (
+                _optional_command_failure_diagnostic(
+                    action, outcome, cleanup_failed=True
+                )
+                if failed is not None
+                else None
+            )
+            return _result(
+                action,
+                False,
+                "installer.npm_config_cleanup_failed",
+                command_failure_diagnostic=diagnostic,
+            )
         if failed:
+            diagnostic = _optional_command_failure_diagnostic(action, outcome)
+            if diagnostic is not None:
+                try:
+                    return replace(failed, command_failure_diagnostic=diagnostic)
+                except (TypeError, ValueError):
+                    pass
             return failed
         executable = runtime / "node_modules" / ".bin" / "pnpm"
         if not _secure_runtime_executable(
@@ -1493,12 +1592,13 @@ class MacOSInstallerAdapter(InstallerAdapter):
             if existing_check.status != Status.PASS:
                 return _result(action, False, "installer.api_venv_invalid")
         else:
-            selected_check = _tool(
-                "tool.python",
-                [str(context.api_python_path), "--version"],
-                True,
+            selected_check = _python_tool_check(
+                context.repo_root,
                 _python_requirement(context.repo_root),
-                environment=context.subprocess_environment(),
+                context.subprocess_environment(),
+                selected_python=context.api_python_path,
+                selected_base_python=context.api_base_python_path,
+                selected_base_python_identity=context.api_base_python_identity,
             )
             if selected_check.status != Status.PASS:
                 return _result(action, False, "installer.api_python_invalid")
@@ -1755,6 +1855,8 @@ def _result(
     cancelled: bool = False,
     context_update: ExecutionContextUpdate | None = None,
     message_params: Mapping[str, str] | None = None,
+    post_install_diagnostic: PostInstallDiagnostic | None = None,
+    command_failure_diagnostic: CommandFailureDiagnostic | None = None,
 ) -> ActionResult:
     status = (
         ActionStatus.CANCELLED
@@ -1775,22 +1877,19 @@ def _result(
         ),
         error_code=None if success else error_code,
         context_update=context_update,
+        post_install_diagnostic=post_install_diagnostic,
+        command_failure_diagnostic=command_failure_diagnostic,
     )
 
 
 def _command_failure(
     action: InstallAction, result: InstallCommandResult
 ) -> ActionResult | None:
-    if (
-        result.error_code is None
-        and result.cleanup_error_code is None
-        and result.returncode == 0
-        and result.stdout_complete
-        and result.stderr_complete
-    ):
+    reason = _command_failure_reason(result)
+    if reason is None:
         return None
-    cancelled = result.error_code == "cancelled"
-    if result.cleanup_error_code == "process_cleanup_failed":
+    cancelled = reason == CommandFailureReason.CANCELLED
+    if reason == CommandFailureReason.CLEANUP_FAILURE:
         cause_code = {
             "cancelled": "installer.cancelled",
             "timeout": "installer.command_timeout",
@@ -1805,24 +1904,130 @@ def _command_failure(
             message_params={"cause_code": cause_code} if cause_code else {},
         )
     code = {
-        "cancelled": "installer.cancelled",
-        "timeout": "installer.command_timeout",
-        "invalid_timeout": "installer.invalid_timeout",
-        "executable_unavailable": "installer.executable_unavailable",
-        "working_directory_invalid": "installer.working_directory_invalid",
-        "process_start_failed": "installer.process_start_failed",
-        "process_cleanup_failed": "installer.process_cleanup_failed",
-        "output_incomplete": "installer.output_incomplete",
-        "runner_internal_error": "installer.runner_internal_error",
-        "runner_setup_failed": "installer.runner_setup_failed",
-        "platform_unsupported": "installer.platform_unsupported",
-    }.get(
-        result.error_code,
-        "installer.output_incomplete"
-        if not result.stdout_complete or not result.stderr_complete
-        else "installer.command_failed",
-    )
+        CommandFailureReason.NONZERO_EXIT: "installer.command_failed",
+        CommandFailureReason.TIMEOUT: "installer.command_timeout",
+        CommandFailureReason.PROCESS_START_FAILURE: "installer.process_start_failed",
+        CommandFailureReason.CANCELLED: "installer.cancelled",
+        CommandFailureReason.OUTPUT_INCOMPLETE: "installer.output_incomplete",
+        CommandFailureReason.RUNNER_ERROR: {
+            "invalid_timeout": "installer.invalid_timeout",
+            "executable_unavailable": "installer.executable_unavailable",
+            "working_directory_invalid": "installer.working_directory_invalid",
+            "runner_internal_error": "installer.runner_internal_error",
+            "runner_setup_failed": "installer.runner_setup_failed",
+            "platform_unsupported": "installer.platform_unsupported",
+        }.get(result.error_code, "installer.runner_internal_error"),
+    }[reason]
     return _result(action, False, code, cancelled=cancelled)
+
+
+def _command_failure_reason(
+    result: InstallCommandResult,
+) -> CommandFailureReason | None:
+    """Classify a runner result once for both the primary result and its diagnostic."""
+    if result.cleanup_error_code == "process_cleanup_failed":
+        return CommandFailureReason.CLEANUP_FAILURE
+    explicit = {
+        "timeout": CommandFailureReason.TIMEOUT,
+        "process_start_failed": CommandFailureReason.PROCESS_START_FAILURE,
+        "cancelled": CommandFailureReason.CANCELLED,
+        "output_incomplete": CommandFailureReason.OUTPUT_INCOMPLETE,
+        "process_cleanup_failed": CommandFailureReason.CLEANUP_FAILURE,
+        "invalid_timeout": CommandFailureReason.RUNNER_ERROR,
+        "executable_unavailable": CommandFailureReason.RUNNER_ERROR,
+        "working_directory_invalid": CommandFailureReason.RUNNER_ERROR,
+        "runner_internal_error": CommandFailureReason.RUNNER_ERROR,
+        "runner_setup_failed": CommandFailureReason.RUNNER_ERROR,
+        "platform_unsupported": CommandFailureReason.RUNNER_ERROR,
+    }.get(result.error_code)
+    if explicit is not None:
+        return explicit
+    if result.error_code is not None:
+        return CommandFailureReason.RUNNER_ERROR
+    if not result.stdout_complete or not result.stderr_complete:
+        return CommandFailureReason.OUTPUT_INCOMPLETE
+    if type(result.returncode) is int and result.returncode != 0:
+        return CommandFailureReason.NONZERO_EXIT
+    if result.returncode == 0:
+        return None
+    return CommandFailureReason.RUNNER_ERROR
+
+
+_NPM_ERROR_FIELD = re.compile(r"^\s*npm (?:error|ERR!) code(?:\s|$)(.*)$")
+_NPM_ERROR_VALUE = re.compile(r"^([A-Z][A-Z0-9_]{1,63})$")
+
+
+def _optional_command_failure_diagnostic(
+    action: InstallAction,
+    result: InstallCommandResult,
+    *,
+    cleanup_failed: bool = False,
+) -> CommandFailureDiagnostic | None:
+    """Build bounded pnpm command metadata; never copy process text to results."""
+    try:
+        if (
+            action.action_id != "pnpm.install"
+            or action.action_type != ActionType.INSTALL
+        ):
+            return None
+        if action.check_ids != ("tool.pnpm",):
+            return None
+        reason = _command_failure_reason(result)
+        if reason is None:
+            return None
+        for value in (
+            result.stdout_complete,
+            result.stderr_complete,
+            result.stdout_truncated,
+            result.stderr_truncated,
+        ):
+            if type(value) is not bool:
+                return None
+
+        npm_error_code = None
+        if (
+            reason == CommandFailureReason.NONZERO_EXIT
+            and result.stdout_complete
+            and result.stderr_complete
+            and not result.stdout_truncated
+            and not result.stderr_truncated
+            and type(result.stdout) is str
+            and type(result.stderr) is str
+        ):
+            values: list[str] = []
+            malformed_field = False
+            for stream in (result.stdout, result.stderr):
+                for line in stream.splitlines():
+                    field_match = _NPM_ERROR_FIELD.fullmatch(line)
+                    if field_match is None:
+                        if re.match(r"^\s*npm (?:error|ERR!) code\b", line):
+                            malformed_field = True
+                        continue
+                    value_match = _NPM_ERROR_VALUE.fullmatch(field_match.group(1))
+                    if value_match is None:
+                        malformed_field = True
+                    else:
+                        values.append(value_match.group(1))
+            if not malformed_field and values and len(set(values)) == 1:
+                try:
+                    npm_error_code = NpmErrorCode(values[0])
+                except ValueError:
+                    npm_error_code = None
+        return CommandFailureDiagnostic(
+            action_id=action.action_id,
+            tool=CommandFailureTool.PNPM,
+            stage=CommandFailureStage.NPM_INSTALL,
+            reason=reason,
+            returncode=result.returncode,
+            stdout_complete=result.stdout_complete,
+            stderr_complete=result.stderr_complete,
+            stdout_truncated=result.stdout_truncated,
+            stderr_truncated=result.stderr_truncated,
+            npm_error_code=npm_error_code,
+            npm_config_cleanup_failed=cleanup_failed,
+        )
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def _bootstrap_ready(context: ExecutionContext) -> bool:
@@ -1833,14 +2038,23 @@ def _selected_tool(context: ExecutionContext, tool: str | None) -> Path | None:
     if tool is None:
         return _find_brew(context)
     value = getattr(context, f"{tool}_path")
-    if value is not None:
-        return value
     if tool == "api_python":
         venv = context.api_venv_path or context.repo_root / "apps" / "api" / ".venv"
         if venv.exists() or venv.is_symlink():
-            return _api_venv_python(context.repo_root, None, context.api_venv_path)
+            selected_venv_python = (
+                None if value == context.api_base_python_path else value
+            )
+            return _api_venv_python(
+                context.repo_root, selected_venv_python, context.api_venv_path
+            )
+        if value is not None:
+            return value
+        if context.api_base_python_path is not None:
+            return context.api_base_python_path
         discovered = _find_python(context.subprocess_environment())
         return Path(discovered) if discovered else None
+    if value is not None:
+        return value
     if tool == "pnpm":
         local = discover_repository_pnpm(context.repo_root)
         if local is not None:
@@ -1921,6 +2135,14 @@ def _inspect_tool(
             env,
             executable,
             context.api_venv_path,
+            selected_base_python=(
+                executable if executable == context.api_base_python_path else None
+            ),
+            selected_base_python_identity=(
+                context.api_base_python_identity
+                if executable == context.api_base_python_path
+                else None
+            ),
         )
     if tool == "pnpm":
         if context.node_path is None or not _is_pnpm_javascript_entrypoint(executable):
@@ -1951,6 +2173,8 @@ def _inspect_tool(
             environment=env,
             executable=executable,
         )
+    if tool == "ollama":
+        return check_installation_in_context(True, env, executable)
     return _tool(
         check_id,
         [tool or "uv", "--version"],
@@ -2111,6 +2335,138 @@ def _tool_context_update(
     return ExecutionContextUpdate(action.action_id, tool, executable, venv_path)
 
 
+def _post_install_diagnostic(
+    *,
+    tool: str,
+    candidate: Path,
+    check: CheckResult,
+    required_version: str | None,
+    preferred_major: str | None,
+    stage: PostInstallStage = PostInstallStage.PROBE,
+    failure_reason: ProbeFailureReason | None = None,
+) -> PostInstallDiagnostic | None:
+    """Create optional safe diagnostics without changing the primary failure."""
+    if tool not in {"node", "ollama"}:
+        return None
+    try:
+        diagnostic_tool = PostInstallTool(tool)
+        path_class = _executable_path_class(candidate)
+        if not candidate.exists():
+            discovery = ExecutableDiscovery.MISSING
+        elif candidate.is_file() and os.access(candidate, os.X_OK):
+            discovery = ExecutableDiscovery.FOUND
+        else:
+            discovery = ExecutableDiscovery.INVALID
+
+        # A successful-looking probe paired with a vanished or replaced file is
+        # ambiguous. Keep the primary install failure and omit this attachment.
+        if discovery != ExecutableDiscovery.FOUND and check.status in {
+            Status.PASS,
+            Status.WARNING,
+        }:
+            return None
+
+        key = check.message_key
+        approved_keys = (
+            {
+                "tool.execution_error",
+                "tool.missing",
+                "tool.version_unparsed",
+                "tool.version_mismatch",
+                "tool.available",
+            }
+            if diagnostic_tool == PostInstallTool.NODE
+            else {
+                "ollama.installation.error",
+                "ollama.installation.missing",
+                "ollama.installation.version_unknown",
+                "ollama.installation.available",
+            }
+        )
+        if key not in approved_keys:
+            key = (
+                "tool.execution_error"
+                if diagnostic_tool == PostInstallTool.NODE
+                else "ollama.installation.error"
+            )
+        reason = failure_reason or check.probe_failure_reason
+        if reason is None:
+            reason = (
+                ProbeFailureReason.VERSION_PARSE_FAILURE
+                if check.status == Status.WARNING
+                else ProbeFailureReason.EXECUTION_ERROR
+            )
+        if discovery != ExecutableDiscovery.FOUND and check.status in {
+            Status.FAIL,
+            Status.ERROR,
+        }:
+            reason = ProbeFailureReason.EXECUTABLE_NOT_FOUND
+
+        detected_version = _safe_diagnostic_version(check.detected_version)
+        raw_required = required_version or check.required_version
+        safe_required = (
+            raw_required
+            if type(raw_required) is str
+            and len(raw_required) <= 32
+            and re.fullmatch(r"(?:>=|==)\d{1,3}(?:\.\d{1,3}){0,2}", raw_required)
+            else None
+        )
+        safe_preferred = (
+            preferred_major
+            if type(preferred_major) is str
+            and re.fullmatch(r"[1-9]\d{0,2}", preferred_major)
+            else None
+        )
+        if stage == PostInstallStage.NODE_PREFERENCE and safe_preferred is None:
+            return None
+        return PostInstallDiagnostic(
+            tool=diagnostic_tool,
+            stage=stage,
+            check_status=check.status,
+            message_key=key,
+            failure_reason=reason,
+            detected_version=detected_version,
+            required_version=safe_required,
+            preferred_major=safe_preferred if tool == "node" else None,
+            executable_discovery=discovery,
+            executable_path_class=path_class,
+        )
+    except (OSError, TypeError, ValueError):
+        # Diagnostics are best-effort metadata; never mask the authoritative
+        # installer.post_install_validation_failed result.
+        return None
+
+
+def _optional_post_install_diagnostic(**kwargs) -> PostInstallDiagnostic | None:
+    """Keep diagnostic generation strictly subordinate to the install failure."""
+    try:
+        return _post_install_diagnostic(**kwargs)
+    except Exception:  # noqa: BLE001 - optional diagnostics cannot mask failure
+        return None
+
+
+def _safe_diagnostic_version(value: str | None) -> str | None:
+    if (
+        type(value) is str
+        and len(value) <= 32
+        and re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){0,3}", value)
+    ):
+        return value
+    return None
+
+
+def _executable_path_class(candidate: Path) -> ExecutablePathClass:
+    absolute = Path(os.path.abspath(os.fspath(candidate)))
+    for root in _HOMEBREW_ROOTS:
+        if _path_is_within(absolute, root / "opt"):
+            return ExecutablePathClass.HOMEBREW_OPT
+        if _path_is_within(absolute, root / "Cellar"):
+            return ExecutablePathClass.HOMEBREW_CELLAR
+        if _path_is_within(absolute, root / "bin"):
+            return ExecutablePathClass.PATH
+    return ExecutablePathClass.OTHER
+
+
 def _node_formula(preferred_version: str | None) -> tuple[str | None, str]:
     if preferred_version is None:
         return "node", "node"
@@ -2145,6 +2501,188 @@ def _path_is_within(path: Path, parent: Path) -> bool:
         path.relative_to(parent)
         return True
     except ValueError:
+        return False
+
+
+@dataclass
+class _OwnedNpmConfigFiles:
+    parent: Path
+    directory: Path
+    directory_identity: tuple[int, int]
+    userconfig: Path
+    globalconfig: Path
+    file_identities: tuple[tuple[Path, tuple[int, int]], ...]
+    cleaned: bool = False
+
+    def cleanup(self) -> bool:
+        if self.cleaned:
+            return True
+        success = _cleanup_owned_npm_config_files(
+            self.parent,
+            self.directory,
+            self.directory_identity,
+            self.file_identities,
+        )
+        self.cleaned = success
+        return success
+
+
+class _NpmConfigCleanupFailed(RuntimeError):
+    """Creation failed and at least one invocation-owned path remains."""
+
+
+class _NpmConfigCreationCancelled(KeyboardInterrupt):
+    """Configuration creation was interrupted; cleanup status is explicit."""
+
+    def __init__(self, *, cleanup_failed: bool) -> None:
+        self.cleanup_failed = cleanup_failed
+
+
+def _create_npm_config_files() -> _OwnedNpmConfigFiles | None:
+    """Create two empty, private npm configs in a uniquely owned temp folder."""
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "geteuid"):
+        return None
+    parent: Path | None = None
+    directory: Path | None = None
+    directory_identity: tuple[int, int] | None = None
+    directory_creation_started = False
+    created_files: list[tuple[Path, tuple[int, int]]] = []
+    try:
+        parent = Path(tempfile.gettempdir()).resolve(strict=True)
+        if not stat.S_ISDIR(parent.stat().st_mode):
+            return None
+        directory_creation_started = True
+        directory = Path(tempfile.mkdtemp(prefix="embaid-npm-config-", dir=parent))
+        dir_stat = directory.lstat()
+        directory_identity = (dir_stat.st_dev, dir_stat.st_ino)
+        if (
+            not stat.S_ISDIR(dir_stat.st_mode)
+            or dir_stat.st_uid != os.geteuid()
+            or stat.S_IMODE(dir_stat.st_mode) != 0o700
+            or directory.resolve(strict=True).parent != parent
+        ):
+            if not _cleanup_owned_npm_config_files(
+                parent, directory, directory_identity, ()
+            ):
+                raise _NpmConfigCleanupFailed
+            return None
+
+        paths = (directory / "user.npmrc", directory / "global.npmrc")
+        for path in paths:
+            descriptor = os.open(
+                path,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+            )
+            try:
+                initial = os.fstat(descriptor)
+                identity = (initial.st_dev, initial.st_ino)
+                created_files.append((path, identity))
+                os.fchmod(descriptor, 0o600)
+                checked = os.fstat(descriptor)
+                path_stat = path.lstat()
+                if (
+                    not stat.S_ISREG(checked.st_mode)
+                    or checked.st_uid != os.geteuid()
+                    or checked.st_nlink != 1
+                    or checked.st_size != 0
+                    or stat.S_IMODE(checked.st_mode) != 0o600
+                    or (path_stat.st_dev, path_stat.st_ino) != identity
+                    or not stat.S_ISREG(path_stat.st_mode)
+                    or path.resolve(strict=True).parent
+                    != directory.resolve(strict=True)
+                ):
+                    raise OSError("temporary npm config failed validation")
+            finally:
+                os.close(descriptor)
+
+        if len({path for path, _identity in created_files}) != 2:
+            raise OSError("temporary npm configs are not distinct")
+        return _OwnedNpmConfigFiles(
+            parent=parent,
+            directory=directory,
+            directory_identity=directory_identity,
+            userconfig=paths[0],
+            globalconfig=paths[1],
+            file_identities=tuple(created_files),
+        )
+    except _NpmConfigCleanupFailed:
+        raise
+    except KeyboardInterrupt as exc:
+        cleanup_failed = False
+        if directory_creation_started:
+            if directory is None or directory_identity is None:
+                # Creation may have crossed the syscall boundary without a
+                # verifiable returned path/identity. Never guess what to unlink.
+                cleanup_failed = True
+            else:
+                try:
+                    cleanup_failed = not _cleanup_owned_npm_config_files(
+                        parent,
+                        directory,
+                        directory_identity,
+                        tuple(created_files),
+                    )
+                except BaseException:  # noqa: BLE001 - cancellation cleanup is bounded
+                    cleanup_failed = True
+        raise _NpmConfigCreationCancelled(cleanup_failed=cleanup_failed) from exc
+    except (OSError, RuntimeError, TypeError, ValueError):
+        if directory_creation_started and directory is not None:
+            # mkdtemp returned a resource, but without its identity we cannot
+            # safely unlink it or claim cleanup succeeded.
+            if parent is None or directory_identity is None:
+                raise _NpmConfigCleanupFailed
+            try:
+                cleanup_succeeded = _cleanup_owned_npm_config_files(
+                    parent, directory, directory_identity, tuple(created_files)
+                )
+            except KeyboardInterrupt as exc:
+                raise _NpmConfigCreationCancelled(cleanup_failed=True) from exc
+            except BaseException as exc:
+                raise _NpmConfigCleanupFailed from exc
+            if not cleanup_succeeded:
+                raise _NpmConfigCleanupFailed
+        return None
+
+
+def _cleanup_owned_npm_config_files(
+    parent: Path,
+    directory: Path,
+    directory_identity: tuple[int, int],
+    file_identities: tuple[tuple[Path, tuple[int, int]], ...],
+) -> bool:
+    """Unlink only verified files and directory created by this invocation."""
+    try:
+        parent = parent.resolve(strict=True)
+        directory_stat = directory.lstat()
+        if (
+            (directory_stat.st_dev, directory_stat.st_ino) != directory_identity
+            or not stat.S_ISDIR(directory_stat.st_mode)
+            or directory_stat.st_uid != os.geteuid()
+            or stat.S_IMODE(directory_stat.st_mode) != 0o700
+            or directory.resolve(strict=True).parent != parent
+        ):
+            return False
+        for path, identity in file_identities:
+            if path.parent != directory or path.name not in {
+                "user.npmrc",
+                "global.npmrc",
+            }:
+                return False
+            info = path.lstat()
+            if (
+                (info.st_dev, info.st_ino) != identity
+                or not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_nlink != 1
+                or path.resolve(strict=True).parent != directory.resolve(strict=True)
+            ):
+                return False
+        for path, _identity in file_identities:
+            path.unlink()
+        directory.rmdir()
+        return True
+    except (OSError, RuntimeError, TypeError, ValueError):
         return False
 
 
@@ -2187,15 +2725,20 @@ def _secure_runtime_directory(root: Path, target: Path) -> bool:
     return True
 
 
+def _npm_project_config_absent(runtime: Path) -> bool:
+    """Reject an npm project config at the install prefix selected by --prefix."""
+    try:
+        (runtime / ".npmrc").lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _formula_prefix_valid(prefix: Path, formula: str) -> bool:
-    opt_prefixes = (
-        Path("/opt/homebrew/opt") / formula,
-        Path("/usr/local/opt") / formula,
-    )
-    cellar_prefixes = (
-        Path("/opt/homebrew/Cellar") / formula,
-        Path("/usr/local/Cellar") / formula,
-    )
+    opt_prefixes = tuple(root / "opt" / formula for root in _HOMEBREW_ROOTS)
+    cellar_prefixes = tuple(root / "Cellar" / formula for root in _HOMEBREW_ROOTS)
     if not any(
         _path_is_within(prefix, allowed)
         for allowed in (*opt_prefixes, *cellar_prefixes)

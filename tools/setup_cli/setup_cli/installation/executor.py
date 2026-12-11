@@ -18,6 +18,8 @@ from setup_cli.installation.models import (
     ActionStatus,
     ActionType,
     CancellationToken,
+    CommandFailureDiagnostic,
+    CommandFailureReason,
     ConditionEvidence,
     ConditionOutcome,
     ConfirmationType,
@@ -27,6 +29,8 @@ from setup_cli.installation.models import (
     InstallationResult,
     InstallationStatus,
     OwnedResource,
+    PostInstallDiagnostic,
+    PostInstallTool,
     ProgressCallback,
     ProgressEvent,
     ResourceRegistrationCallback,
@@ -108,6 +112,8 @@ _SAFE_INSTALLER_ERRORS = frozenset(
         "installer.invalid_timeout",
         "installer.node_required",
         "installer.node_preference_unsupported",
+        "installer.npm_config_cleanup_failed",
+        "installer.npm_config_unsafe",
         "installer.ollama_cleanup_failed",
         "installer.ollama_download_failed",
         "installer.ollama_connect_timeout",
@@ -166,6 +172,110 @@ def _safe_adapter_message_params(result: ActionResult) -> Mapping[str, str]:
     if cause in _SAFE_INSTALLER_ERRORS:
         return {"cause_code": cause}
     return {}
+
+
+def _safe_post_install_diagnostic(
+    action: InstallAction, result: ActionResult
+) -> PostInstallDiagnostic | None:
+    try:
+        expected = {
+            "node.install": ("node", "tool.node"),
+            "ollama.install": ("ollama", "ollama.installed"),
+        }.get(action.action_id)
+        diagnostic = result.post_install_diagnostic
+        if (
+            expected is None
+            or action.action_type != ActionType.INSTALL
+            or action.check_ids != (expected[1],)
+            or result.status != ActionStatus.FAILED
+            or result.error_code != "installer.post_install_validation_failed"
+            or type(diagnostic) is not PostInstallDiagnostic
+        ):
+            return None
+        if diagnostic.tool != PostInstallTool(expected[0]):
+            return None
+        return PostInstallDiagnostic(
+            tool=diagnostic.tool,
+            stage=diagnostic.stage,
+            check_status=diagnostic.check_status,
+            message_key=diagnostic.message_key,
+            failure_reason=diagnostic.failure_reason,
+            detected_version=diagnostic.detected_version,
+            required_version=diagnostic.required_version,
+            preferred_major=diagnostic.preferred_major,
+            executable_discovery=diagnostic.executable_discovery,
+            executable_path_class=diagnostic.executable_path_class,
+        )
+    except Exception:  # noqa: BLE001 - optional diagnostics cannot mask results
+        return None
+
+
+def _safe_command_failure_diagnostic(
+    action: InstallAction, result: ActionResult
+) -> CommandFailureDiagnostic | None:
+    """Revalidate the narrowly supported pnpm command diagnostic at the boundary."""
+    try:
+        diagnostic = result.command_failure_diagnostic
+        allowed = {
+            (ActionStatus.FAILED, "installer.command_failed"),
+            (ActionStatus.FAILED, "installer.command_timeout"),
+            (ActionStatus.FAILED, "installer.process_start_failed"),
+            (ActionStatus.FAILED, "installer.output_incomplete"),
+            (ActionStatus.FAILED, "installer.process_cleanup_failed"),
+            (ActionStatus.FAILED, "installer.npm_config_cleanup_failed"),
+            (ActionStatus.FAILED, "installer.executable_unavailable"),
+            (ActionStatus.FAILED, "installer.working_directory_invalid"),
+            (ActionStatus.FAILED, "installer.invalid_timeout"),
+            (ActionStatus.FAILED, "installer.runner_internal_error"),
+            (ActionStatus.FAILED, "installer.runner_setup_failed"),
+            (ActionStatus.FAILED, "installer.platform_unsupported"),
+            (ActionStatus.CANCELLED, "installer.cancelled"),
+            (ActionStatus.CANCELLED, "adapter_cancelled"),
+        }
+        if (
+            action.action_id != "pnpm.install"
+            or action.action_type != ActionType.INSTALL
+            or action.check_ids != ("tool.pnpm",)
+            or (result.status, result.error_code) not in allowed
+            or type(diagnostic) is not CommandFailureDiagnostic
+            or diagnostic.action_id != action.action_id
+        ):
+            return None
+        safe = CommandFailureDiagnostic(
+            action_id=diagnostic.action_id,
+            tool=diagnostic.tool,
+            stage=diagnostic.stage,
+            reason=diagnostic.reason,
+            returncode=diagnostic.returncode,
+            stdout_complete=diagnostic.stdout_complete,
+            stderr_complete=diagnostic.stderr_complete,
+            stdout_truncated=diagnostic.stdout_truncated,
+            stderr_truncated=diagnostic.stderr_truncated,
+            npm_error_code=diagnostic.npm_error_code,
+            npm_config_cleanup_failed=diagnostic.npm_config_cleanup_failed,
+        )
+        if result.error_code == "installer.npm_config_cleanup_failed":
+            return safe if safe.npm_config_cleanup_failed else None
+        if safe.npm_config_cleanup_failed:
+            return None
+        expected_reason = {
+            "installer.command_failed": CommandFailureReason.NONZERO_EXIT,
+            "installer.command_timeout": CommandFailureReason.TIMEOUT,
+            "installer.process_start_failed": CommandFailureReason.PROCESS_START_FAILURE,
+            "installer.output_incomplete": CommandFailureReason.OUTPUT_INCOMPLETE,
+            "installer.process_cleanup_failed": CommandFailureReason.CLEANUP_FAILURE,
+            "installer.executable_unavailable": CommandFailureReason.RUNNER_ERROR,
+            "installer.working_directory_invalid": CommandFailureReason.RUNNER_ERROR,
+            "installer.invalid_timeout": CommandFailureReason.RUNNER_ERROR,
+            "installer.runner_internal_error": CommandFailureReason.RUNNER_ERROR,
+            "installer.runner_setup_failed": CommandFailureReason.RUNNER_ERROR,
+            "installer.platform_unsupported": CommandFailureReason.RUNNER_ERROR,
+            "installer.cancelled": CommandFailureReason.CANCELLED,
+            "adapter_cancelled": CommandFailureReason.CANCELLED,
+        }[result.error_code]
+        return safe if safe.reason == expected_reason else None
+    except Exception:  # noqa: BLE001 - optional diagnostics cannot mask results
+        return None
 
 
 def _validate_context_update(
@@ -260,6 +370,10 @@ def planning_fingerprint(result: PlanningResult, context: ExecutionContext) -> s
             "node_path": str(context.node_path) if context.node_path else None,
             "pnpm_path": str(context.pnpm_path) if context.pnpm_path else None,
             "uv_path": str(context.uv_path) if context.uv_path else None,
+            "api_base_python_path": str(context.api_base_python_path)
+            if context.api_base_python_path
+            else None,
+            "api_base_python_identity": context.api_base_python_identity,
             "api_python_path": str(context.api_python_path)
             if context.api_python_path
             else None,
@@ -319,6 +433,8 @@ def _safe_result(
     error_code: str | None = None,
     exit_code: int | None = None,
     message_params: Mapping[str, str] | None = None,
+    post_install_diagnostic: PostInstallDiagnostic | None = None,
+    command_failure_diagnostic: CommandFailureDiagnostic | None = None,
 ) -> ActionResult:
     return ActionResult(
         action.action_id,
@@ -333,6 +449,8 @@ def _safe_result(
         satisfied_verification_ids=satisfied_verification_ids,
         error_code=error_code,
         exit_code=exit_code,
+        post_install_diagnostic=post_install_diagnostic,
+        command_failure_diagnostic=command_failure_diagnostic,
     )
 
 
@@ -1521,6 +1639,12 @@ def execute_installation(
                         safe_status,
                         _progress_key(safe_status),
                         message_params=_safe_adapter_message_params(adapter_result),
+                        post_install_diagnostic=_safe_post_install_diagnostic(
+                            action, adapter_result
+                        ),
+                        command_failure_diagnostic=_safe_command_failure_diagnostic(
+                            action, adapter_result
+                        ),
                         satisfied_check_ids=adapter_result.satisfied_check_ids,
                         satisfied_verification_ids=adapter_result.satisfied_verification_ids,
                         condition_evidence=adapter_result.condition_evidence,

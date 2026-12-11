@@ -4,15 +4,18 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 from setup_cli.core.models import CheckResult, DoctorReport, Status
+from setup_cli.deployments.local import _frontend_dependencies, run_diagnostics
 from setup_cli.installation.bootstrap import cli_bootstrap_ready
 from setup_cli.installation.configuration import ConfigurationManager
 from setup_cli.installation.context import ExecutionContext
@@ -34,7 +37,7 @@ from setup_cli.installation.planner import (
     plan_installation,
 )
 from setup_cli.locales import WIZARD_MESSAGES
-from setup_cli.ui.wizard_terminal import RichWizardInteraction
+from setup_cli.ui.wizard_terminal import RichWizardInteraction, _ActionElapsedColumn
 from setup_cli.wizard import build_parser, main
 from setup_cli.wizard_orchestrator import (
     WizardOrchestrator,
@@ -311,6 +314,104 @@ class WizardTests(unittest.TestCase):
             "synthetic bundle", encoding="utf-8"
         )
 
+    @staticmethod
+    def _add_frontend_module(root: Path, workspace: str, module: str) -> None:
+        package = root / workspace / "node_modules" / module
+        package.mkdir(parents=True, exist_ok=True)
+        (package / "package.json").write_text(
+            json.dumps({"name": module, "main": "index.js"}), encoding="utf-8"
+        )
+        (package / "index.js").write_text("module.exports = {};\n", encoding="utf-8")
+
+    @unittest.skipUnless(
+        shutil.which("node"), "Node.js is required for real resolution"
+    )
+    def test_real_frontend_resolution_drives_planner_and_read_only_dry_run(self):
+        node_path = Path(shutil.which("node")).resolve()
+        required = {
+            "apps/dashboard": ("next", "react", "react-dom"),
+            "apps/widget": ("esbuild",),
+            "packages/sdk-js": ("tsup",),
+        }
+
+        with tempfile.TemporaryDirectory(prefix="wizard frontend fixture ") as temp:
+            root = Path(temp)
+            self._repo(root)
+
+            def probe():
+                return _frontend_dependencies(
+                    root,
+                    environment={"PATH": str(node_path.parent)},
+                    node_path=node_path,
+                )
+
+            # A wholly absent fixture and a partially populated fixture both use
+            # Node's real require.resolve implementation and must not pass.
+            missing = probe()
+            self.assertEqual(missing.status, Status.FAIL)
+            self.assertEqual(missing.check_id, "dependencies.frontend")
+            for workspace, modules in required.items():
+                for module in modules:
+                    if (workspace, module) != ("apps/dashboard", "react-dom"):
+                        self._add_frontend_module(root, workspace, module)
+            partial = probe()
+            self.assertEqual(partial.status, Status.FAIL)
+
+            self._add_frontend_module(root, "apps/dashboard", "react-dom")
+            available = probe()
+            self.assertEqual(available.status, Status.PASS)
+
+            before = {
+                path.relative_to(root).as_posix(): path.read_bytes()
+                for path in root.rglob("*")
+                if path.is_file() and not path.is_symlink()
+            }
+            for check, expected_action in (
+                (missing, "frontend.sync"),
+                (partial, "frontend.sync"),
+                (available, "frontend.reuse"),
+            ):
+                with self.subTest(frontend_status=check.status):
+                    base = _synthetic_report()
+                    checks = [
+                        check if item.check_id == check.check_id else item
+                        for item in base.checks
+                    ]
+                    ui = _UI()
+                    executor_calls = []
+                    orchestrator, adapters = self._orchestrator(
+                        root,
+                        ui,
+                        diagnostics=lambda _root, execution_context, base=base, checks=checks: (
+                            base.platform,
+                            checks,
+                        ),
+                        executor=lambda *args, executor_calls=executor_calls, **kwargs: (
+                            executor_calls.append(args)
+                        ),
+                        node_path=node_path,
+                    )
+                    outcome = orchestrator.run(
+                        language="en", mode=SetupMode.QUICK, dry_run=True
+                    )
+                    self.assertEqual(outcome.exit_code, WizardExitCode.INCOMPLETE)
+                    self.assertIsNotNone(outcome.planning_result)
+                    action_ids = {
+                        action.action_id
+                        for action in outcome.planning_result.plan.actions
+                    }
+                    self.assertIn(expected_action, action_ids)
+                    self.assertFalse(executor_calls)
+                    self.assertFalse(adapters)
+
+            after = {
+                path.relative_to(root).as_posix(): path.read_bytes()
+                for path in root.rglob("*")
+                if path.is_file() and not path.is_symlink()
+            }
+            self.assertEqual(after, before)
+            self.assertFalse((root / "apps/api/.venv").exists())
+
     def _orchestrator(
         self,
         root,
@@ -562,6 +663,696 @@ class WizardTests(unittest.TestCase):
         self.assertIn("wizard.execution_result_unavailable", WIZARD_MESSAGES["en"])
         self.assertIn("wizard.execution_result_unavailable", WIZARD_MESSAGES["zh-TW"])
 
+    def test_action_name_catalog_covers_all_canonical_planner_actions(self):
+        from setup_cli.ui.wizard_terminal import _ACTION_NAME_KEYS
+
+        expected = {
+            "platform.verify",
+            "bootstrap.verify",
+            "homebrew.reuse",
+            "homebrew.install",
+            "homebrew.skip",
+            *(
+                f"{tool}.{suffix}"
+                for tool in ("node", "pnpm", "uv", "api_python")
+                for suffix in ("reuse", "install", "verify")
+            ),
+            "frontend.reuse",
+            "frontend.sync",
+            "frontend.verify",
+            "api.reuse",
+            "api.sync",
+            "api.verify",
+            "widget.build",
+            "widget.verify",
+            *(
+                f"service.{service}.{suffix}"
+                for service in ("api", "frontend")
+                for suffix in ("reuse", "skip", "verify")
+            ),
+            "config.reuse",
+            "config.verify",
+            "config.configure.backup",
+            "config.configure",
+            "config.configure.verify",
+            "config.models.backup",
+            "config.models.configure",
+            "config.models.verify",
+            "ollama.verify",
+            "ollama.reuse",
+            "ollama.install",
+            "ollama.service.verify",
+            "ollama.service.start_temp",
+            "ollama.service.stop_temp",
+            "model.chat.verify",
+            "model.chat.download",
+            "model.chat.final_verify",
+            "model.embedding.verify",
+            "model.embedding.download",
+            "model.embedding.final_verify",
+            "embedding.dimension.verify",
+            "installation.verify",
+        }
+        self.assertEqual(set(_ACTION_NAME_KEYS), expected)
+        for language in ("en", "zh-TW"):
+            for key in _ACTION_NAME_KEYS.values():
+                self.assertTrue(WIZARD_MESSAGES[language].get(key), (language, key))
+
+    def test_real_planner_action_names_cover_clean_dirty_ready_quick_and_custom(self):
+        from setup_cli.installation.planner import (
+            ConfigurationFacts,
+            ConfigurationState,
+        )
+        from setup_cli.ui.wizard_terminal import _ACTION_NAME_KEYS, _action_label
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._repo(root)
+            base = _synthetic_report()
+
+            def clean_check(check):
+                if check.check_id not in {
+                    "tool.homebrew",
+                    "tool.node",
+                    "tool.pnpm",
+                    "tool.uv",
+                    "tool.python",
+                    "ollama.installed",
+                    "ollama.service",
+                    "ollama.chat_model",
+                    "ollama.embedding_model",
+                    "dependencies.frontend",
+                    "dependencies.api",
+                    "config.required",
+                }:
+                    return check
+                return replace(
+                    check,
+                    status=(
+                        Status.PASS
+                        if check.check_id in {"tool.homebrew", "config.required"}
+                        else Status.FAIL
+                    ),
+                    message_key=(
+                        "tool.optional_missing"
+                        if check.check_id == "tool.homebrew"
+                        else "synthetic"
+                        if check.check_id == "config.required"
+                        else "tool.missing"
+                    ),
+                    detected_version=None,
+                    configuration_sources=(
+                        ("api_defaults",)
+                        if check.check_id == "config.required"
+                        else check.configuration_sources
+                    ),
+                )
+
+            clean = DoctorReport(
+                base.platform,
+                [clean_check(check) for check in base.checks],
+            )
+            dirty = DoctorReport(
+                base.platform,
+                [
+                    replace(
+                        check,
+                        status=Status.WARNING,
+                        message_key="tool.version_mismatch",
+                    )
+                    if check.check_id in {"tool.node", "tool.uv"}
+                    else check
+                    for check in base.checks
+                ],
+            )
+            ready_facts = ConfigurationFacts(
+                state=ConfigurationState.VALID_OLLAMA,
+                chat_provider="ollama",
+                chat_model="llama3",
+                embedding_provider="ollama",
+                embedding_model="nomic-embed-text",
+                embedding_dimension=768,
+                ollama_base_url="http://localhost:11434",
+                jwt_secret_present=True,
+                jwt_secret_validated=True,
+                config_file_exists=True,
+            )
+            missing_facts = ConfigurationFacts(
+                state=ConfigurationState.MISSING,
+                configuration_sources=("missing",),
+                config_file_exists=False,
+            )
+            scenarios = (
+                (
+                    "clean quick",
+                    clean,
+                    missing_facts,
+                    PlannerOptions(mode=SetupMode.QUICK),
+                ),
+                (
+                    "dirty quick",
+                    dirty,
+                    ready_facts,
+                    PlannerOptions(mode=SetupMode.QUICK),
+                ),
+                (
+                    "ready quick",
+                    base,
+                    ready_facts,
+                    PlannerOptions(mode=SetupMode.QUICK),
+                ),
+                (
+                    "clean custom",
+                    clean,
+                    missing_facts,
+                    PlannerOptions(
+                        mode=SetupMode.CUSTOM,
+                        configuration=missing_facts,
+                        selected_installations=frozenset(
+                            {"node", "pnpm", "uv", "api_python", "ollama"}
+                        ),
+                        configure_missing_settings=True,
+                        prepare_temporary_ollama=True,
+                    ),
+                ),
+                (
+                    "dirty custom",
+                    dirty,
+                    ready_facts,
+                    PlannerOptions(
+                        mode=SetupMode.CUSTOM,
+                        configuration=ready_facts,
+                        selected_installations=frozenset({"node", "uv"}),
+                    ),
+                ),
+                (
+                    "ready custom",
+                    base,
+                    ready_facts,
+                    PlannerOptions(mode=SetupMode.CUSTOM, configuration=ready_facts),
+                ),
+            )
+            found = set()
+            for label, report, facts, options in scenarios:
+                with self.subTest(scenario=label):
+                    options = replace(
+                        options,
+                        configuration=facts,
+                        widget_bundle_present=True,
+                        bootstrap_ready=True,
+                    )
+                    planning = plan_installation(report, root, options)
+                    action_ids = {item.action_id for item in planning.plan.actions}
+                    self.assertTrue(action_ids, (label, planning.issues))
+                    found.update(action_ids)
+                    for language in ("en", "zh-TW"):
+                        for action_id in action_ids:
+                            self.assertIn(
+                                action_id, _ACTION_NAME_KEYS, (label, action_id)
+                            )
+                            rendered = _action_label(action_id, language)
+                            self.assertNotEqual(
+                                rendered,
+                                WIZARD_MESSAGES[language]["wizard.action_name.other"],
+                                (label, action_id, language),
+                            )
+            self.assertTrue(found)
+
+    def test_blocked_plan_shows_action_targets_and_verbose_condition_ids(self):
+        from rich.console import Console
+        from setup_cli.installation.models import (
+            ActionCondition,
+            ActionType,
+            ConfirmationType,
+            DependencyPolicy,
+            InstallAction,
+            InstallationPlan,
+        )
+        from setup_cli.installation.planner import PlanningResult
+
+        probe = InstallAction(
+            "model.chat.verify",
+            ActionType.VERIFY,
+            ("ollama.chat_model",),
+            description_key="planner.action.verify",
+            model_name="qwen2.5",
+            service_endpoint="http://127.0.0.1:11434",
+        )
+        download = InstallAction(
+            "model.chat.download",
+            ActionType.DOWNLOAD,
+            ("ollama.chat_model",),
+            depends_on=("model.chat.verify",),
+            confirmation_type=ConfirmationType.INDIVIDUAL,
+            description_key="planner.action.download",
+            condition=ActionCondition.IF_CHECKS_FAIL,
+            condition_check_ids=("ollama.chat_model",),
+            condition_source_action_ids=("model.chat.verify",),
+            model_name="qwen2.5",
+            service_endpoint="http://127.0.0.1:11434",
+        )
+        dimension = InstallAction(
+            "embedding.dimension.verify",
+            ActionType.VERIFY,
+            description_key="planner.action.verify",
+            model_name="nomic-embed-text:v2",
+            service_endpoint="http://127.0.0.1:11434",
+            description_params={"embedding_dimension": "1024"},
+        )
+        planning = PlanningResult(
+            InstallationPlan(
+                SetupMode.QUICK, "Darwin/arm64", True, (probe, download, dimension)
+            )
+        )
+        output = io.StringIO()
+        RichWizardInteraction(Console(file=output, width=100), verbose=True).show_plan(
+            planning, "en", None
+        )
+        rendered = output.getvalue()
+        self.assertIn("qwen2.5", rendered)
+        self.assertIn("nomic-embed-text:v2", rendered)
+        self.assertIn("1024", rendered)
+        self.assertIn("http://127.0.0.1:11434", rendered)
+        self.assertIn("ollama.chat_model", rendered)
+        self.assertIn("model.chat.verify", rendered)
+
+        start = InstallAction(
+            "ollama.service.start_temp",
+            ActionType.START_TEMPORARY_SERVICE,
+            ("ollama.service",),
+            description_key="planner.action.start_temporary_service",
+            service_endpoint="http://127.0.0.1:11434",
+        )
+        stop = InstallAction(
+            "ollama.service.stop_temp",
+            ActionType.STOP_TEMPORARY_SERVICE,
+            depends_on=(start.action_id,),
+            required=True,
+            confirmation_type=ConfirmationType.NONE,
+            description_key="planner.action.stop_temporary_service",
+            condition=ActionCondition.IF_ACTION_STARTED,
+            condition_action_id=start.action_id,
+            dependency_policy=DependencyPolicy.REQUIRE_COMPLETION,
+            service_endpoint="http://127.0.0.1:11434",
+        )
+        cleanup_plan = PlanningResult(
+            InstallationPlan(SetupMode.QUICK, "Darwin/arm64", True, (start, stop))
+        )
+        cleanup_output = io.StringIO()
+        RichWizardInteraction(
+            Console(file=cleanup_output, width=100), verbose=True
+        ).show_plan(cleanup_plan, "en", None)
+        self.assertIn("Condition", cleanup_output.getvalue())
+        self.assertIn("ollama.service.start_temp", cleanup_output.getvalue())
+
+    def test_unknown_action_name_remains_distinguishable_and_evidence_prompt_localizes(
+        self,
+    ):
+        from rich.console import Console
+        from setup_cli.ui.wizard_terminal import _action_label
+
+        self.assertIn("future.handler", _action_label("future.handler", "en"))
+        self.assertIn("future.handler", _action_label("future.handler", "zh-TW"))
+        self.assertIn(
+            "wizard.environment_evidence_changed_reinspect", WIZARD_MESSAGES["en"]
+        )
+        self.assertIn(
+            "wizard.environment_evidence_changed_reinspect", WIZARD_MESSAGES["zh-TW"]
+        )
+        for language, expected in (
+            ("en", "Tool or service evidence changed"),
+            ("zh-TW", "核准後工具或服務證據已變更"),
+        ):
+            output = io.StringIO()
+            ui = RichWizardInteraction(Console(file=output, width=100))
+            ui.show_message("wizard.environment_evidence_changed_reinspect", language)
+            self.assertIn(expected, output.getvalue())
+
+    def test_rich_plan_has_compact_dependencies_and_target_once_at_narrow_widths(self):
+        from rich.console import Console
+        from setup_cli.wizard_orchestrator import _configuration_request
+
+        for width in (80, 100, 120):
+            with self.subTest(width=width), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self._repo(root)
+                manager = ConfigurationManager(
+                    ExecutionContext(root.resolve()),
+                    environ={
+                        "JWT_SECRET": "synthetic-jwt-secret-value-000000000000000000"
+                    },
+                )
+                facts = manager.inspect().facts
+                planning = plan_installation(
+                    _synthetic_report(),
+                    root,
+                    PlannerOptions(
+                        mode=SetupMode.QUICK,
+                        configuration=facts,
+                        widget_bundle_present=True,
+                        bootstrap_ready=True,
+                    ),
+                )
+                self.assertFalse(planning.blocking_issues, planning.issues)
+                preview = manager.preview(_configuration_request(planning))
+                output = io.StringIO()
+                ui = RichWizardInteraction(
+                    Console(file=output, width=width, record=True)
+                )
+                ui.show_plan(planning, "en", preview)
+                rendered = output.getvalue()
+                normalized = " ".join(rendered.split())
+                self.assertIn("Reuse Node.js", normalized)
+                self.assertNotIn("node.reuse", normalized)
+                self.assertIn("Prerequisites: 17", normalized)
+                self.assertIn("Planned target", normalized)
+                self.assertEqual(normalized.count("nomic-embed-text"), 1)
+                self.assertEqual(normalized.count("http://localhost:11434"), 1)
+
+                verbose_output = io.StringIO()
+                verbose_ui = RichWizardInteraction(
+                    Console(file=verbose_output, width=width, record=True), verbose=True
+                )
+                verbose_ui.show_plan(planning, "en", preview)
+                self.assertIn("node.reuse", verbose_output.getvalue())
+                self.assertIn("platform.verify", verbose_output.getvalue())
+
+    def test_configuration_preview_distinguishes_reuse_and_configure(self):
+        from rich.console import Console
+        from setup_cli.installation.configuration import (
+            ChangeKind,
+            ConfigurationPreview,
+            FieldChange,
+            SecretAction,
+        )
+        from setup_cli.installation.models import (
+            ActionType,
+            InstallAction,
+            InstallationPlan,
+        )
+        from setup_cli.installation.planner import PlanningResult
+
+        target = {
+            "chat_provider": "ollama",
+            "chat_model": "llama3",
+            "embedding_provider": "ollama",
+            "embedding_model": "nomic-embed-text",
+            "embedding_dimension": "768",
+            "ollama_base_url": "http://localhost:11434",
+        }
+        cases = (
+            (
+                "config.reuse",
+                (FieldChange("DEFAULT_CHAT_MODEL", ChangeKind.PRESERVE, "llama3"),),
+                SecretAction.PRESERVE,
+                "no configuration file will be written",
+                "",
+            ),
+            (
+                "config.configure",
+                (
+                    FieldChange("DEFAULT_CHAT_MODEL", ChangeKind.ADD, "llama3"),
+                    FieldChange(
+                        "DEFAULT_EMBEDDING_MODEL", ChangeKind.MODIFY, "nomic-embed-text"
+                    ),
+                    FieldChange(
+                        "OLLAMA_BASE_URL", ChangeKind.PRESERVE, "http://localhost:11434"
+                    ),
+                    FieldChange("DEFAULT_CHAT_PROVIDER", ChangeKind.NOOP, "ollama"),
+                ),
+                SecretAction.GENERATE,
+                "Add: DEFAULT_CHAT_MODEL",
+                "Change: DEFAULT_EMBEDDING_MODEL",
+            ),
+        )
+        for action_id, changes, secret, expected_one, expected_two in cases:
+            for language, expected_keep in (
+                ("en", "Keep: OLLAMA_BASE_URL"),
+                ("zh-TW", "保留: OLLAMA_BASE_URL"),
+            ):
+                with self.subTest(action_id=action_id, language=language):
+                    action = InstallAction(
+                        action_id,
+                        ActionType.REUSE
+                        if action_id.endswith("reuse")
+                        else ActionType.CONFIGURE,
+                        description_key="planner.action.configure",
+                        description_params=target,
+                    )
+                    final = InstallAction(
+                        "installation.verify",
+                        ActionType.VERIFY,
+                        description_key="planner.action.verify",
+                        description_params=target,
+                    )
+                    planning = PlanningResult(
+                        InstallationPlan(
+                            SetupMode.QUICK, "Darwin/arm64", True, (action, final)
+                        )
+                    )
+                    preview = ConfigurationPreview(
+                        changes, secret, False, snapshot_id="a" * 32
+                    )
+                    output = io.StringIO()
+                    ui = RichWizardInteraction(Console(file=output, width=100))
+                    ui.show_plan(planning, language, preview)
+                    rendered = output.getvalue()
+                    expected_one_for_language = (
+                        expected_one
+                        if language == "en"
+                        else {
+                            "Add: DEFAULT_CHAT_MODEL": "新增: DEFAULT_CHAT_MODEL",
+                            "no configuration file will be written": "不會寫入設定檔",
+                        }.get(expected_one, expected_one)
+                    )
+                    self.assertIn(expected_one_for_language, rendered)
+                    if expected_two:
+                        expected_two_for_language = (
+                            expected_two
+                            if language == "en"
+                            else "修改: DEFAULT_EMBEDDING_MODEL"
+                        )
+                        self.assertIn(expected_two_for_language, rendered)
+                    self.assertNotIn("JWT_SECRET", rendered)
+                    self.assertNotIn("synthetic-jwt-secret", rendered)
+                    if action_id == "config.reuse":
+                        self.assertNotIn("DEFAULT_CHAT_MODEL", rendered)
+                        self.assertNotIn("preserve →", rendered)
+                    else:
+                        self.assertIn(expected_keep, rendered)
+                        self.assertNotIn("OLLAMA_BASE_URL →", rendered)
+                        self.assertNotIn("DEFAULT_CHAT_PROVIDER →", rendered)
+
+    def test_real_rich_authorization_refusals_explain_pre_execution_boundary(self):
+        from rich.console import Console
+
+        for deny_plan in (True, False):
+            with (
+                self.subTest(deny_plan=deny_plan),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                self._repo(root)
+                report = _synthetic_report()
+                if not deny_plan:
+                    report = DoctorReport(
+                        report.platform,
+                        [
+                            replace(
+                                check,
+                                status=Status.FAIL,
+                                message_key="synthetic",
+                                detected_version=None,
+                            )
+                            if check.check_id in {"tool.node", "tool.pnpm"}
+                            else check
+                            for check in report.checks
+                        ],
+                    )
+                answers = iter(["n"] if deny_plan else ["y", *("n" for _ in range(20))])
+                output = io.StringIO()
+                console = Console(file=output, width=100, record=True)
+                ui = RichWizardInteraction(console)
+                with mock.patch.object(
+                    console,
+                    "input",
+                    side_effect=lambda _prompt, answers=answers: next(answers),
+                ):
+                    orchestrator, adapters = self._orchestrator(
+                        root,
+                        ui,
+                        diagnostics=lambda *_args, report=report, **_kwargs: (
+                            report.platform,
+                            report.checks,
+                        ),
+                    )
+                    outcome = orchestrator.run(language="en", mode=SetupMode.QUICK)
+                self.assertIsNone(outcome.installation_result)
+                self.assertFalse(adapters)
+                if deny_plan:
+                    self.assertEqual(outcome.exit_code, WizardExitCode.CANCELLED)
+                    self.assertIn(
+                        "this plan has not started execution", output.getvalue()
+                    )
+                else:
+                    self.assertEqual(
+                        outcome.exit_code,
+                        WizardExitCode.INCOMPLETE,
+                        (outcome.message_key, output.getvalue()),
+                    )
+                    self.assertIn("Required operations declined", output.getvalue())
+                    self.assertIn("Install Node.js", output.getvalue())
+
+    def test_custom_declining_temporary_ollama_is_not_reported_as_config_change(self):
+        from rich.console import Console
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._repo(root)
+            base = _synthetic_report()
+            report = DoctorReport(
+                base.platform,
+                [
+                    replace(
+                        check,
+                        status=Status.WARNING,
+                        message_key="ollama.service.unreachable",
+                    )
+                    if check.check_id == "ollama.service"
+                    else check
+                    for check in base.checks
+                ],
+            )
+            answers = iter(["n", "n", "n"])
+            output = io.StringIO()
+            console = Console(file=output, width=100, record=True)
+            ui = RichWizardInteraction(console)
+            with mock.patch.object(
+                console, "input", side_effect=lambda _prompt: next(answers)
+            ):
+                orchestrator, adapters = self._orchestrator(
+                    root,
+                    ui,
+                    diagnostics=lambda *_args, **_kwargs: (
+                        report.platform,
+                        report.checks,
+                    ),
+                )
+                outcome = orchestrator.run(language="en", mode=SetupMode.CUSTOM)
+            self.assertEqual(outcome.exit_code, WizardExitCode.INCOMPLETE)
+            self.assertIsNone(outcome.installation_result)
+            self.assertFalse(adapters)
+            self.assertNotIn(
+                WIZARD_MESSAGES["en"]["wizard.configuration_changed_reinspect"],
+                output.getvalue(),
+            )
+            self.assertIn(
+                "Ollama service availability needs verification", output.getvalue()
+            )
+
+    def test_real_rich_conditional_download_refusal_allows_present_model_verification(
+        self,
+    ):
+        from rich.console import Console
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._repo(root)
+            base = _synthetic_report()
+            report = DoctorReport(
+                base.platform,
+                [
+                    replace(
+                        check,
+                        status=Status.FAIL,
+                        message_key="synthetic",
+                    )
+                    if check.check_id == "ollama.chat_model"
+                    else check
+                    for check in base.checks
+                ],
+            )
+            output = io.StringIO()
+            console = Console(file=output, width=100, record=True)
+            ui = RichWizardInteraction(console)
+            answers = iter(["y", "n", "n"])
+            prompts = []
+            adapter = _Adapter()
+            adapter.model_outcomes["model.chat.verify"] = ConditionOutcome.PRESENT
+
+            def answer(prompt):
+                prompts.append(
+                    prompt.plain if hasattr(prompt, "plain") else str(prompt)
+                )
+                return next(answers)
+
+            with mock.patch.object(console, "input", side_effect=answer):
+                orchestrator, _adapters = self._orchestrator(
+                    root,
+                    ui,
+                    adapter=adapter,
+                    diagnostics=lambda *_args, **_kwargs: (
+                        report.platform,
+                        report.checks,
+                    ),
+                )
+                outcome = orchestrator.run(language="en", mode=SetupMode.QUICK)
+            self.assertEqual(
+                outcome.exit_code, WizardExitCode.SUCCESS, outcome.message_key
+            )
+            self.assertNotIn("model.chat.download", adapter.calls)
+            self.assertIn("model.chat.final_verify", adapter.calls)
+            self.assertIn("Download chat model", output.getvalue())
+            self.assertTrue(
+                any(
+                    "If the fresh probe finds the model present" in prompt
+                    for prompt in prompts
+                )
+            )
+
+    def test_rich_progress_uses_localized_action_names_and_verbose_ids(self):
+        from rich.console import Console
+
+        for language, expected in (
+            ("en", "Sync API dependencies"),
+            ("zh-TW", "同步 API 依賴"),
+        ):
+            with self.subTest(language=language):
+                output = io.StringIO()
+                ui = RichWizardInteraction(Console(file=output, width=100))
+                ui.begin_progress(language)
+                try:
+                    ui.progress(
+                        ProgressEvent("api.sync", ActionStatus.RUNNING, "safe.running"),
+                        language,
+                    )
+                    ui.progress(
+                        ProgressEvent("api.sync", ActionStatus.SUCCESS, "safe.success"),
+                        language,
+                    )
+                finally:
+                    ui.end_progress()
+                self.assertIn(expected, output.getvalue())
+                self.assertNotIn("api.sync", output.getvalue())
+
+                verbose_output = io.StringIO()
+                verbose = RichWizardInteraction(
+                    Console(file=verbose_output, width=100), verbose=True
+                )
+                verbose.begin_progress(language)
+                try:
+                    verbose.progress(
+                        ProgressEvent("api.sync", ActionStatus.RUNNING, "safe.running"),
+                        language,
+                    )
+                    verbose.progress(
+                        ProgressEvent("api.sync", ActionStatus.SUCCESS, "safe.success"),
+                        language,
+                    )
+                finally:
+                    verbose.end_progress()
+                self.assertIn("api.sync", verbose_output.getvalue())
+
     def test_rich_result_rendering_handles_all_installation_statuses(self):
         from types import SimpleNamespace
 
@@ -596,7 +1387,7 @@ class WizardTests(unittest.TestCase):
                     action_results=(action_result,),
                     known_limitations=("executor.context.handoff_callback_failed",),
                 )
-                ui.show_result(result, "en")
+                ui.show_result(result, "en", verbose=True)
                 rendered = output.getvalue()
                 self.assertIn(status.value.upper(), rendered)
                 self.assertIn(str(int(exit_code)), rendered)
@@ -694,6 +1485,155 @@ class WizardTests(unittest.TestCase):
         )
         self.assertNotIn("frontend.sync", ui._progress_tasks)
         ui.end_progress()
+
+    def test_rich_progress_elapsed_auto_refreshes_without_events_and_freezes(self):
+        from rich.console import Console
+
+        output = io.StringIO()
+        console = Console(file=output, width=100, force_terminal=True, record=True)
+        ui = RichWizardInteraction(console)
+        clock = {"now": 100.0}
+        ui._monotonic = lambda: clock["now"]
+
+        def wait_for_rendered(value: str) -> None:
+            deadline = time.monotonic() + 1.0
+            while value not in output.getvalue() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertIn(value, output.getvalue())
+
+        ui.begin_progress("en")
+        progress = ui._progress
+        try:
+            ui.progress(
+                ProgressEvent("frontend.sync", ActionStatus.RUNNING, "safe.progress"),
+                "en",
+            )
+            column = next(
+                item
+                for item in ui._progress.columns
+                if isinstance(item, _ActionElapsedColumn)
+            )
+            self.assertIs(column._started_at, ui._progress_started_at)
+            self.assertEqual(ui._progress_started_at["frontend.sync"], 100.0)
+            wait_for_rendered("00:00")
+
+            clock["now"] = 105.0
+            wait_for_rendered("00:05")
+            # No ProgressEvent was emitted between the clock changes.
+            clock["now"] = 165.0
+            wait_for_rendered("01:05")
+
+            ui.progress(
+                ProgressEvent("frontend.sync", ActionStatus.SUCCESS, "safe.finished"),
+                "en",
+            )
+            self.assertIn("Elapsed: 01:05", output.getvalue())
+            self.assertNotIn("frontend.sync", ui._progress_tasks)
+            terminal_elapsed_count = output.getvalue().count("Elapsed: 01:05")
+            clock["now"] = 999.0
+            time.sleep(0.12)
+            self.assertEqual(
+                output.getvalue().count("Elapsed: 01:05"), terminal_elapsed_count
+            )
+        finally:
+            ui.end_progress()
+        self.assertFalse(progress.live.is_started)
+        self.assertIsNone(progress.live._refresh_thread)
+
+    def test_rich_progress_elapsed_is_per_action_and_reset_for_retry(self):
+        from rich.console import Console
+
+        output = io.StringIO()
+        ui = RichWizardInteraction(Console(file=output, width=100, record=True))
+        clock = {"now": 20.0}
+        ui._monotonic = lambda: clock["now"]
+        ui.begin_progress("zh-TW")
+        try:
+            ui.progress(
+                ProgressEvent(
+                    "api.sync",
+                    ActionStatus.RUNNING,
+                    "safe.progress",
+                    completed=1,
+                    total=2,
+                    unit="items",
+                ),
+                "zh-TW",
+            )
+            started = ui._progress_started_at["api.sync"]
+            clock["now"] = 25.0
+            ui.progress(
+                ProgressEvent("api.sync", ActionStatus.RUNNING, "safe.progress"),
+                "zh-TW",
+            )
+            self.assertEqual(ui._progress_started_at["api.sync"], started)
+            clock["now"] = 85.0
+            ui.progress(
+                ProgressEvent(
+                    "api.sync",
+                    ActionStatus.RUNNING,
+                    "safe.progress",
+                    completed=1,
+                    total=3,
+                    unit="items",
+                ),
+                "zh-TW",
+            )
+            self.assertEqual(ui._progress_started_at["api.sync"], started)
+            ui.progress(
+                ProgressEvent("api.sync", ActionStatus.FAILED, "safe.failed"),
+                "zh-TW",
+            )
+            self.assertIn("經過時間: 01:05", output.getvalue())
+
+            clock["now"] = 200.0
+            ui.progress(
+                ProgressEvent("frontend.sync", ActionStatus.RUNNING, "safe.running"),
+                "zh-TW",
+            )
+            self.assertEqual(ui._progress_started_at["frontend.sync"], 200.0)
+            frontend_task_id = ui._progress_tasks["frontend.sync"]
+            frontend_task = next(
+                task for task in ui._progress.tasks if task.id == frontend_task_id
+            )
+            elapsed_column = next(
+                column
+                for column in ui._progress.columns
+                if isinstance(column, _ActionElapsedColumn)
+            )
+            self.assertEqual(elapsed_column.render(frontend_task).plain, "00:00")
+            for action_id, status in (
+                ("skipped.action", ActionStatus.SKIPPED),
+                ("blocked.action", ActionStatus.BLOCKED),
+            ):
+                ui.progress(ProgressEvent(action_id, status, "safe.terminal"), "zh-TW")
+                self.assertNotIn(action_id, ui._progress_tasks)
+                self.assertNotIn(action_id, ui._progress_started_at)
+            self.assertNotIn("frontend.sync", ui._progress_terminal)
+        finally:
+            ui.end_progress()
+
+        clock["now"] = 300.0
+        ui.begin_progress("zh-TW")
+        try:
+            ui.progress(
+                ProgressEvent("api.sync", ActionStatus.RUNNING, "safe.running"),
+                "zh-TW",
+            )
+            self.assertEqual(ui._progress_started_at["api.sync"], 300.0)
+            clock["now"] = 305.0
+            ui.progress(
+                ProgressEvent("api.sync", ActionStatus.CANCELLED, "safe.cancelled"),
+                "zh-TW",
+            )
+            self.assertIn("經過時間: 00:05", output.getvalue())
+            frozen_cancel_count = output.getvalue().count("經過時間: 00:05")
+            clock["now"] = 999.0
+            self.assertEqual(
+                output.getvalue().count("經過時間: 00:05"), frozen_cancel_count
+            )
+        finally:
+            ui.end_progress()
 
     def test_result_display_interrupt_preserves_cleanup_failure_and_skips_retry(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -964,7 +1904,11 @@ class WizardTests(unittest.TestCase):
                 output = terminal.getvalue()
                 normalized_output = " ".join(output.split())
                 self.assertEqual(outcome.exit_code, WizardExitCode.INCOMPLETE)
-                self.assertIn("node.reuse", output)
+                self.assertIn(
+                    "Reuse Node.js" if language == "en" else "重用 Node.js",
+                    output,
+                )
+                self.assertNotIn("node.reuse", output)
                 self.assertNotIn("synthetic-jwt-secret", output)
                 self.assertIn(
                     WIZARD_MESSAGES[language]["wizard.dry_run"], normalized_output
@@ -1369,6 +2313,139 @@ class WizardTests(unittest.TestCase):
                         expected_dimension,
                     )
 
+    def test_rich_custom_configuration_targets_preview_and_authorization_stay_bound(
+        self,
+    ):
+        from rich.console import Console
+        from setup_cli.installation.executor import planning_fingerprint
+
+        scenarios = (
+            (
+                "chat only",
+                ["y", "qwen2.5", "", "n"],
+                "qwen2.5",
+                "nomic-embed-text",
+                "768",
+                {"DEFAULT_CHAT_MODEL"},
+            ),
+            (
+                "embedding and dimension",
+                ["y", "", "nomic-embed-text:v2", "1024", "y"],
+                "llama3",
+                "nomic-embed-text:v2",
+                "1024",
+                {"DEFAULT_EMBEDDING_MODEL", "EMBEDDING_DIMENSIONS"},
+            ),
+        )
+        for (
+            label,
+            initial_answers,
+            chat,
+            embedding,
+            dimension,
+            changed_fields,
+        ) in scenarios:
+            with (
+                self.subTest(scenario=label),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                self._repo(root)
+                env_path = root / "apps/api/.env"
+                before_env = env_path.read_bytes()
+                output = io.StringIO()
+                console = Console(file=output, width=100, record=True)
+
+                class ScriptedRichInteraction(RichWizardInteraction):
+                    def __init__(self, terminal, answers):
+                        super().__init__(terminal)
+                        self.answers = iter(answers)
+
+                    def _input(self, prompt):
+                        try:
+                            answer = next(self.answers)
+                        except StopIteration:
+                            answer = "y"
+                        self.console.print(prompt, end="")
+                        return answer
+
+                ui = ScriptedRichInteraction(console, initial_answers)
+                base = _synthetic_report()
+                orchestrator, adapters = self._orchestrator(
+                    root,
+                    ui,
+                    diagnostics=lambda *_args, _report=base, **_kwargs: (
+                        _report.platform,
+                        _report.checks,
+                    ),
+                )
+                outcome = orchestrator.run(language="en", mode=SetupMode.CUSTOM)
+
+                self.assertEqual(
+                    outcome.exit_code,
+                    WizardExitCode.SUCCESS,
+                    (
+                        outcome.message_key,
+                        getattr(outcome.installation_result, "status", None),
+                    ),
+                )
+                self.assertEqual(len(adapters), 1)
+                self.assertEqual(env_path.read_bytes(), before_env)
+                planning = outcome.planning_result
+                actions = {item.action_id: item for item in planning.plan.actions}
+                config_action = actions["config.models.configure"]
+                final_action = actions["installation.verify"]
+                dimension_action = actions["embedding.dimension.verify"]
+                self.assertEqual(config_action.description_params["chat_model"], chat)
+                self.assertEqual(
+                    config_action.description_params["embedding_model"], embedding
+                )
+                self.assertEqual(
+                    config_action.description_params["embedding_dimension"], dimension
+                )
+                self.assertEqual(final_action.description_params["chat_model"], chat)
+                self.assertEqual(
+                    final_action.description_params["embedding_model"], embedding
+                )
+                self.assertEqual(
+                    final_action.description_params["embedding_dimension"], dimension
+                )
+                self.assertEqual(
+                    dimension_action.description_params["embedding_dimension"],
+                    dimension,
+                )
+                self.assertEqual(dimension_action.model_name, embedding)
+                for action_id in ("model.chat.verify", "model.chat.final_verify"):
+                    self.assertEqual(actions[action_id].model_name, chat)
+                for action_id in (
+                    "model.embedding.verify",
+                    "model.embedding.final_verify",
+                ):
+                    self.assertEqual(actions[action_id].model_name, embedding)
+
+                binding = adapters[0].binding
+                preview = binding["configuration_preview"]
+                preview_fields = {change.key for change in preview.changes}
+                self.assertTrue(changed_fields <= preview_fields, preview_fields)
+                authorization = binding["authorization"]
+                context = outcome.effective_context
+                self.assertEqual(
+                    authorization.plan_fingerprint,
+                    planning_fingerprint(planning, context),
+                )
+                self.assertEqual(
+                    authorization.configuration_preview_bindings,
+                    frozenset(
+                        (action_id, preview.snapshot_id)
+                        for action_id in (
+                            "config.models.backup",
+                            "config.models.configure",
+                            "config.models.verify",
+                        )
+                    ),
+                )
+                self.assertIn("Update model settings", output.getvalue())
+
     def test_custom_mode_does_not_prompt_for_ollama_changes_on_other_provider(self):
         facts = ConfigurationFacts(
             state=ConfigurationState.VALID_OTHER,
@@ -1481,6 +2558,91 @@ class WizardTests(unittest.TestCase):
             self.assertFalse(executor_calls)
             self.assertFalse(adapters)
             self.assertEqual(list((root / "apps" / "api").glob(".env.backups/*")), [])
+
+    def test_clean_missing_env_real_doctor_defaults_do_not_conflict_with_quick_plan(
+        self,
+    ):
+        with tempfile.TemporaryDirectory(
+            prefix="wizard clean provenance "
+        ) as temporary:
+            root = Path(temporary)
+            self._repo(root)
+            (root / "apps/api/.env").unlink()
+            (root / "apps/api/src").mkdir()
+            from shutil import copy2
+
+            copy2(
+                Path(__file__).resolve().parents[3] / "apps/api/src/config.py",
+                root / "apps/api/src/config.py",
+            )
+            context = ExecutionContext(
+                root,
+                api_base_python_path=Path(sys.executable).resolve(),
+            )
+
+            class CapturingUI(_UI):
+                def show_diagnostics(self, report, language):
+                    super().show_diagnostics(report, language)
+                    self.report = report
+
+                def collect_options(
+                    self, mode, report, facts, widget, bootstrap, language
+                ):
+                    self.facts = facts
+                    return super().collect_options(
+                        mode, report, facts, widget, bootstrap, language
+                    )
+
+            ui = CapturingUI()
+            orchestrator = WizardOrchestrator(
+                root=root,
+                interaction=ui,
+                context_factory=lambda _root: context,
+                diagnostics=run_diagnostics,
+                configuration_factory=lambda ctx: ConfigurationManager(ctx, environ={}),
+                readiness=lambda _context: True,
+                ollama_target_diagnostics=lambda _context: CheckResult(
+                    "ollama.installed",
+                    "provider",
+                    Status.PASS,
+                    "Ollama executable verified by the target probe.",
+                    detected_version="0.7.0",
+                    required=True,
+                    message_key="ollama.installation.available",
+                ),
+            )
+            with mock.patch.dict(
+                os.environ,
+                {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
+                clear=True,
+            ):
+                outcome = orchestrator.run(
+                    language="en", mode=SetupMode.QUICK, dry_run=True
+                )
+
+            self.assertEqual(outcome.exit_code, WizardExitCode.INCOMPLETE)
+            self.assertIsNotNone(outcome.planning_result)
+            check = next(
+                item for item in ui.report.checks if item.check_id == "config.required"
+            )
+            self.assertEqual(check.status, Status.PASS)
+            self.assertEqual(check.configuration_sources, ("api_defaults",))
+            self.assertEqual(ui.facts.configuration_sources, ("missing",))
+            self.assertNotIn(
+                "configuration_inconsistent",
+                {issue.code for issue in outcome.planning_result.issues},
+            )
+            self.assertIn(
+                "config.configure",
+                {action.action_id for action in outcome.planning_result.plan.actions},
+            )
+            self.assertTrue(
+                any(
+                    issue.code
+                    in {"model_requires_recheck", "ollama_service_unverified"}
+                    for issue in outcome.planning_result.issues
+                )
+            )
 
     def test_dry_run_reports_configuration_preview_failure(self):
         with tempfile.TemporaryDirectory() as temporary:

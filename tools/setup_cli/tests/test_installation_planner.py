@@ -501,6 +501,47 @@ class PlannerTests(unittest.TestCase):
         )
         self.assertEqual(plan_installation(report(), ROOT, other).plan.actions, ())
 
+    def test_api_fallback_defaults_do_not_conflict_with_confirmed_missing_profile(self):
+        checks = [
+            replace(
+                check,
+                configuration_sources=("api_defaults",)
+                if check.check_id == "config.required"
+                else check.configuration_sources,
+            )
+            for check in report().checks
+        ]
+        source = DoctorReport(report().platform, checks)
+        options = ready_options(
+            configuration=ConfigurationFacts(
+                state=ConfigurationState.MISSING,
+                configuration_sources=("missing",),
+                config_file_exists=False,
+            )
+        )
+        result = plan_installation(source, ROOT, options)
+        self.assertNotIn(
+            "configuration_inconsistent", {issue.code for issue in result.issues}
+        )
+        self.assertIn(
+            "config.configure", {action.action_id for action in result.plan.actions}
+        )
+
+        for source_name in ("unknown", "dotenv", "process_environment"):
+            with self.subTest(source=source_name):
+                unconfirmed = replace(
+                    options,
+                    configuration=replace(
+                        options.configuration,
+                        configuration_sources=(source_name,),
+                    ),
+                )
+                blocked = plan_installation(source, ROOT, unconfirmed)
+                self.assertIn(
+                    "configuration_inconsistent",
+                    {issue.code for issue in blocked.blocking_issues},
+                )
+
     def test_valid_custom_embedding_dimension_is_preserved(self) -> None:
         result = plan_installation(
             report(),

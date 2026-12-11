@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 
 from rich.console import Console
 from rich.progress import (
@@ -21,7 +22,9 @@ from setup_cli.core.models import DoctorReport, Status
 from setup_cli.installation.models import (
     ActionStatus,
     ActionType,
+    CommandFailureDiagnostic,
     InstallationStatus,
+    PostInstallDiagnostic,
     ProgressEvent,
     SetupMode,
 )
@@ -34,7 +37,7 @@ from setup_cli.installation.planner import (
     PlannerOptions,
     PlanningResult,
 )
-from setup_cli.locales import CATALOG, localize_check, wizard_messages
+from setup_cli.locales import CATALOG, check_name, localize_check, wizard_messages
 from setup_cli.ui.terminal import render_terminal
 from setup_cli.wizard_orchestrator import WizardCancelled
 
@@ -44,19 +47,122 @@ _ACTION_MESSAGE_KEYS = {
     action_type: f"wizard.action.{action_type.value}" for action_type in ActionType
 }
 
+# Canonical Planner actions are presentation names only; these labels never enter
+# the plan, its fingerprint, or authorization.
+_ACTION_NAME_KEYS = {
+    action_id: f"wizard.action_name.{action_id}"
+    for action_id in (
+        "platform.verify",
+        "bootstrap.verify",
+        "homebrew.reuse",
+        "homebrew.install",
+        "homebrew.skip",
+        *(
+            f"{tool}.{suffix}"
+            for tool in ("node", "pnpm", "uv", "api_python")
+            for suffix in ("reuse", "install", "verify")
+        ),
+        "frontend.reuse",
+        "frontend.sync",
+        "frontend.verify",
+        "api.reuse",
+        "api.sync",
+        "api.verify",
+        "widget.build",
+        "widget.verify",
+        *(
+            f"service.{service}.{suffix}"
+            for service in ("api", "frontend")
+            for suffix in ("reuse", "skip", "verify")
+        ),
+        "config.reuse",
+        "config.verify",
+        "config.configure.backup",
+        "config.configure",
+        "config.configure.verify",
+        "config.models.backup",
+        "config.models.configure",
+        "config.models.verify",
+        "ollama.verify",
+        "ollama.reuse",
+        "ollama.install",
+        "ollama.service.verify",
+        "ollama.service.start_temp",
+        "ollama.service.stop_temp",
+        "model.chat.verify",
+        "model.chat.download",
+        "model.chat.final_verify",
+        "model.embedding.verify",
+        "model.embedding.download",
+        "model.embedding.final_verify",
+        "embedding.dimension.verify",
+        "installation.verify",
+    )
+}
+
+
+def _action_label(action_id: str, language: str, *, verbose: bool = False) -> str:
+    messages = wizard_messages(language)
+    key = _ACTION_NAME_KEYS.get(action_id)
+    label = (
+        messages.get(key, messages["wizard.action_name.other"])
+        if key
+        else messages["wizard.action_name.other"]
+    )
+    if key is None:
+        return f"{label} ({action_id})"
+    return f"{label} ({action_id})" if verbose else label
+
+
+def _plan_target_values(planning: PlanningResult) -> dict[str, tuple[str, ...]]:
+    """Collect unique target values even when a blocking plan has no final gate."""
+    values: dict[str, list[str]] = {
+        "chat_provider": [],
+        "chat_model": [],
+        "embedding_provider": [],
+        "embedding_model": [],
+        "embedding_dimension": [],
+        "ollama_base_url": [],
+    }
+    for action in planning.plan.actions:
+        for key, items in values.items():
+            value = action.description_params.get(key)
+            if value:
+                items.append(value)
+        if action.model_name:
+            if action.action_id.startswith("model.chat."):
+                values["chat_model"].append(action.model_name)
+            elif (
+                action.action_id.startswith("model.embedding.")
+                or action.action_id == "embedding.dimension.verify"
+            ):
+                values["embedding_model"].append(action.model_name)
+        if action.service_endpoint:
+            values["ollama_base_url"].append(action.service_endpoint)
+    return {key: tuple(dict.fromkeys(items)) for key, items in values.items() if items}
+
 
 class _ActionElapsedColumn(ProgressColumn):
     """Keep one action's elapsed clock stable when its task is replaced."""
 
-    def __init__(self, started_at: dict[str, float]) -> None:
+    def __init__(
+        self, started_at: dict[str, float], clock: Callable[[], float]
+    ) -> None:
         super().__init__()
         self._started_at = started_at
+        self._clock = clock
 
     def render(self, task: Task) -> Text:
         action_id = task.fields.get("wizard_action_id")
-        start = self._started_at.get(action_id, time.monotonic())
-        elapsed = max(0, int(time.monotonic() - start))
-        return Text(f"{elapsed // 60:02}:{elapsed % 60:02}")
+        start = self._started_at.get(action_id)
+        if start is None:
+            return Text("00:00")
+        return Text(_format_elapsed(start, self._clock()))
+
+
+def _format_elapsed(started_at: float, now: float) -> str:
+    elapsed = max(0, int(now - started_at))
+    return f"{elapsed // 60:02}:{elapsed % 60:02}"
 
 
 class RichWizardInteraction:
@@ -66,14 +172,18 @@ class RichWizardInteraction:
     declares Rich only, so prompts use Rich's safe ``Console.input`` primitive.
     """
 
-    def __init__(self, console: Console | None = None) -> None:
+    def __init__(
+        self, console: Console | None = None, *, verbose: bool = False
+    ) -> None:
         self.console = console or Console()
+        self._verbose = verbose
         self._language = "en"
         self._progress: Progress | None = None
         self._progress_tasks: dict[str, object] = {}
         self._progress_modes: dict[str, bool] = {}
         self._progress_started_at: dict[str, float] = {}
         self._progress_terminal: set[str] = set()
+        self._monotonic = time.monotonic
 
     def choose_language(self) -> str:
         self.console.print("EmbAId Agent Setup Wizard")
@@ -312,55 +422,108 @@ class RichWizardInteraction:
         )
         table = Table(show_header=True, header_style="bold")
         table.add_column(msg["wizard.operation"], overflow="fold")
-        table.add_column(msg["wizard.action_type"])
-        table.add_column(msg["wizard.action_required"])
-        table.add_column(msg["wizard.confirmation"])
-        table.add_column(msg["wizard.dependencies"], overflow="fold")
-        table.add_column(msg["wizard.condition"], overflow="fold")
+        table.add_column(msg["wizard.action_details"], overflow="fold")
+        table.add_column(msg["wizard.execution"], overflow="fold")
         for action in planning.plan.actions:
-            table.add_row(
-                Text(action.action_id),
-                msg[_ACTION_MESSAGE_KEYS[action.action_type]],
-                msg["wizard.yes"] if action.required else msg["wizard.no"],
-                msg[
-                    {
-                        "none": "wizard.confirmation_none",
-                        "plan": "wizard.confirmation_plan",
-                        "individual": "wizard.confirmation_individual",
-                    }[action.confirmation_type.value]
-                ],
-                Text(", ".join(action.depends_on) or msg["wizard.none"]),
-                Text(msg[f"wizard.condition.{action.condition.value}"]),
+            dependencies = (
+                ", ".join(action.depends_on)
+                if self._verbose
+                else (
+                    msg["wizard.dependencies_count"].format(
+                        count=len(action.depends_on)
+                    )
+                    if action.depends_on
+                    else msg["wizard.none"]
+                )
             )
-            if action.model_name:
-                self.console.print(
-                    Text(f"  {msg['wizard.model']}: {action.model_name}")
+            condition = msg[f"wizard.condition.{action.condition.value}"]
+            if (
+                action.condition.value == "if_checks_fail"
+                and action.action_type == ActionType.DOWNLOAD
+            ):
+                condition = msg["wizard.condition.missing_model_only"]
+            elif action.condition.value == "if_action_started":
+                condition = msg["wizard.condition.owned_service_only"]
+            details = " · ".join(
+                (
+                    msg[_ACTION_MESSAGE_KEYS[action.action_type]],
+                    msg["wizard.action_required"]
+                    if action.required
+                    else msg["wizard.action_optional"],
+                    msg[
+                        {
+                            "none": "wizard.confirmation_none",
+                            "plan": "wizard.confirmation_plan",
+                            "individual": "wizard.confirmation_individual",
+                        }[action.confirmation_type.value]
+                    ],
                 )
-            if action.service_endpoint:
-                self.console.print(
-                    Text(f"  {msg['wizard.endpoint']}: {action.service_endpoint}")
-                )
-            dimension = action.description_params.get("embedding_dimension")
-            if dimension:
-                self.console.print(Text(f"  {msg['wizard.dimension']}: {dimension}"))
+            )
+            execution = msg["wizard.dependencies_summary"].format(value=dependencies)
             if action.condition.value != "always":
-                condition_target = ", ".join(
-                    action.condition_check_ids or (action.condition_action_id or "",)
-                )
-                self.console.print(
-                    Text(f"  {msg['wizard.condition_target']}: {condition_target}")
-                )
+                execution += f" · {condition}"
+            if self._verbose:
+                if action.condition_check_ids:
+                    execution += " · " + msg["wizard.condition_checks"].format(
+                        value=", ".join(action.condition_check_ids)
+                    )
+                if action.condition_action_id:
+                    execution += " · " + msg["wizard.condition_action"].format(
+                        value=action.condition_action_id
+                    )
+                if action.condition_source_action_ids:
+                    execution += " · " + msg["wizard.condition_sources"].format(
+                        value=", ".join(action.condition_source_action_ids)
+                    )
+            table.add_row(
+                Text(_action_label(action.action_id, language, verbose=self._verbose)),
+                Text(details),
+                Text(execution),
+            )
         self.console.print(table)
+        target_parts = []
+        target_values = _plan_target_values(planning)
+        for key, label_key in (
+            ("chat_provider", "wizard.chat_provider"),
+            ("chat_model", "wizard.chat_target"),
+            ("embedding_provider", "wizard.embedding_provider"),
+            ("embedding_model", "wizard.embedding_target"),
+            ("embedding_dimension", "wizard.dimension"),
+            ("ollama_base_url", "wizard.endpoint"),
+        ):
+            target_values_for_key = target_values.get(key, ())
+            if target_values_for_key:
+                target_parts.append(
+                    f"{msg[label_key]}: {' / '.join(target_values_for_key)}"
+                )
+        if target_parts:
+            self.console.print(
+                Text(f"{msg['wizard.plan_target']}: " + " · ".join(target_parts))
+            )
+        issue_groups: dict[tuple[bool, str, str], list] = {}
         for issue in planning.issues:
-            pair = CATALOG.get(issue.message_key)
+            issue_groups.setdefault(
+                (issue.blocking, issue.message_key, issue.code), []
+            ).append(issue)
+        for (blocking, message_key, _code), grouped_issues in issue_groups.items():
+            pair = CATALOG.get(message_key)
             description = (
                 pair[1 if language == "zh-TW" else 0]
                 if pair
                 else msg["wizard.untranslated_issue"]
             )
+            checks = tuple(
+                dict.fromkeys(
+                    check_name(issue.check_id, language)
+                    for issue in grouped_issues
+                    if issue.check_id is not None
+                )
+            )
+            if len(checks) > 1:
+                description = f"{description} ({', '.join(checks)})"
             self.console.print(
                 Text(
-                    f"{msg['wizard.blocking' if issue.blocking else 'wizard.warning']}: "
+                    f"{msg['wizard.blocking' if blocking else 'wizard.warning']}: "
                     f"{description}"
                 )
             )
@@ -390,13 +553,24 @@ class RichWizardInteraction:
             self.console.print(Text(msg[secret_key]))
             if not preview.changes:
                 self.console.print(msg["wizard.no_changes"])
-            for change in preview.changes:
-                value = f" → {change.value}" if change.value is not None else ""
-                self.console.print(
-                    Text(
-                        f"{msg['wizard.change']}: {change.key}: {change.kind.value}{value}"
-                    )
-                )
+            reusing_config = any(
+                action.action_id == "config.reuse" for action in planning.plan.actions
+            )
+            if reusing_config:
+                self.console.print(Text(msg["wizard.configuration_reused_no_write"]))
+            else:
+                for change in preview.changes:
+                    kind_key = f"wizard.change_kind.{change.kind.value}"
+                    kind = msg.get(kind_key, msg["wizard.change"])
+                    if change.kind.value in {"add", "modify"}:
+                        value = f" → {change.value}" if change.value is not None else ""
+                    elif change.kind.value == "preserve" and change.value is not None:
+                        value = " · " + msg["wizard.change_current_value"].format(
+                            value=change.value
+                        )
+                    else:
+                        value = ""
+                    self.console.print(Text(f"{kind}: {change.key}{value}"))
 
     def confirm_plan(self, language: str) -> bool:
         self._language = language
@@ -405,7 +579,7 @@ class RichWizardInteraction:
     def confirm_action(self, action, language: str) -> bool:
         self._language = language
         msg = wizard_messages(language)
-        detail = Text(action.action_id)
+        detail = Text(_action_label(action.action_id, language, verbose=self._verbose))
         detail.append(f": {msg['wizard.confirm_action']}")
         if action.model_name:
             detail.append(f" {msg['wizard.model']}: {action.model_name}.")
@@ -416,23 +590,23 @@ class RichWizardInteraction:
         return self._confirm(detail)
 
     def begin_progress(self, language: str) -> None:
+        self._progress_started_at.clear()
         self._progress = Progress(
             SpinnerColumn(),
             TextColumn("{task.description}"),
             BarColumn(),
             TaskProgressColumn(),
-            _ActionElapsedColumn(self._progress_started_at),
+            _ActionElapsedColumn(self._progress_started_at, self._monotonic),
             console=self.console,
             transient=False,
         )
         self._progress.start()
         self._progress_tasks = {}
         self._progress_modes = {}
-        self._progress_started_at = {}
         self._progress_terminal = set()
 
     def progress(self, event: ProgressEvent, language: str) -> None:
-        label = event.action_id
+        label = _action_label(event.action_id, language, verbose=self._verbose)
         msg = wizard_messages(language)
         status = msg[f"wizard.status.{event.status.value.lower()}"]
         if event.status == ActionStatus.RUNNING:
@@ -445,7 +619,7 @@ class RichWizardInteraction:
                 and event.unit not in {"layer", "layers"}
             )
             if event.action_id not in self._progress_started_at:
-                self._progress_started_at[event.action_id] = time.monotonic()
+                self._progress_started_at[event.action_id] = self._monotonic()
             task = self._progress_tasks.get(event.action_id)
             if (
                 task is not None
@@ -481,10 +655,17 @@ class RichWizardInteraction:
         self._progress_terminal.add(event.action_id)
         task = self._progress_tasks.pop(event.action_id, None)
         self._progress_modes.pop(event.action_id, None)
-        self._progress_started_at.pop(event.action_id, None)
+        started_at = self._progress_started_at.pop(event.action_id, None)
         if task is not None and self._progress is not None:
             self._progress.remove_task(task)
-        self.console.print(Text(f"{label}: {status}"))
+        terminal = Text(f"{label}: {status}")
+        if started_at is not None:
+            msg = wizard_messages(language)
+            terminal.append(
+                f" · {msg['wizard.elapsed']}: "
+                f"{_format_elapsed(started_at, self._monotonic())}"
+            )
+        self.console.print(terminal)
 
     def end_progress(self) -> None:
         progress = self._progress
@@ -530,7 +711,104 @@ class RichWizardInteraction:
         for item in result.action_results:
             action_status = msg[f"wizard.status.{item.status.value.lower()}"]
             suffix = f" · {item.error_code}" if item.error_code else ""
-            self.console.print(Text(f"{item.action_id}: {action_status}{suffix}"))
+            self.console.print(
+                Text(
+                    f"{_action_label(item.action_id, language, verbose=verbose)}: "
+                    f"{action_status}{suffix}"
+                )
+            )
+            diagnostic = getattr(item, "post_install_diagnostic", None)
+            if type(diagnostic) is PostInstallDiagnostic:
+                tool = msg[f"wizard.tool.{diagnostic.tool.value}"]
+                reason = msg[
+                    f"wizard.post_install.reason.{diagnostic.failure_reason.value}"
+                ]
+                self.console.print(
+                    Text(
+                        msg["wizard.post_install.failed"].format(
+                            tool=tool, reason=reason
+                        )
+                    )
+                )
+                if verbose:
+                    self.console.print(
+                        Text(
+                            msg["wizard.post_install.details"].format(
+                                stage=msg[
+                                    f"wizard.post_install.stage.{diagnostic.stage.value}"
+                                ],
+                                status=msg[
+                                    "wizard.post_install.check_status."
+                                    f"{diagnostic.check_status.value.lower()}"
+                                ],
+                                message_key=diagnostic.message_key,
+                                version=diagnostic.detected_version
+                                or msg["wizard.none"],
+                                requirement=diagnostic.required_version
+                                or msg["wizard.none"],
+                                preferred=diagnostic.preferred_major
+                                or msg["wizard.none"],
+                                discovery=msg[
+                                    f"wizard.post_install.discovery.{diagnostic.executable_discovery.value}"
+                                ],
+                                path_class=msg[
+                                    f"wizard.post_install.path_class.{diagnostic.executable_path_class.value}"
+                                ],
+                            )
+                        )
+                    )
+            command_diagnostic = getattr(item, "command_failure_diagnostic", None)
+            if type(command_diagnostic) is CommandFailureDiagnostic:
+                tool = msg[
+                    f"wizard.command_failure.tool.{command_diagnostic.tool.value}"
+                ]
+                reason = msg[
+                    f"wizard.command_failure.reason.{command_diagnostic.reason.value}"
+                ]
+                self.console.print(
+                    Text(
+                        msg["wizard.command_failure.failed"].format(
+                            tool=tool, reason=reason
+                        )
+                    )
+                )
+                if verbose:
+                    self.console.print(
+                        Text(
+                            msg["wizard.command_failure.details"].format(
+                                stage=msg[
+                                    f"wizard.command_failure.stage.{command_diagnostic.stage.value}"
+                                ],
+                                reason=reason,
+                                returncode=(
+                                    str(command_diagnostic.returncode)
+                                    if command_diagnostic.returncode is not None
+                                    else msg["wizard.none"]
+                                ),
+                                npm_code=(
+                                    command_diagnostic.npm_error_code.value
+                                    if command_diagnostic.npm_error_code is not None
+                                    else msg["wizard.none"]
+                                ),
+                                stdout_complete=msg[
+                                    "wizard.command_failure.boolean."
+                                    f"{str(command_diagnostic.stdout_complete).lower()}"
+                                ],
+                                stderr_complete=msg[
+                                    "wizard.command_failure.boolean."
+                                    f"{str(command_diagnostic.stderr_complete).lower()}"
+                                ],
+                                stdout_truncated=msg[
+                                    "wizard.command_failure.boolean."
+                                    f"{str(command_diagnostic.stdout_truncated).lower()}"
+                                ],
+                                stderr_truncated=msg[
+                                    "wizard.command_failure.boolean."
+                                    f"{str(command_diagnostic.stderr_truncated).lower()}"
+                                ],
+                            )
+                        )
+                    )
         stop = next(
             (
                 item
@@ -561,6 +839,17 @@ class RichWizardInteraction:
     def show_message(self, key: str, language: str) -> None:
         messages = wizard_messages(language)
         self.console.print(Text(messages.get(key, messages["wizard.diagnostic_error"])))
+
+    def show_required_action_refusals(
+        self, action_ids: tuple[str, ...], language: str
+    ) -> None:
+        messages = wizard_messages(language)
+        self.console.print(Text(messages["wizard.required_consent_missing"]))
+        self.console.print(Text(messages["wizard.refused_actions"]))
+        for action_id in action_ids:
+            self.console.print(
+                Text(f"• {_action_label(action_id, language, verbose=self._verbose)}")
+            )
 
     def choose_rediagnosis(self, language: str) -> bool:
         self._language = language

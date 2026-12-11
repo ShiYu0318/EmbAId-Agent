@@ -4,6 +4,8 @@
 *.env
 .setup/backups/
 .setup/runtimes/
+.setup/bootstrap-uv/
+.setup/python/
 apps/api/.env.setup-*
 
 .claude/

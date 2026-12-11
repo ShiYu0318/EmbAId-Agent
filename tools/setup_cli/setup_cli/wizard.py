@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from setup_cli.ui.wizard_terminal import RichWizardInteraction
 
-    interaction = RichWizardInteraction(console)
+    interaction = RichWizardInteraction(console, verbose=args.verbose)
     try:
         outcome = WizardOrchestrator(root=root, interaction=interaction).run(
             language=language,

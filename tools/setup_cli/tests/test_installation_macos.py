@@ -860,6 +860,223 @@ class MacOSInstallerTests(unittest.TestCase):
             self.assertEqual(result.context_update.api_venv_path, api_root / ".venv")
             self.assertEqual(result.context_update.executable, python)
 
+    def test_api_sync_preflight_checks_exact_python_passed_to_uv(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.write_requirements(root)
+            api_root = root / "apps" / "api"
+            api_root.mkdir(parents=True, exist_ok=True)
+            path_bin = root / "path-bin"
+            path_bin.mkdir()
+            path_python = path_bin / "python3"
+            path_python.write_text(
+                "#!/bin/sh\necho 'Python 3.13.9'\n", encoding="utf-8"
+            )
+            path_python.chmod(0o700)
+            selected_bin = root / "selected-bin"
+            selected_bin.mkdir()
+            selected_python = selected_bin / "python-selected"
+            selected_python.symlink_to(Path(sys.executable).resolve())
+            uv = root / "uv"
+            uv.touch(mode=0o700)
+            runner = FakeCommandRunner()
+            checked: list[Path | None] = []
+
+            def python_check(*args, **kwargs):
+                candidate = kwargs.get("selected_python")
+                if candidate is None and len(args) >= 4:
+                    candidate = args[3]
+                checked.append(candidate)
+                return CheckResult(
+                    "tool.python", "tool", Status.PASS, "ok", detected_version="3.15.2"
+                )
+
+            with (
+                patch(
+                    "setup_cli.installation.macos._python_tool_check",
+                    side_effect=python_check,
+                ),
+                patch(
+                    "setup_cli.installation.macos._api_dependencies",
+                    return_value=CheckResult(
+                        "dependencies.api", "dependency", Status.PASS, "ok"
+                    ),
+                ),
+                patch(
+                    "setup_cli.installation.macos._api_interpreter_identity",
+                    return_value="synthetic-api-venv-identity",
+                ),
+            ):
+                result = MacOSInstallerAdapter(runner=runner).execute(
+                    InstallAction(
+                        "api.sync",
+                        ActionType.SYNC,
+                        ("dependencies.api",),
+                        description_key="test.action",
+                        description_params={"python_requirement": ">=3.13"},
+                    ),
+                    ExecutionContext(
+                        root,
+                        uv_path=uv,
+                        api_python_path=selected_python,
+                        path_entries=(path_bin,),
+                    ),
+                    cancellation=CancellationToken(),
+                    prior_results=(),
+                    owned_resources=(),
+                    register_owned_resource=lambda _handle: None,
+                )
+
+            self.assertEqual(result.status, ActionStatus.SUCCESS, result.error_code)
+            self.assertEqual(checked[0], selected_python)
+            self.assertEqual(
+                runner.calls[0][1][runner.calls[0][1].index("--python") + 1],
+                str(selected_python),
+            )
+
+    def test_api_sync_rejects_venv_python_apple_shim_before_runner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.write_requirements(root)
+            api_root = root / "apps/api"
+            venv_path = api_root / ".venv"
+            (venv_path / "bin").mkdir(parents=True)
+            (venv_path / "lib/python3.13/site-packages").mkdir(parents=True)
+            (venv_path / "pyvenv.cfg").write_text(
+                "home = /synthetic/python\n", encoding="utf-8"
+            )
+            target = root / "managed-python/bin/python3"
+            target.parent.mkdir(parents=True)
+            target.write_text("synthetic interpreter target\n", encoding="utf-8")
+            target.chmod(0o700)
+            python = venv_path / "bin/python"
+            python.symlink_to(target)
+            uv = root / "uv"
+            uv.write_text("synthetic uv\n", encoding="utf-8")
+            uv.chmod(0o700)
+            runner = FakeCommandRunner()
+            action = InstallAction(
+                "api.sync",
+                ActionType.SYNC,
+                ("dependencies.api",),
+                description_key="test.action",
+                description_params={"python_requirement": ">=3.13"},
+            )
+
+            with (
+                patch(
+                    "setup_cli.deployments.local._apple_python_shim_state",
+                    return_value="missing",
+                ) as shim_state,
+                patch("setup_cli.deployments.local._tool") as python_probe,
+                patch(
+                    "setup_cli.installation.macos._api_dependencies",
+                    return_value=CheckResult(
+                        "dependencies.api", "dependency", Status.PASS, "ok"
+                    ),
+                ),
+            ):
+                result = MacOSInstallerAdapter(runner=runner).execute(
+                    action,
+                    ExecutionContext(
+                        root,
+                        uv_path=uv,
+                        api_python_path=python,
+                        api_venv_path=venv_path,
+                    ),
+                    cancellation=CancellationToken(),
+                    prior_results=(),
+                    owned_resources=(),
+                    register_owned_resource=lambda _handle: None,
+                )
+
+            self.assertEqual(result.status, ActionStatus.FAILED)
+            self.assertEqual(result.error_code, "installer.api_venv_invalid")
+            self.assertEqual(runner.calls, [])
+            self.assertIsNone(result.context_update)
+            self.assertEqual(result.satisfied_check_ids, ())
+            shim_state.assert_called_once()
+            self.assertEqual(shim_state.call_args.args[0], str(python))
+            python_probe.assert_not_called()
+
+    def test_api_sync_validates_the_selected_python_not_a_different_path_python(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.write_requirements(root)
+            api_root = root / "apps" / "api"
+            api_root.mkdir(parents=True, exist_ok=True)
+            selected_python = Path(sys.executable).resolve()
+            path_python = root / "path-python"
+            path_python.write_text(
+                "#!/bin/sh\\necho 'Python 3.13.9'\\n", encoding="utf-8"
+            )
+            path_python.chmod(0o700)
+            uv = root / "uv"
+            uv.touch(mode=0o700)
+            runner = FakeCommandRunner()
+            observed: list[Path | None] = []
+
+            def verify_selected(*args, **kwargs):
+                candidate = kwargs.get("selected_python")
+                if candidate is None and len(args) >= 4:
+                    candidate = args[3]
+                observed.append(candidate)
+                selected_for_sync = candidate == selected_python or (
+                    candidate is not None and api_root / ".venv" in candidate.parents
+                )
+                return CheckResult(
+                    "tool.python",
+                    "tool",
+                    Status.PASS if selected_for_sync else Status.ERROR,
+                    "selected interpreter checked",
+                    detected_version="3.15.2" if selected_for_sync else None,
+                )
+
+            planned = InstallAction(
+                "api.sync",
+                ActionType.SYNC,
+                ("dependencies.api",),
+                description_key="test.action",
+                description_params={"python_requirement": ">=3.13"},
+            )
+            with (
+                patch(
+                    "setup_cli.installation.macos._python_tool_check",
+                    side_effect=verify_selected,
+                ),
+                patch(
+                    "setup_cli.installation.macos._api_interpreter_identity",
+                    return_value="synthetic-api-venv-identity",
+                ),
+                patch(
+                    "setup_cli.installation.macos._api_dependencies",
+                    return_value=CheckResult(
+                        "dependencies.api", "dependency", Status.PASS, "ok"
+                    ),
+                ),
+            ):
+                result = MacOSInstallerAdapter(runner=runner).execute(
+                    planned,
+                    ExecutionContext(
+                        root,
+                        uv_path=uv,
+                        api_python_path=selected_python,
+                        path_entries=(root,),
+                    ),
+                    cancellation=CancellationToken(),
+                    prior_results=(),
+                    owned_resources=(),
+                    register_owned_resource=lambda _handle: None,
+                )
+
+            self.assertGreaterEqual(len(observed), 1)
+            self.assertEqual(observed[0], selected_python)
+            self.assertEqual(result.status, ActionStatus.SUCCESS, result.error_code)
+            self.assertEqual(
+                runner.calls[0][1][runner.calls[0][1].index("--python") + 1],
+                str(selected_python),
+            )
+
     def test_api_sync_blocks_existing_invalid_venv_before_mutation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1001,14 +1218,21 @@ class MacOSInstallerTests(unittest.TestCase):
                 ),
                 patch(
                     "setup_cli.installation.macos._python_tool_check",
-                    return_value=CheckResult(
-                        "tool.python", "tool", Status.ERROR, "invalid"
+                    side_effect=(
+                        CheckResult("tool.python", "tool", Status.PASS, "ok"),
+                        CheckResult("tool.python", "tool", Status.ERROR, "invalid"),
                     ),
                 ),
             ):
                 result = MacOSInstallerAdapter(runner=runner).execute(
                     planned,
-                    ExecutionContext(root, uv_path=uv, api_python_path=selected_python),
+                    ExecutionContext(
+                        root,
+                        uv_path=uv,
+                        api_python_path=selected_python,
+                        api_base_python_path=selected_python,
+                        api_base_python_identity="synthetic identity",
+                    ),
                     cancellation=CancellationToken(),
                     prior_results=(),
                     owned_resources=(),
@@ -1065,10 +1289,26 @@ class MacOSInstallerTests(unittest.TestCase):
                 description_key="test.action",
                 description_params={"python_requirement": ">=3.13"},
             )
-            with patch(
-                "setup_cli.installation.macos._tool",
-                return_value=CheckResult(
-                    "tool.python", "tool", Status.PASS, "ok", detected_version="3.13.0"
+            with (
+                patch(
+                    "setup_cli.installation.macos._tool",
+                    return_value=CheckResult(
+                        "tool.python",
+                        "tool",
+                        Status.PASS,
+                        "ok",
+                        detected_version="3.13.0",
+                    ),
+                ),
+                patch(
+                    "setup_cli.installation.macos._python_tool_check",
+                    return_value=CheckResult(
+                        "tool.python",
+                        "tool",
+                        Status.PASS,
+                        "ok",
+                        detected_version="3.13.0",
+                    ),
                 ),
             ):
                 result = MacOSInstallerAdapter(runner=runner).execute(

@@ -13,6 +13,18 @@ class Status(StrEnum):
     ERROR = "ERROR"
 
 
+class ProbeFailureReason(StrEnum):
+    """Bounded internal reason for a failed executable version probe."""
+
+    EXECUTABLE_NOT_FOUND = "executable_not_found"
+    TIMEOUT = "timeout"
+    NONZERO_EXIT = "nonzero_exit"
+    EXECUTION_ERROR = "execution_error"
+    VERSION_PARSE_FAILURE = "version_parse_failure"
+    VERSION_MISMATCH = "version_mismatch"
+    PREFERENCE_MISMATCH = "preference_mismatch"
+
+
 def sanitize_model_name(value: str) -> str:
     """Redact absolute filesystem paths while preserving valid registry/model names."""
     if PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute():
@@ -33,8 +45,18 @@ class CheckResult:
     model_name: str | None = None
     message_key: str | None = None
     message_params: dict[str, str] = field(default_factory=dict)
+    configuration_sources: tuple[str, ...] = field(
+        default=(), repr=False, compare=False
+    )
+    probe_failure_reason: ProbeFailureReason | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
+        if self.probe_failure_reason is not None and not isinstance(
+            self.probe_failure_reason, ProbeFailureReason
+        ):
+            raise TypeError("probe_failure_reason must be a ProbeFailureReason")
         if self.message_key is None:
             object.__setattr__(
                 self,
@@ -44,6 +66,11 @@ class CheckResult:
 
     def as_dict(self) -> dict[str, Any]:
         result = asdict(self)
+        # Internal provenance informs Planner reconciliation but is not part of
+        # the stable Doctor JSON 1.0 response.
+        result.pop("configuration_sources", None)
+        # Probe details are private execution diagnostics, not Doctor schema data.
+        result.pop("probe_failure_reason", None)
         result["status"] = self.status.value
         for key in ("message", "recommendation", "detected_version", "model_name"):
             value = result.get(key)

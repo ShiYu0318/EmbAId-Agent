@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 
 from setup_cli.core.http import validate_loopback_http_url
+from setup_cli.core.models import ProbeFailureReason, Status
 
 
 class SetupMode(StrEnum):
@@ -56,6 +57,165 @@ class ActionStatus(StrEnum):
     SKIPPED = "skipped"
     CANCELLED = "cancelled"
     BLOCKED = "blocked"
+
+
+class PostInstallTool(StrEnum):
+    NODE = "node"
+    OLLAMA = "ollama"
+
+
+class PostInstallStage(StrEnum):
+    PROBE = "post_install_probe"
+    NODE_PREFERENCE = "node_preference"
+
+
+class CommandFailureTool(StrEnum):
+    PNPM = "pnpm"
+
+
+class CommandFailureStage(StrEnum):
+    NPM_INSTALL = "npm_install"
+
+
+class CommandFailureReason(StrEnum):
+    NONZERO_EXIT = "nonzero_exit"
+    TIMEOUT = "timeout"
+    PROCESS_START_FAILURE = "process_start_failure"
+    CANCELLED = "cancelled"
+    OUTPUT_INCOMPLETE = "output_incomplete"
+    CLEANUP_FAILURE = "cleanup_failure"
+    RUNNER_ERROR = "runner_error"
+
+
+class NpmErrorCode(StrEnum):
+    """npm error codes safe to display without including command output."""
+
+    EACCES = "EACCES"
+    EBADENGINE = "EBADENGINE"
+    ECONNABORTED = "ECONNABORTED"
+    ECONNREFUSED = "ECONNREFUSED"
+    ECONNRESET = "ECONNRESET"
+    EAI_AGAIN = "EAI_AGAIN"
+    EAI_FAIL = "EAI_FAIL"
+    EEXIST = "EEXIST"
+    EINVALIDCONFIG = "EINVALIDCONFIG"
+    EINVALIDPACKAGENAME = "EINVALIDPACKAGENAME"
+    EINVALIDTAGNAME = "EINVALIDTAGNAME"
+    ENOENT = "ENOENT"
+    ENOSPC = "ENOSPC"
+    ENOTFOUND = "ENOTFOUND"
+    EPIPE = "EPIPE"
+    ERESOLVE = "ERESOLVE"
+    EROFS = "EROFS"
+    ETIMEDOUT = "ETIMEDOUT"
+    E401 = "E401"
+    E403 = "E403"
+    E404 = "E404"
+    E500 = "E500"
+    E502 = "E502"
+    E503 = "E503"
+    E504 = "E504"
+    CERT_HAS_EXPIRED = "CERT_HAS_EXPIRED"
+    SELF_SIGNED_CERT_IN_CHAIN = "SELF_SIGNED_CERT_IN_CHAIN"
+    UNABLE_TO_VERIFY_LEAF_SIGNATURE = "UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+    ERR_INVALID_URL = "ERR_INVALID_URL"
+    ERR_SOCKET_TIMEOUT = "ERR_SOCKET_TIMEOUT"
+
+
+@dataclass(frozen=True)
+class CommandFailureDiagnostic:
+    """Validated, bounded command failure metadata; never contains raw output."""
+
+    action_id: str
+    tool: CommandFailureTool
+    stage: CommandFailureStage
+    reason: CommandFailureReason
+    returncode: int | None
+    stdout_complete: bool
+    stderr_complete: bool
+    stdout_truncated: bool
+    stderr_truncated: bool
+    npm_error_code: NpmErrorCode | None = None
+    npm_config_cleanup_failed: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.action_id) is not str or self.action_id != "pnpm.install":
+            raise ValueError("unsupported command diagnostic action")
+        if type(self.tool) is not CommandFailureTool:
+            raise TypeError("tool must be a CommandFailureTool")
+        if self.tool != CommandFailureTool.PNPM:
+            raise ValueError("unsupported command diagnostic tool")
+        if type(self.stage) is not CommandFailureStage:
+            raise TypeError("stage must be a CommandFailureStage")
+        if self.stage != CommandFailureStage.NPM_INSTALL:
+            raise ValueError("unsupported command diagnostic stage")
+        if type(self.reason) is not CommandFailureReason:
+            raise TypeError("reason must be a CommandFailureReason")
+        if self.returncode is not None and (
+            type(self.returncode) is not int or not -255 <= self.returncode <= 255
+        ):
+            raise ValueError("returncode is outside the supported range")
+        for name in (
+            "stdout_complete",
+            "stderr_complete",
+            "stdout_truncated",
+            "stderr_truncated",
+            "npm_config_cleanup_failed",
+        ):
+            if type(getattr(self, name)) is not bool:
+                raise TypeError(f"{name} must be a boolean")
+        if self.reason == CommandFailureReason.NONZERO_EXIT and (
+            self.returncode is None or self.returncode == 0
+        ):
+            raise ValueError("nonzero exit requires a nonzero return code")
+        if self.reason == CommandFailureReason.OUTPUT_INCOMPLETE and (
+            self.stdout_complete and self.stderr_complete
+        ):
+            raise ValueError("incomplete output requires an incomplete stream")
+        if self.npm_error_code is not None and (
+            type(self.npm_error_code) is not NpmErrorCode
+            or self.reason != CommandFailureReason.NONZERO_EXIT
+            or not self.stdout_complete
+            or not self.stderr_complete
+            or self.stdout_truncated
+            or self.stderr_truncated
+        ):
+            raise ValueError("npm error code requires complete nonzero output")
+
+
+class ExecutableDiscovery(StrEnum):
+    FOUND = "found"
+    MISSING = "missing"
+    INVALID = "invalid"
+
+
+class ExecutablePathClass(StrEnum):
+    HOMEBREW_OPT = "homebrew_opt"
+    HOMEBREW_CELLAR = "homebrew_cellar"
+    PATH = "path"
+    OTHER = "other"
+    UNAVAILABLE = "unavailable"
+
+
+_POST_INSTALL_MESSAGE_KEYS = {
+    PostInstallTool.NODE: frozenset(
+        {
+            "tool.execution_error",
+            "tool.missing",
+            "tool.version_unparsed",
+            "tool.version_mismatch",
+            "tool.available",
+        }
+    ),
+    PostInstallTool.OLLAMA: frozenset(
+        {
+            "ollama.installation.error",
+            "ollama.installation.missing",
+            "ollama.installation.version_unknown",
+            "ollama.installation.available",
+        }
+    ),
+}
 
 
 class InstallationStatus(StrEnum):
@@ -714,6 +874,110 @@ def validate_installation_capabilities(
 
 
 @dataclass(frozen=True)
+class PostInstallDiagnostic:
+    """Validated, path-redacted evidence for a failed tool post-install check."""
+
+    tool: PostInstallTool
+    stage: PostInstallStage
+    check_status: Status
+    message_key: str
+    failure_reason: ProbeFailureReason
+    detected_version: str | None
+    required_version: str | None
+    preferred_major: str | None
+    executable_discovery: ExecutableDiscovery
+    executable_path_class: ExecutablePathClass
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tool, PostInstallTool):
+            raise TypeError("tool must be a PostInstallTool")
+        if not isinstance(self.stage, PostInstallStage):
+            raise TypeError("stage must be a PostInstallStage")
+        if not isinstance(self.check_status, Status):
+            raise TypeError("check_status must be a Status")
+        if (
+            type(self.message_key) is not str
+            or self.message_key not in (_POST_INSTALL_MESSAGE_KEYS[self.tool])
+        ):
+            raise ValueError("message_key is not approved for this tool")
+        if not isinstance(self.failure_reason, ProbeFailureReason):
+            raise TypeError("failure_reason must be a ProbeFailureReason")
+        if not isinstance(self.executable_discovery, ExecutableDiscovery):
+            raise TypeError("executable_discovery must be an ExecutableDiscovery")
+        if not isinstance(self.executable_path_class, ExecutablePathClass):
+            raise TypeError("executable_path_class must be an ExecutablePathClass")
+        if self.tool == PostInstallTool.OLLAMA and self.stage != PostInstallStage.PROBE:
+            raise ValueError("Ollama supports only the post-install probe stage")
+        if self.stage == PostInstallStage.NODE_PREFERENCE and (
+            self.tool != PostInstallTool.NODE
+            or self.check_status != Status.PASS
+            or self.failure_reason != ProbeFailureReason.PREFERENCE_MISMATCH
+        ):
+            raise ValueError("Node preference diagnostics must describe a passed probe")
+        expected_status = {
+            ProbeFailureReason.EXECUTABLE_NOT_FOUND: {Status.FAIL, Status.ERROR},
+            ProbeFailureReason.TIMEOUT: {Status.ERROR},
+            ProbeFailureReason.NONZERO_EXIT: {Status.ERROR},
+            ProbeFailureReason.EXECUTION_ERROR: {Status.ERROR},
+            ProbeFailureReason.VERSION_PARSE_FAILURE: {Status.WARNING},
+            ProbeFailureReason.VERSION_MISMATCH: {Status.FAIL},
+            ProbeFailureReason.PREFERENCE_MISMATCH: {Status.PASS},
+        }[self.failure_reason]
+        if self.check_status not in expected_status:
+            raise ValueError("check status does not match the diagnostic cause")
+        expected_keys = {
+            ProbeFailureReason.EXECUTABLE_NOT_FOUND: (
+                {"tool.missing", "tool.execution_error"}
+                if self.tool == PostInstallTool.NODE
+                else {"ollama.installation.missing", "ollama.installation.error"}
+            ),
+            ProbeFailureReason.TIMEOUT: (
+                {"tool.execution_error"}
+                if self.tool == PostInstallTool.NODE
+                else {"ollama.installation.error"}
+            ),
+            ProbeFailureReason.NONZERO_EXIT: (
+                {"tool.execution_error"}
+                if self.tool == PostInstallTool.NODE
+                else {"ollama.installation.error"}
+            ),
+            ProbeFailureReason.EXECUTION_ERROR: (
+                {"tool.execution_error"}
+                if self.tool == PostInstallTool.NODE
+                else {"ollama.installation.error"}
+            ),
+            ProbeFailureReason.VERSION_PARSE_FAILURE: (
+                {"tool.version_unparsed"}
+                if self.tool == PostInstallTool.NODE
+                else {"ollama.installation.version_unknown"}
+            ),
+            ProbeFailureReason.VERSION_MISMATCH: {"tool.version_mismatch"},
+            ProbeFailureReason.PREFERENCE_MISMATCH: {"tool.available"},
+        }[self.failure_reason]
+        if self.message_key not in expected_keys:
+            raise ValueError("message key does not match the diagnostic cause")
+        if self.detected_version is not None and (
+            type(self.detected_version) is not str
+            or len(self.detected_version) > 32
+            or not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){0,3}", self.detected_version)
+        ):
+            raise ValueError("detected_version is not a safe numeric version")
+        if self.required_version is not None and (
+            type(self.required_version) is not str
+            or len(self.required_version) > 32
+            or not re.fullmatch(
+                r"(?:>=|==)\d{1,3}(?:\.\d{1,3}){0,2}", self.required_version
+            )
+        ):
+            raise ValueError("required_version is not a safe requirement")
+        if self.preferred_major is not None and (
+            type(self.preferred_major) is not str
+            or not re.fullmatch(r"[1-9]\d{0,2}", self.preferred_major)
+        ):
+            raise ValueError("preferred_major is not a safe numeric major")
+
+
+@dataclass(frozen=True)
 class ActionResult:
     """Safe outcome metadata only; never store process output or exception text.
 
@@ -737,6 +1001,12 @@ class ActionResult:
     bootstrap_ready: bool | None = None
     satisfied_verification_ids: tuple[str, ...] = ()
     context_update: ExecutionContextUpdate | None = field(default=None, repr=False)
+    post_install_diagnostic: PostInstallDiagnostic | None = field(
+        default=None, repr=False
+    )
+    command_failure_diagnostic: CommandFailureDiagnostic | None = field(
+        default=None, repr=False
+    )
 
     def __post_init__(self) -> None:
         _nonempty(self.action_id, "action_id")
@@ -784,6 +1054,59 @@ class ActionResult:
             or self.status != ActionStatus.SUCCESS
         ):
             raise ValueError("context update requires matching successful action")
+        if self.post_install_diagnostic is not None:
+            expected_tool = {
+                "node.install": PostInstallTool.NODE,
+                "ollama.install": PostInstallTool.OLLAMA,
+            }.get(self.action_id)
+            if (
+                type(self.post_install_diagnostic) is not PostInstallDiagnostic
+                or expected_tool != self.post_install_diagnostic.tool
+                or self.status != ActionStatus.FAILED
+                or self.error_code != "installer.post_install_validation_failed"
+            ):
+                raise ValueError(
+                    "post-install diagnostics require a matching failed install action"
+                )
+        if self.command_failure_diagnostic is not None:
+            diagnostic = self.command_failure_diagnostic
+            if (
+                type(diagnostic) is not CommandFailureDiagnostic
+                or self.action_id != "pnpm.install"
+                or self.status not in {ActionStatus.FAILED, ActionStatus.CANCELLED}
+                or diagnostic.action_id != self.action_id
+            ):
+                raise ValueError("command diagnostic requires a matching pnpm failure")
+            expected_errors = {
+                CommandFailureReason.NONZERO_EXIT: {"installer.command_failed"},
+                CommandFailureReason.TIMEOUT: {"installer.command_timeout"},
+                CommandFailureReason.PROCESS_START_FAILURE: {
+                    "installer.process_start_failed"
+                },
+                CommandFailureReason.CANCELLED: {
+                    "installer.cancelled",
+                    "adapter_cancelled",
+                },
+                CommandFailureReason.OUTPUT_INCOMPLETE: {"installer.output_incomplete"},
+                CommandFailureReason.CLEANUP_FAILURE: {
+                    "installer.process_cleanup_failed"
+                },
+                CommandFailureReason.RUNNER_ERROR: {
+                    "installer.executable_unavailable",
+                    "installer.working_directory_invalid",
+                    "installer.invalid_timeout",
+                    "installer.runner_internal_error",
+                    "installer.runner_setup_failed",
+                    "installer.platform_unsupported",
+                },
+            }
+            if diagnostic.npm_config_cleanup_failed:
+                if self.error_code != "installer.npm_config_cleanup_failed":
+                    raise ValueError(
+                        "cleanup diagnostic requires npm config cleanup failure"
+                    )
+            elif self.error_code not in expected_errors[diagnostic.reason]:
+                raise ValueError("command diagnostic does not match the failure code")
         _validate_params(self.message_params)
         if len(set(self.satisfied_check_ids)) != len(self.satisfied_check_ids):
             raise ValueError("satisfied_check_ids must be unique")

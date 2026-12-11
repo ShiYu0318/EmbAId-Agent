@@ -78,6 +78,7 @@ class ConfigurationFacts:
     ollama_base_url: str | None = None
     chat_provider: str | None = None
     embedding_provider: str | None = None
+    configuration_sources: tuple[str, ...] = field(default=("unknown",), repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.state, ConfigurationState):
@@ -111,6 +112,19 @@ class ConfigurationFacts:
             self.config_file_exists, bool
         ):
             raise TypeError("config_file_exists must be a boolean or None")
+        sources = tuple(self.configuration_sources)
+        allowed_sources = {
+            "process_environment",
+            "dotenv",
+            "api_defaults",
+            "missing",
+            "unknown",
+        }
+        if not sources or any(source not in allowed_sources for source in sources):
+            raise ValueError("configuration_sources contains an invalid source")
+        if len(set(sources)) != len(sources):
+            raise ValueError("configuration_sources must be unique")
+        object.__setattr__(self, "configuration_sources", sources)
         if self.embedding_dimension is not None and (
             not isinstance(self.embedding_dimension, int)
             or isinstance(self.embedding_dimension, bool)
@@ -588,12 +602,35 @@ def plan_installation(
     if (
         config.state == ConfigurationState.MISSING
         and checks["config.required"].status == Status.PASS
+        and not (
+            config.configuration_sources == ("missing",)
+            and checks["config.required"].configuration_sources == ("api_defaults",)
+        )
     ):
         issues.append(
             PlanIssue(
                 "configuration_inconsistent",
                 "planner.configuration.inconsistent",
                 "config.required",
+            )
+        )
+    ollama_install_requested = checks["ollama.installed"].status == Status.FAIL and (
+        options.mode == SetupMode.QUICK or "ollama" in options.selected_installations
+    )
+    if ollama_install_requested and checks["tool.homebrew"].status != Status.PASS:
+        brew_missing = (
+            checks["tool.homebrew"].status == Status.WARNING
+            and checks["tool.homebrew"].message_key == "tool.optional_missing"
+        )
+        issues.append(
+            PlanIssue(
+                "ollama_homebrew_missing"
+                if brew_missing
+                else "ollama_homebrew_unverified",
+                "planner.ollama.homebrew_missing"
+                if brew_missing
+                else "planner.ollama.homebrew_unverified",
+                "tool.homebrew",
             )
         )
     if any(issue.blocking for issue in issues):

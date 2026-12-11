@@ -12,12 +12,18 @@ Platform identification follows the `PlatformAdapter` contract in `setup_cli/cor
 The current selector uses the Darwin adapter on macOS and an explicit unsupported-platform adapter
 elsewhere. Adding a platform profile requires an adapter under `setup_cli/platforms/` and an update
 to `setup_cli/platforms/__init__.py`; this extension point does not itself provide Windows, Linux,
-or macOS Intel support. Tool commands and environment paths still need platform-specific validation.
+or macOS Intel support. This is Doctor platform selection only: the Wizard currently constructs the
+macOS installer by default. `InstallerAdapter` and the Orchestrator's injected adapter factory are
+extension seams, but there is no production multi-platform installer selector. Tool commands and
+environment paths still need platform-specific validation.
 
 The Python version check prefers the interpreter in `apps/api/.venv`, matching the API dependency
 probe. It falls back to `python3` or `python` on `PATH` only when the API virtual environment is
 absent. An existing but unusable API environment is reported as an error rather than masked by a
-different Python. Doctor does not search for or download uv-managed Python installations.
+different Python. Before executing an API venv interpreter on macOS, Doctor checks whether its
+resolved target is Apple's `/usr/bin/python3` developer-tools shim; missing or unknown developer-tool
+readiness blocks the probe without invoking that interpreter. Doctor does not search for or download
+uv-managed Python installations.
 
 The Node.js, Python, and pnpm checks retain prerelease suffixes in detected versions. Prerelease
 builds do not satisfy the stable minimum or exact pnpm version requirement. Node.js version checks,
@@ -359,6 +365,11 @@ Node.js executable, a fixed public registry, and package scripts disabled. Unsup
 entry points fail closed. A major-only `.nvmrc` preference selects the matching Homebrew `node@N`
 formula when installation is needed; the adapter does not silently switch formulas if unavailable.
 
+The pnpm install route creates separate empty user and global npm config files in a private
+temporary directory. If directory identity cannot be established after creation, the adapter reports
+cleanup uncertainty, preserves the unverified resource, and does not run npm. It never recursively
+deletes an unverified path.
+
 After successful tool REUSE, VERIFY, or INSTALL, the adapter may return an action-scoped
 `ExecutionContextUpdate` only with matching successful tool-check evidence. The Executor validates
 the action, tool identity, status, and evidence before creating a new immutable context for later
@@ -437,10 +448,11 @@ Frontend runtime services are not Installation Ready requirements. The gate does
 cleaned service or claim Runtime Ready. HTTP cancellation closes this client's request and has
 bounded reader cleanup, but cannot prove server-side pull work stopped. Integration tests use fake
 Ollama/processes and temporary repositories; real HTTP transport is exercised only against an
-isolated localhost test server. The Phase 2.7 Wizard orchestration and terminal UI are implemented,
-but remain subject to final review and real-environment acceptance. Homebrew bootstrap remains
-unsupported; no real model download, service operation, dependency sync, or system installation was
-run.
+isolated localhost test server. The recorded littleMac acceptance reached Installation Ready and
+included real dependency synchronization, Widget build/verification, model download and embedding
+dimension checks; those observations are summarized in “Manual acceptance status and limits.” They
+do not establish a one-pass clean install of the final revision. Homebrew bootstrap remains
+unsupported.
 
 ### Installation Wizard CLI (Phase 2.7)
 
@@ -499,9 +511,135 @@ explicit. Only validated Context handoffs are retained inside the current Orches
 executable paths are rechecked immediately before re-diagnosis. No global PATH, CWD or environment
 changes are made.
 
-Phase 2.8 Bootstrap and real-machine end-to-end acceptance are not complete. This CLI requires the
-prepared Doctor/Wizard environment and the documented macOS Apple Silicon support profile. Prompts
-use Rich Console input; Questionary and a self-installing Bootstrap flow are not included.
+### Bootstrap entry point (Phase 2.8)
+
+The script is anchored to its own location, so it may be invoked by absolute path from any
+working directory. From the repository root, for example:
+
+```sh
+bash tools/setup_cli/setup.sh --lang en --mode quick
+bash tools/setup_cli/setup.sh --lang zh-TW --mode custom --dry-run
+```
+
+The script locates the repository from its own path and supports the Wizard language, mode,
+dry-run, verbose and help options. It supports macOS Apple Silicon only. Help and dry-run are
+read-only; if the CLI is unprepared, dry-run prints the required preparation and exits 2 without
+downloading tools, creating `.setup` or a venv, or syncing dependencies.
+
+Bootstrap reuses verified uv and Python. If uv is confirmed missing, it offers only a pinned
+Astral macOS ARM64 release and checks its SHA-256 before storing it in `.setup/bootstrap-uv/`.
+If compatible Python is unavailable, it can offer uv-managed CPython 3.13 under `.setup/python/`.
+It never installs Homebrew, invokes sudo, edits shell profiles, or changes the caller's PATH.
+Probe errors stop the flow instead of being treated as missing tools. Bootstrap requires overall
+approval and separate approval for each download and locked dependency sync; non-TTY use cannot
+authorize changes.
+
+The CLI environment is fixed at `tools/setup_cli/.venv`, separate from `apps/api/.venv`. An
+existing CLI venv is reused only when its path and Python identity are valid; an invalid venv is
+not deleted or rebuilt. Dependency preparation uses the tracked `tools/setup_cli/uv.lock` with
+`uv sync --project tools/setup_cli --locked`, explicitly targets the CLI venv and selected Python,
+and disables Python downloads during sync. The lockfile is checked before sync and is never
+refreshed. Bootstrap then checks the shared `cli_bootstrap_ready` contract and starts the prepared
+Wizard without a second sync. Bootstrap readiness means only that the CLI can run; the Wizard
+still obtains fresh plan and per-action authorization, and this is not Installation Ready.
+
+When an existing CLI venv already passes runtime readiness, Bootstrap starts the Wizard directly
+without requiring uv or syncing again. This is a runtime readiness check, not a full comparison of
+all installed packages with the current lockfile; locked dependency consistency is asserted only
+when the explicitly authorized sync runs. A verified repository-local `.setup/bootstrap-uv/uv` is
+added to the child Wizard's PATH for rediscovery, without changing the caller's PATH.
+
+Exit codes follow the Wizard contract: success 0, failed 1, incomplete 2, cancelled 130. Failure
+preserves completed work and does not trigger rollback. Homebrew/Command Line Tools preparation and
+automatic repair of an invalid venv remain unsupported. A one-pass pristine-machine acceptance of
+the final revision remains unverified. Automated tests do not perform real tool installation or
+dependency synchronization.
+
+SIGINT is forwarded to Bootstrap's owned command controller, which attempts bounded TERM/KILL
+cleanup of the command process group and reaps its direct child; the original cancellation code 130
+is retained even when cleanup cannot be confirmed, with a warning. SIGTERM follows the same path
+and retains 143. Descendants that deliberately leave the managed process group cannot be guaranteed
+to stop. A cancelled download or environment sync may leave a partial managed Python or CLI
+environment; Bootstrap does not delete or rebuild it.
+Review `.setup` and `tools/setup_cli/.venv` before retrying. If cleanup cannot verify ownership of a
+temporary directory, it preserves that directory and reports failure for manual inspection.
+
+### Manual acceptance status and limits
+
+The Clean Environment reached Installation Ready after multiple code-fix and retry rounds. This is
+not evidence that the final revision completed a one-pass installation from a pristine machine.
+
+On the host, Bootstrap help returned 0 and English and Traditional Chinese Quick dry-runs returned 2.
+The M01–M04 UI checks passed. The original host Custom-mode M05 scenario was repeated: all three
+choices were declined, the Wizard reported the Ollama service as unverified and the plan as blocked,
+and it did not report a configuration change. The overall-plan and required-action refusal flows
+also behaved correctly, but their exit codes were not recorded. The checked `.env` and Widget hashes
+and metadata remained unchanged; no checked backup was added, and no Ollama listener was present.
+
+On littleMac, the recorded Quick/Traditional Chinese/verbose run reported 12 PASS, 3 WARNING, 2
+SKIPPED, 0 FAIL and 0 ERROR. It reached Installation Ready with Wizard and Bootstrap exit codes 0;
+the action summary was 21 SUCCESS, 4 SKIPPED and no FAILED, CANCELLED or BLOCKED actions. Tools,
+dependencies and configuration were reused, the Widget was verified without rebuilding, and
+download refusals were followed by successful checks of the already-present models. The actual
+embedding dimension was verified as 768. The temporary Ollama service started and was cleaned up.
+For M20, `embedding.dimension.verify` elapsed time advanced from 00:00 to 00:01 and ended at
+00:01; the next action began at 00:00. Longer-duration refresh and frozen terminal timing remain
+covered by automated Rich tests, not this short machine observation. `.env` and Widget SHA-256,
+mtime, size and mode were unchanged; the checked backup directory had no new files; there was no
+Ollama listener before or after; integrity diff returned 0. Available disk space was 8.1 GiB.
+
+The littleMac Bootstrap clean dry-run for M21 classified the Apple Python 3.9.6 shim as
+Incompatible and returned 2 in both English and Traditional Chinese. M09 was traced to Bash 3.2
+parsing an unbraced `$UV_BOOTSTRAP_VERSION` followed by Chinese punctuation as part of the variable
+name. The Bootstrap source bytes are valid UTF-8; bracing both adjacent expansions fixes the
+output, and production-script regressions verify strict UTF-8 output for the plan and uv consent
+prompt. The M09 littleMac regression used Bash 3.2.57 to run isolated synthetic Bootstrap tests:
+SHA-256 `1915cd6dd241fb811b931a72c7547c60570988dab9cb628e5f19a98d38fe6467`, clean dry-run and uv
+authorization refusal both passed (2/2, 1.863 seconds), Exit 0, with no Ollama listener. This was
+not a full installation.
+
+During the first clean installation attempts, D1 and D2, curl received data continuously but hit its
+300-second total timeout: the first attempt transferred 7,599,100 of 14,775,736 bytes in 299,590 ms;
+the second transferred 8,336,371 bytes in 299,682 ms. Both returned exit 28. After D1, an
+independent check confirmed the designated installation and staging resources had been cleaned;
+before D3, the specified-resource check found no residue from D2. M22 changed the total
+download limit to 1,800 seconds and added a 1,024 B/s low-speed limit over 60 seconds, retaining
+the 15-second connection timeout and existing TLS, checksum and archive checks. In D3, the uv
+download completed in 9 minutes 53 seconds. Node.js post-install version probing timed out once;
+the Wizard's built-in re-diagnosis and retry then succeeded. This is not a claim of a first-attempt,
+error-free installation. The final D3 run reported 23 SUCCESS and 2 SKIPPED, Installation Ready,
+and actual exit code 0.
+
+A later Ready Environment run, E, reported 21 SUCCESS and 4 SKIPPED, no failures, cancellations or
+blocked actions, Installation Ready, and actual exit code 0. Existing tools and dependencies were
+reused, both model downloads were skipped after authorization was declined and model presence was
+verified, and the Widget was verified without rebuilding. The checked configuration file and
+Widget SHA-256, size, modification time and permissions were unchanged. Checked model manifests,
+repository manifests and lockfiles were unchanged; no checked backup was added. The temporary
+Ollama service was cleaned up and the scoped Snapshot Diff returned 0. These comparisons cover
+only the inspected paths and do not assert that the entire filesystem was unchanged.
+
+The Clean Environment was a macOS ARM64 VM after removal of specified installation resources and
+caches, not a newly installed operating system. Homebrew and Command Line Tools were already
+available prerequisites. The underlying cause of the one Node.js post-install timeout remains
+unknown. The acceptance did not validate the production API, Dashboard, chat inference, or full
+Runtime startup. Model-manifest comparisons do not constitute integrity verification of all model
+blobs.
+
+The original M05 root cause is still unknown even though its host reproduction now passes. The
+initial Node.js and Ollama post-install validation failures (M15/M16) also lack confirmed root
+causes; later successful installation or reuse does not explain those earlier failures. The M09
+prompt fix has automated production-Bash regression coverage and the isolated littleMac Bash
+3.2.57 regression described above. R04's Bash EOF/timeout distinction remains heuristic, and R15
+retains its documented identity-evidence limits. Read-only `npm config
+get` probes do not prove every behavior of `npm install`. Synthetic Adapter/UI tests, including
+configuration-target binding, do not substitute for a recorded real configuration write in a
+disposable repository. Do not use real secrets for such a check.
+
+Phase 2 prepares installation and verifies the required artifacts and configuration. It does not
+start the API, Dashboard, or a permanent Ollama service. Installation Ready is not Runtime Ready.
+Keep detailed issue-by-issue review notes in a separate acceptance record rather than treating this
+README as the development issue ledger.
 
 ## 繁體中文
 
@@ -513,11 +651,15 @@ use Rich Console input; Questionary and a self-installing Bootstrap flow are not
 平台辨識使用 `setup_cli/core/interfaces.py` 中的 `PlatformAdapter` 契約。目前選擇器在 macOS
 使用 Darwin adapter，其他系統則使用明確標示不支援的平台 adapter。新增平台設定時，需在
 `setup_cli/platforms/` 新增 adapter，並更新 `setup_cli/platforms/__init__.py` 的選擇器；這個擴充點
-本身不代表已支援 Windows、Linux 或 macOS Intel。工具命令與環境路徑仍需逐平台驗證。
+本身不代表已支援 Windows、Linux 或 macOS Intel。這是 Doctor 的平台選擇；Wizard 目前預設建立 macOS Installer。
+`InstallerAdapter` 與 Orchestrator 注入的 Adapter factory 是擴充位置，但目前沒有正式的多平台 Installer 選擇器。
+工具命令與環境路徑仍需逐平台驗證。
 
 Python 版本檢查會優先使用 `apps/api/.venv` 內的解譯器，與 API 依賴探測使用相同環境。只有 API
 虛擬環境不存在時，才回退到 PATH 中的 `python3` 或 `python`。若虛擬環境存在但無法使用，Doctor
-會回報錯誤，不會用其他 Python 掩蓋問題。Doctor 不搜尋或下載 uv 管理的 Python 安裝。
+會回報錯誤，不會用其他 Python 掩蓋問題。在 macOS 上執行 API venv 解譯器前，Doctor 會確認其解析目標是否為
+Apple `/usr/bin/python3` 開發者工具 shim；若開發者工具未就緒或狀態未知，會在執行前阻擋。Doctor 不搜尋或下載
+uv 管理的 Python 安裝。
 
 Node.js、Python 與 pnpm 診斷會保留偵測版本中的 prerelease 後綴；prerelease 不符合正式版最低
 需求或 pnpm 的精確版本要求。Node.js 版本、pnpm 版本及前端依賴探測會以解析後的 repository root
@@ -755,6 +897,8 @@ Corepack 網路存取保持停用；pnpm 安裝使用所選 Node.js 直接執行
 registry 並停用套件 script。無法確認 entry point 時會安全拒絕。若需要安裝 Node.js，僅支援 major-only
 `.nvmrc` 對應的 Homebrew `node@N` formula；不可用時不會靜默改用其他 formula。
 
+pnpm 安裝路徑會在私有暫存目錄建立彼此不同的空白 user/global npm 設定檔。若目錄建立後無法確認其身分，Adapter 會回報清理狀態不明、保留未驗證資源並停止，不會執行 npm，也不會遞迴刪除無法確認的路徑。
+
 工具 REUSE、VERIFY 或 INSTALL 成功且帶有相符工具檢查證據後，Adapter 才可回傳 action-scoped
 `ExecutionContextUpdate`。Executor 會驗證 Action、工具身分、狀態及證據，再建立新的不可變 Context 交給後續操作。
 REUSE／VERIFY 不可替換已明確選定的 executable；API Python venv 交接必須屬於目標 repository 的
@@ -803,8 +947,9 @@ Embedding Dimension 透過實際 `/api/embed` 回應計算向量長度、檢查�
 暫時服務所有權且成功清理時，才允許以清理前證據解釋清理造成的離線狀態；重用的既有服務須依目前狀態驗證，且不會被停止。
 API 與 Frontend runtime service 不是 Installation Ready 必要條件。最終 Gate 不會重新啟動已清理服務，也不代表 Runtime Ready。
 HTTP 取消會關閉本次 client request 並有界清理 reader，但不能證明 server 端 pull 工作已停止。整合測試使用 fake Ollama／process
-及暫存 Repository；真實 HTTP transport 僅以隔離 localhost 測試伺服器驗證。Wizard Orchestration 與終端 UI 已實作，仍待最終人工驗收及
-真實環境測試；Homebrew Bootstrap 尚未支援。本次未執行真實模型下載、服務操作、依賴同步或系統安裝。
+及暫存 Repository；真實 HTTP transport 僅以隔離 localhost 測試伺服器驗證。littleMac 已達 Installation Ready，並實際驗證依賴同步、
+Widget 建置／驗證、模型下載與 Embedding Dimension；詳細觀察見「人工驗收紀錄與限制」。這不代表最終版本已由全新環境一次安裝成功。
+Homebrew Bootstrap 尚未支援。
 
 ### 安裝精靈 CLI（Phase 2.7）
 
@@ -842,4 +987,89 @@ Custom 模式只詢問目前相關的缺少工具、可修復版本不符、設�
 結果摘要包含最終狀態與 Exit Code、Installation Ready、各操作終止狀態、安全錯誤代碼、清理狀態及重要限制。執行中的 Ctrl+C 交由 Executor cancellation token 處理，讓本次擁有的暫時資源仍可清理；畫面更新失敗不會改寫 Executor 結果。失敗或未完成後，精靈可詢問是否重新診斷；同意後會建立新的報告、計畫、設定預覽及授權，不會自動重試。程序或 Ollama stream 清理狀態不明時會阻擋一般重試，要求先處理遺留資源。重試必須明確確認，並在重新診斷前再次檢查保留的 executable。
 只有驗證過的 Context handoff 會留在本次 Orchestrator 執行中。不修改全域 PATH、CWD 或環境變數。
 
-Phase 2.7 Orchestrator 與終端 UI 已實作，仍待最終人工驗收及真實環境測試。Phase 2.8 Bootstrap 尚未完成；此 CLI 需要已準備好的 Doctor／Wizard 環境，目前提示使用 Rich Console input，不使用 Questionary，並只支援文件所列的 macOS Apple Silicon 範圍。
+### Bootstrap 入口（Phase 2.8）
+
+腳本以自身位置定位 Repository，因此可從任意工作目錄使用絕對路徑啟動。從 Repository 根目錄執行的範例如下：
+
+```sh
+bash tools/setup_cli/setup.sh --lang en --mode quick
+bash tools/setup_cli/setup.sh --lang zh-TW --mode custom --dry-run
+```
+
+腳本依自身位置定位 Repository，接受 Wizard 的語言、模式、dry-run、verbose 與 help 選項，僅支援
+Apple Silicon macOS。Help 與 dry-run 為唯讀；若 CLI 尚未準備好，dry-run 只顯示準備計畫並以 exit code 2
+結束，不下載工具、不建立 `.setup` 或虛擬環境，也不同步依賴。
+
+Bootstrap 會重用已驗證的 uv 與 Python。只有確認 uv 缺少時，才提供固定的 Astral macOS ARM64 發行版，並在放入
+`.setup/bootstrap-uv/` 前驗證 SHA-256。若找不到相容 Python，可提出使用 uv 將 CPython 3.13 安裝至
+`.setup/python/`。流程不安裝 Homebrew、不呼叫 sudo、不修改 shell profile 或呼叫端 PATH；探測錯誤會停止，
+不會被當成工具缺少。Bootstrap 先取得整體確認，再對每項下載與鎖定依賴同步分別確認；非互動環境不能授權變更。
+
+CLI 環境固定為 `tools/setup_cli/.venv`，與 `apps/api/.venv` 分離。只有路徑與 Python 身分有效的既有 CLI venv
+才會重用；無效環境不會被刪除或重建。依賴準備使用受版本控制的 `tools/setup_cli/uv.lock` 與
+`uv sync --project tools/setup_cli --locked`，明確指定 CLI venv 和所選 Python，並在同步期間停用 Python 下載。
+同步前會再次檢查 lockfile，不會更新 lockfile。完成後共用 `cli_bootstrap_ready` 契約驗證，再啟動已準備好的 Wizard，
+不會隱含執行第二次同步。Bootstrap 就緒只表示 CLI 可執行；Wizard 仍會重新取得計畫及個別授權，並不代表
+Installation Ready。
+
+既有 CLI venv 已通過 runtime readiness 時，Bootstrap 會直接啟動 Wizard，不要求 uv，也不再次同步。這項檢查只確認
+CLI runtime 與入口可用，不會完整比對目前安裝的所有套件是否與 lockfile 一致；只有明確授權並執行 locked sync
+後，才確認依賴鎖定一致性。已驗證的 repository-local `.setup/bootstrap-uv/uv` 會加入 Wizard 子程序的 PATH 以供重用，
+不會修改呼叫端 PATH。
+
+Exit Code 沿用 Wizard 契約：成功 0、失敗 1、未完成 2、取消 130。失敗時保留已完成成果，不嘗試 rollback。
+Homebrew／Command Line Tools 準備及無效 venv 的自動修復仍未支援；最終版本在全新環境一次完成安裝的驗收尚未完成。
+自動化測試不會執行真實工具安裝或依賴同步。
+
+收到 SIGINT 時會轉送至 Bootstrap 自行建立的命令 controller，由 controller 有界地對本次命令程序群組傳送
+TERM／KILL 並回收直接子程序；即使無法確認清理完成，仍保留 130 並輸出警告。SIGTERM 使用相同流程並保留 143。
+刻意脫離管理程序群組的後代無法保證停止。
+下載或環境同步取消後，管理版 Python 或 CLI venv 可能只完成一部分；Bootstrap 不會自動刪除或重建。重試前請檢查
+`.setup` 與 `tools/setup_cli/.venv`。若無法確認暫存目錄仍屬於本次操作，會保留目錄並回報失敗，供人工檢查。
+
+### 人工驗收紀錄與限制
+
+Clean Environment 經過多輪程式修正與重試後才達 Installation Ready；這不代表最終版本已從全新環境一次安裝成功。
+
+宿主機驗收中，Bootstrap help exit code 為 0，英文及繁體中文 Quick dry-run 均為 2。M01–M04 UI 回歸通過。
+原始宿主機 Custom Mode 的 M05 情境已重跑：三項選擇全部拒絕後，精靈正確顯示 Ollama 服務尚待驗證及計畫受阻，沒有誤報設定變更。
+整體計畫拒絕與必要個別授權拒絕流程正常，但未記錄其 exit code。受檢查的 `.env`、Widget 雜湊及 metadata 不變，
+沒有新增受檢查的設定備份，也沒有 Ollama listener。
+
+littleMac 的繁體中文 Quick/verbose 驗收中，Doctor 回報 12 PASS、3 WARNING、2 SKIPPED、0 FAIL、0 ERROR；Installation Ready 為 YES，
+Wizard 與 Bootstrap exit code 均為 0。Action 結果為 21 SUCCESS、4 SKIPPED，沒有 FAILED、CANCELLED 或 BLOCKED。
+工具、依賴及設定均成功重用；Widget verify 成功且未重建；拒絕兩項模型下載後，既有模型仍驗證成功；實際 Embedding Dimension 768 通過。
+暫時 Ollama 服務成功啟動並清理。M20 的 `embedding.dimension.verify` 經過時間由 00:00 增至 00:01，成功時為 00:01，
+下一個 Action 從 00:00 開始。長時間刷新及終止後時間凍結仍由 Rich 自動化測試驗證，本次實機觀察只有短操作。`.env` 與 Widget 的
+SHA-256、mtime、size、mode 均不變；受檢查的備份目錄沒有新增檔案；前後均無 Ollama listener；Integrity Diff exit code 為 0。
+驗收後可用磁碟空間為 8.1 GiB。
+
+M21 的 littleMac clean dry-run 將 Apple Python 3.9.6 shim 正確分類為 Incompatible；英文與繁體中文均回傳 exit code 2。
+M09 根因已在 production Bash 回歸中重現：Bash 3.2 會把未加括號的 `$UV_BOOTSTRAP_VERSION` 與緊接的繁中標點一起解析為變數名稱。
+`setup.sh` 原始 bytes 是有效 UTF-8，並非檔案編碼損壞；兩處相鄰變數引用已加上大括號。實際 dry-run 與授權提示測試以嚴格 UTF-8
+驗證輸出。M09 littleMac regression 使用實際 Bash 3.2.57 執行隔離的合成 Bootstrap 測試；SHA-256 為
+`1915cd6dd241fb811b931a72c7547c60570988dab9cb628e5f19a98d38fe6467`。Clean dry-run 與拒絕 uv 授權兩項均通過（2/2、1.863 秒），
+Exit 0，且沒有 Ollama Listener。這次是隔離測試，不是完整安裝。
+
+Clean installation 的 D1、D2 兩次 uv 下載都持續收到資料，但超過原 300 秒期限：第一次 299,590 ms 下載 7,599,100／14,775,736 bytes，
+第二次 299,682 ms 下載 8,336,371 bytes；curl 均回傳 28。D1 失敗後有獨立紀錄確認指定安裝與暫存資源已清理；D3 安裝前的指定資源檢查
+確認 D2 後沒有殘留。兩項清理證據來自不同檢查。M22 將總下載期限改為 1,800 秒，
+增加連續 60 秒低於 1,024 B/s 的低速限制，保留 15 秒連線期限及原有 TLS、checksum、archive 驗證。D3 的 uv 下載耗時 9 分 53 秒。
+Node.js 安裝後版本探測曾逾時一次，之後透過 Wizard 內建重新診斷及重試成功；不代表首次安裝無錯誤。D3 最終為 23 SUCCESS、2 SKIPPED、
+Installation Ready YES，實際 exit code 0。
+
+後續 Ready Environment 驗收 E 為 21 SUCCESS、4 SKIPPED，沒有失敗、取消或阻擋，Installation Ready YES，實際 exit code 0。
+既有工具及依賴均重用，兩個模型下載在拒絕授權後因模型已存在而略過，Widget 僅執行驗證。受檢查的設定檔與 Widget 的 SHA-256、大小、
+mtime、權限均不變；模型 manifests、Repository manifests 與 lockfiles 不變，受檢查的備份目錄沒有新增檔案。暫時 Ollama 服務清理成功，
+指定範圍的 Snapshot Diff exit code 為 0。這些比較僅涵蓋實際檢查的路徑，不代表完整檔案系統完全沒有變更。
+
+Clean Environment 是移除指定安裝資源及快取後的 macOS ARM64 VM，不是全新安裝的作業系統；Homebrew 與 CLT 是既有前置條件。
+Node.js 首次版本探測逾時原因尚未確認。未驗證正式 API、Dashboard、聊天推論或完整 Runtime 啟動；模型 manifest 比對也不是所有模型 blobs 的完整性驗證。
+
+M05 的原始根因仍未確認，但原始宿主機操作情境的回歸已通過。M15/M16 最初 Node.js 與 Ollama 安裝後驗證失敗的根因仍未確認；
+後續成功不證明先前失敗原因。M09 修正已有 production Bash 自動化回歸及上述 littleMac Bash 3.2.57 隔離測試證據。R04 的 Bash EOF／timeout 區分仍是時間啟發式，
+R15 保留既有 identity 證據限制。唯讀 `npm config get` 不等同完整驗證 `npm install` 的行為。Fake Adapter/UI 測試（包括設定目標 binding）
+不等同在暫存 Repository 實際寫入設定；此類驗收不得使用真實秘密。
+
+Phase 2 準備安裝並驗證必要產物與設定，不會啟動 API、Dashboard 或永久 Ollama 服務。Installation Ready 不代表 Runtime Ready。
+逐項問題審查紀錄應另存為驗收文件，不將 README 當成內部開發問題台帳。

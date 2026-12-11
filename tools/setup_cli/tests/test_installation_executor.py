@@ -527,6 +527,264 @@ class InstallationExecutorTests(unittest.TestCase):
             adapter.calls.index("uv.install"), adapter.calls.index("api.sync")
         )
 
+    def test_pnpm_cleanup_failure_after_owned_ollama_start_is_cleaned_once(self):
+        import json
+        from unittest.mock import patch
+
+        from setup_cli.installation.command import InstallCommandResult
+        from setup_cli.installation.macos import MacOSInstallerAdapter
+        from setup_cli.installation.models import CommandFailureReason
+        from setup_cli.installation.ollama import OllamaResponse
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "package.json").write_text(
+                json.dumps(
+                    {
+                        "engines": {"node": ">=20"},
+                        "packageManager": "pnpm@10.33.0",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / ".nvmrc").write_text("22\n", encoding="utf-8")
+            api = root / "apps" / "api"
+            api.mkdir(parents=True)
+            (api / "pyproject.toml").write_text(
+                '[project]\nname = "fixture-api"\nversion = "0.0.0"\n'
+                'requires-python = ">=3.13"\n',
+                encoding="utf-8",
+            )
+            tool_bin = root / "tools" / "bin"
+            tool_bin.mkdir(parents=True)
+            node = tool_bin / "node"
+            node.write_text("controlled node\n", encoding="utf-8")
+            node.chmod(0o700)
+            npm = tool_bin / "npm"
+            npm.write_text("#!/usr/bin/env node\n// npm entrypoint\n", encoding="utf-8")
+            npm.chmod(0o700)
+            ollama_executable = root / "ollama"
+            ollama_executable.write_text("controlled ollama\n", encoding="utf-8")
+            ollama_executable.chmod(0o700)
+
+            planned = plan_installation(
+                doctor_report(
+                    **{
+                        "tool.pnpm": Status.FAIL,
+                        "ollama.service": Status.WARNING,
+                    }
+                ),
+                root,
+                options(prepare_temporary_ollama=True),
+            )
+            self.assertTrue(planned.is_executable, planned.blocking_issues)
+            action_ids = {action.action_id for action in planned.plan.actions}
+            self.assertTrue(
+                {
+                    "ollama.service.start_temp",
+                    "pnpm.install",
+                    "frontend.sync",
+                    "widget.build",
+                    "ollama.service.stop_temp",
+                }
+                <= action_ids
+            )
+            self.assertLess(
+                next(
+                    i
+                    for i, action in enumerate(planned.plan.actions)
+                    if action.action_id == "ollama.service.start_temp"
+                ),
+                next(
+                    i
+                    for i, action in enumerate(planned.plan.actions)
+                    if action.action_id == "pnpm.install"
+                ),
+            )
+
+            context = ExecutionContext(
+                root, node_path=node, ollama_path=ollama_executable
+            )
+            authorization = authorized(planned, context=context)
+            sentinel = "synthetic-private-npm-token"
+
+            class FailingNpmRunner:
+                def __init__(self):
+                    self.calls = []
+
+                def run(self, executable, args, selected_context, **kwargs):
+                    self.calls.append((executable, args, kwargs["action_id"]))
+                    return InstallCommandResult(
+                        1, stderr=f"npm error code EACCES\n{sentinel}\n"
+                    )
+
+            class CleanupFailureLease:
+                userconfig = root / "private" / "user.npmrc"
+                globalconfig = root / "private" / "global.npmrc"
+
+                def cleanup(self):
+                    return False
+
+            class FakeProcess:
+                pid = 24680
+
+                def __init__(self):
+                    self.returncode = None
+                    self.terminate_count = 0
+
+                def poll(self):
+                    return self.returncode
+
+            process = FakeProcess()
+            tag_calls = []
+
+            class FakeOllama:
+                @staticmethod
+                def tags(_endpoint):
+                    tag_calls.append("probe")
+                    return OllamaResponse(
+                        "unavailable" if len(tag_calls) == 1 else "present"
+                    )
+
+            service = MacOSInstallerAdapter(
+                runner=FailingNpmRunner(),
+                planning_result=planned,
+                authorization=authorization,
+                ollama_client=FakeOllama(),
+                process_factory=lambda *_args, **_kwargs: process,
+            )
+            service._process_owns_endpoint = lambda *_args: True
+
+            class ProductionBackedTestAdapter(FakeInstaller):
+                def validate_execution_binding(
+                    self, received_plan, received_context, received_authorization
+                ):
+                    return (
+                        received_plan == planned
+                        and received_context == context
+                        and received_authorization == authorization
+                        and service._planning_result == planned
+                        and service._authorization == authorization
+                    )
+
+                def supports_action(self, _action):
+                    return True
+
+                def execute(self, action, selected_context, **kwargs):
+                    if action.action_id in {
+                        "ollama.service.start_temp",
+                        "ollama.service.stop_temp",
+                        "pnpm.install",
+                    }:
+                        self.calls.append(action.action_id)
+                        return service.execute(action, selected_context, **kwargs)
+                    return super().execute(action, selected_context, **kwargs)
+
+            adapter = ProductionBackedTestAdapter()
+            npm_runner = service._runner
+            from setup_cli.installation.executor import execute_installation
+
+            def inspect(check_id, _tool, executable, _context):
+                if check_id == "tool.pnpm":
+                    return CheckResult(check_id, "pnpm", Status.FAIL, "missing")
+                return CheckResult(
+                    check_id,
+                    "ollama",
+                    Status.PASS,
+                    "available",
+                    detected_version="0.40.21",
+                )
+
+            def stop_process(_process, _pgid):
+                process.terminate_count += 1
+                process.returncode = 0
+                return True
+
+            with (
+                patch(
+                    "setup_cli.installation.executor.platform.system",
+                    return_value="Darwin",
+                ),
+                patch(
+                    "setup_cli.installation.executor.platform.machine",
+                    return_value="arm64",
+                ),
+                patch(
+                    "setup_cli.installation.macos.platform.system",
+                    return_value="Darwin",
+                ),
+                patch(
+                    "setup_cli.installation.macos.platform.machine",
+                    return_value="arm64",
+                ),
+                patch(
+                    "setup_cli.installation.macos._inspect_tool", side_effect=inspect
+                ),
+                patch(
+                    "setup_cli.installation.macos._create_npm_config_files",
+                    return_value=CleanupFailureLease(),
+                ),
+                patch(
+                    "setup_cli.installation.command._terminate_process_group",
+                    side_effect=stop_process,
+                ),
+            ):
+                result = execute_installation(
+                    planned,
+                    context,
+                    adapter,
+                    authorization,
+                )
+
+            by_id = {item.action_id: item for item in result.action_results}
+            self.assertEqual(result.status, InstallationStatus.FAILED)
+            self.assertFalse(result.installation_ready)
+            self.assertEqual(
+                [
+                    action_id
+                    for action_id in adapter.calls
+                    if action_id
+                    in {
+                        "ollama.service.start_temp",
+                        "pnpm.install",
+                        "ollama.service.stop_temp",
+                    }
+                ],
+                [
+                    "ollama.service.start_temp",
+                    "pnpm.install",
+                    "ollama.service.stop_temp",
+                ],
+            )
+            self.assertEqual(adapter.calls.count("ollama.service.stop_temp"), 1)
+            self.assertEqual(process.terminate_count, 1)
+            self.assertEqual(
+                by_id["pnpm.install"].error_code,
+                "installer.npm_config_cleanup_failed",
+            )
+            self.assertEqual(
+                by_id["pnpm.install"].command_failure_diagnostic.reason,
+                CommandFailureReason.NONZERO_EXIT,
+            )
+            self.assertTrue(
+                by_id[
+                    "pnpm.install"
+                ].command_failure_diagnostic.npm_config_cleanup_failed
+            )
+            self.assertEqual(by_id["pnpm.install"].satisfied_check_ids, ())
+            self.assertIsNone(by_id["pnpm.install"].context_update)
+            self.assertEqual(
+                by_id["ollama.service.start_temp"].status, ActionStatus.SUCCESS
+            )
+            self.assertEqual(
+                by_id["ollama.service.stop_temp"].status, ActionStatus.SUCCESS
+            )
+            self.assertEqual(by_id["frontend.sync"].status, ActionStatus.BLOCKED)
+            self.assertEqual(by_id["widget.build"].status, ActionStatus.BLOCKED)
+            self.assertEqual(npm_runner.calls[0][2], "pnpm.install")
+            self.assertNotIn(sentinel, repr(result))
+            self.assertNotIn(str(root), repr(result))
+
     def test_missing_models_are_downloaded_only_after_fresh_probe(self):
         planned = self.make_plan(doctor_report(**{"ollama.chat_model": Status.FAIL}))
         adapter = FakeInstaller(missing_models={CHAT_MODEL})
