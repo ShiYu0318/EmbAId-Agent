@@ -1,11 +1,12 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
@@ -22,7 +23,7 @@ from ..search.base import IndexedChunk
 from ..security.api_keys import sign_payload
 from ..security.outbound import pinned_client
 from ..tasks.queue import enqueue
-from . import crawl_progress, runtime
+from . import crawl_progress, runtime, status
 from .chunking import chunk_text
 from .connectors import build_connector
 from .contextual import contextualize, embedding_inputs
@@ -36,6 +37,8 @@ from .web import (
     expand_sitemap,
     fetch_page,
 )
+
+logger = logging.getLogger(__name__)
 
 EMBED_BATCH_SIZE = 64
 ERROR_MAX_CHARS = 2000
@@ -94,71 +97,145 @@ async def ingest_document(
     if not await crawl_progress.document_pending(crawl_run_id, document_id):
         return {"status": "skipped", "document_id": document_id}
     indexed = False
+    duplicate = False
     try:
         outcome = await _ingest_document(ctx, document_id, force)
+        duplicate = outcome.get("status") == "processing"
         indexed = outcome.get("status") in {"ready", "skipped"}
         return outcome
     finally:
-        await crawl_progress.document_done(crawl_run_id, document_id, indexed)
+        if not duplicate:
+            await crawl_progress.document_done(crawl_run_id, document_id, indexed)
 
 
 async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -> dict[str, Any]:
+    lease = status.deadline()
+    step = "fetch"
+    owner = (Document.id == document_id, Document.ingestion_deadline == lease)
     async with session_scope() as session:
-        document = await session.get(Document, document_id)
-        if document is None:
-            return {"status": "missing", "document_id": document_id}
+        previous_status = await session.scalar(
+            select(Document.status).where(Document.id == document_id)
+        )
+        if previous_status is None or previous_status == "processing":
+            return {
+                "status": previous_status or "missing",
+                "document_id": document_id,
+            }
+        claimed = await session.scalar(
+            update(Document)
+            .where(Document.id == document_id, Document.status == previous_status)
+            .values(status="processing", error=None, ingestion_step=step, ingestion_deadline=lease)
+            .returning(Document.id)
+        )
+        if claimed is None:
+            document = await session.get(Document, document_id)
+            return {
+                "status": "missing" if document is None else "processing",
+                "document_id": document_id,
+            }
 
-        project = await session.get(Project, document.project_id)
-        if project is None:
-            return {"status": "missing", "document_id": document_id}
+    async def enter(next_step: str) -> None:
+        nonlocal step
+        async with session_scope() as session:
+            active = await session.scalar(
+                update(Document)
+                .where(*owner)
+                .values(ingestion_step=next_step)
+                .returning(Document.id)
+            )
+        if active is None:
+            raise RuntimeError("Ingestion claim expired")
+        step = next_step
 
-        try:
-            text, title = await _document_text(ctx, document)
-        except Exception as exc:
-            document.status = "failed"
-            document.error = _truncate(f"{type(exc).__name__}: {exc}")
-            return {"status": "failed", "document_id": document_id, "error": str(exc)}
+    async def fail(error: str) -> dict[str, Any]:
+        async with session_scope() as session:
+            await session.execute(
+                update(Document)
+                .where(*owner)
+                .values(status="failed", error=error, ingestion_deadline=None)
+            )
+        return {"status": "failed", "document_id": document_id, "error": error, "failed_step": step}
 
-        if not text.strip():
-            document.status = "failed"
-            document.error = "no extractable text"
-            return {"status": "failed", "document_id": document_id, "error": "no extractable text"}
+    try:
+        async with asyncio.timeout(status.JOB_TIMEOUT_SECONDS):
+            async with session_scope() as session:
+                document = await session.get(Document, document_id)
+                project = await session.get(Project, document.project_id) if document else None
+            if document is None:
+                return {"status": "missing", "document_id": document_id}
+            if project is None:
+                raise CrawlFailure("The project for this document no longer exists.")
 
-        if title and not document.storage_key:
-            document.title = title[:500]
+            title = None
+            if document.storage_key:
+                data = await runtime.storage(ctx).get(document.storage_key)
+                await enter("parse")
+                loaded = await asyncio.to_thread(load_document, data, filename=document.storage_key)
+                text = loaded.text
+            elif document.url:
+                page = await fetch_page(
+                    document.url, fetcher=runtime.page_fetcher(ctx), on_step=enter
+                )
+                text, title = page.text, page.title[:500] if page.title else None
+            else:
+                raise CrawlFailure("This document has no stored file or source URL.")
 
-        digest = content_digest(text)
-        if not force and document.content_hash == digest and document.status == "ready":
-            document.last_verified_at = utcnow()
-            return {"status": "skipped", "document_id": document_id, "chunks": 0}
+            if not text.strip():
+                raise CrawlFailure(status.EMPTY)
+            digest = content_digest(text)
+            unchanged = not force and previous_status == "ready" and document.content_hash == digest
+            if not unchanged:
+                chunks = await asyncio.to_thread(chunk_text, text)
+                if not chunks:
+                    raise CrawlFailure(status.EMPTY)
+                await enter("embed")
+                contextual = await contextualize(
+                    chunks,
+                    text,
+                    model=runtime.chat_model(ctx, project),
+                    enabled=get_settings().contextual_embedding_enabled,
+                )
+                vectors = await _embed(
+                    runtime.embeddings(ctx, project), embedding_inputs(chunks, contextual)
+                )
+                if len(vectors) != len(chunks):
+                    raise CrawlFailure(
+                        "The embedding provider returned an unexpected vector count."
+                    )
 
-        try:
-            chunk_count = await _index_document(ctx, session, project, document, text)
-        except Exception as exc:
-            document.status = "failed"
-            document.error = _truncate(f"{type(exc).__name__}: {exc}")
-            return {"status": "failed", "document_id": document_id, "error": str(exc)}
-
-        document.content_hash = digest
-        document.status = "ready"
-        document.error = None
-        document.last_verified_at = utcnow()
-
-        return {"status": "ready", "document_id": document_id, "chunks": chunk_count}
-
-
-async def _document_text(ctx: dict[str, Any], document: Document) -> tuple[str, str]:
-    if document.storage_key:
-        store = runtime.storage(ctx)
-        data = await store.get(document.storage_key)
-        loaded = load_document(data, filename=document.storage_key)
-        return loaded.text, loaded.title
-
-    if document.url:
-        page = await fetch_page(document.url, fetcher=runtime.page_fetcher(ctx))
-        return page.text, page.title
-
-    raise ValueError("document has neither stored content nor a url")
+            await enter("store")
+            async with session_scope() as session:
+                document = await session.scalar(
+                    update(Document)
+                    .where(*owner)
+                    .values(ingestion_step="store")
+                    .returning(Document)
+                )
+                if document is None:
+                    return {"status": "missing", "document_id": document_id}
+                if title:
+                    document.title = title
+                count = 0
+                if not unchanged:
+                    count = await _index_document(
+                        ctx, session, project, document, chunks, contextual, vectors
+                    )
+                document.content_hash = digest
+                document.status = "ready"
+                document.ingestion_step = None
+                document.ingestion_deadline = None
+                document.last_verified_at = utcnow()
+            return {
+                "status": "skipped" if unchanged else "ready",
+                "document_id": document_id,
+                "chunks": count,
+            }
+    except asyncio.CancelledError:
+        await fail(status.INTERRUPTED)
+        raise
+    except Exception as exc:
+        logger.info("Document %s failed at %s (%s)", document_id, step, type(exc).__name__)
+        return await fail(status.failure_message(step, exc))
 
 
 async def _index_document(
@@ -166,21 +243,10 @@ async def _index_document(
     session: AsyncSession,
     project: Project,
     document: Document,
-    text: str,
+    chunks: list[str],
+    contextual: list[str | None],
+    vectors: list[list[float]],
 ) -> int:
-    settings = get_settings()
-    chunks = chunk_text(text)
-    if not chunks:
-        raise ValueError("document produced no chunks")
-
-    contextual = await contextualize(
-        chunks,
-        text,
-        model=runtime.chat_model(ctx, project),
-        enabled=settings.contextual_embedding_enabled,
-    )
-    vectors = await _embed(runtime.embeddings(ctx, project), embedding_inputs(chunks, contextual))
-
     backend = runtime.search_backend(ctx)
     await session.execute(
         delete(DocumentChunk).where(
@@ -311,38 +377,57 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
             await crawl_progress.fetched(run_id, pages, failed, page_error)
             report_after = now + 0.5
 
-    try:
-        url = config.get("url")
-        if not url:
-            raise CrawlFailure("Website crawl requires a URL.")
-        # Existing sources may contain a numeric string accepted by older versions.
-        configured_limit = config.get("max_pages", DEFAULT_MAX_PAGES)
-        if isinstance(configured_limit, str):
-            legacy_limit = configured_limit.strip().lstrip("0")
-            if re.fullmatch(r"[0-9]{1,3}", legacy_limit):
-                configured_limit = int(legacy_limit)
-        pages = await crawl_site(
-            str(url),
-            max_pages=crawl_page_limit(configured_limit),
-            delay=float(config.get("delay", 0.5)),
-            fetcher=runtime.page_fetcher(ctx),
-            respect_robots=bool(config.get("respect_robots", True)),
-            on_progress=report,
-        )
-        await crawl_progress.fetched(run_id, len(pages), failed, page_error)
-        if not any(page.text.strip() for page in pages):
-            raise CrawlFailure("The crawl found no readable pages.")
+    step = "fetch"
 
-        async with session_scope() as session:
-            if await session.get(IngestionSource, source_id) is None:
-                return {"status": "missing", "source_id": source_id}
-            document_ids = await _store_crawled_pages(ctx, session, project_id, source_id, pages)
-            await crawl_progress.start_indexing(session, source_id, run_id, document_ids)
+    async def enter(next_step: str) -> None:
+        nonlocal step
+        if step != next_step:
+            await crawl_progress.set_step(run_id, next_step)
+            step = next_step
+
+    try:
+        async with asyncio.timeout(status.JOB_TIMEOUT_SECONDS):
+            url = config.get("url")
+            if not url:
+                raise CrawlFailure("Website crawl requires a URL.")
+            # Existing sources may contain a numeric string accepted by older versions.
+            configured_limit = config.get("max_pages", DEFAULT_MAX_PAGES)
+            if isinstance(configured_limit, str):
+                legacy_limit = configured_limit.strip().lstrip("0")
+                if re.fullmatch(r"[0-9]{1,3}", legacy_limit):
+                    configured_limit = int(legacy_limit)
+            pages = await crawl_site(
+                str(url),
+                max_pages=crawl_page_limit(configured_limit),
+                delay=float(config.get("delay", 0.5)),
+                fetcher=runtime.page_fetcher(ctx),
+                respect_robots=bool(config.get("respect_robots", True)),
+                on_progress=report,
+                on_step=enter,
+            )
+            await crawl_progress.fetched(run_id, len(pages), failed, page_error)
+            await enter("parse")
+            if not any(page.text.strip() for page in pages):
+                raise CrawlFailure("The crawl found no readable pages.")
+
+            await enter("store")
+            async with session_scope() as session:
+                if not await crawl_progress.lock_discovery(session, run_id):
+                    return {"status": "missing", "source_id": source_id}
+                document_ids = await _store_crawled_pages(
+                    ctx, session, project_id, source_id, pages
+                )
+                await crawl_progress.start_indexing(session, source_id, run_id, document_ids)
     except asyncio.CancelledError:
         await crawl_progress.fail(run_id, "The crawl stopped before it could finish.")
         raise
     except Exception as exc:
-        error = _truncate(format_source_error(exc))
+        logger.info("Crawl %s failed at %s (%s)", source_id, step, type(exc).__name__)
+        error = _truncate(
+            format_source_error(exc)
+            if step == "fetch" and not isinstance(exc, TimeoutError)
+            else status.failure_message(step, exc)
+        )
         await crawl_progress.fail(run_id, error)
         return {"status": "failed", "source_id": source_id, "error": error}
 
@@ -350,8 +435,13 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
         for document_id in document_ids:
             try:
                 await dispatch_document(document_id, ctx, crawl_run_id=run_id)
-            except Exception:
-                await crawl_progress.document_done(run_id, document_id, indexed=False)
+            except Exception as exc:
+                logger.info(
+                    "Crawl page %s could not be dispatched (%s)", document_id, type(exc).__name__
+                )
+                await crawl_progress.document_done(
+                    run_id, document_id, indexed=False, dispatch_failed=True
+                )
     except asyncio.CancelledError:
         await crawl_progress.fail(run_id, "The crawl stopped before it could finish.")
         raise

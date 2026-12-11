@@ -689,7 +689,16 @@ function DocRow({
         </div>
       </th>
       <td className="kb-status-cell">
-        <DocStatus doc={doc} t={t} />
+        <SourceStatus
+          status={doc.status}
+          lastError={doc.error}
+          locale={locale}
+          t={t}
+          currentStep={doc.current_step}
+          failedStep={doc.failed_step}
+        >
+          <DocStatus doc={doc} t={t} />
+        </SourceStatus>
       </td>
       <td className="kb-type-cell">{doc.source_id ? "—" : t("knowledge.sourceTypeUpload")}</td>
       <td className="kb-time">{formatDateTime(doc.created_at, locale)}</td>
@@ -816,7 +825,14 @@ function SourceRow({
         </div>
       </th>
       <td className="kb-status-cell">
-        <SourceStatus status={source.status} lastError={source.last_error} locale={locale}>
+        <SourceStatus
+          status={source.status}
+          lastError={source.last_error}
+          locale={locale}
+          t={t}
+          currentStep={source.current_step}
+          failedStep={source.failed_step}
+        >
           {source.progress ? (
             <>
               {source.status === "failed" && <IngestStatus status={source.status} t={t} />}
