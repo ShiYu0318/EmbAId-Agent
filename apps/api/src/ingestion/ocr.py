@@ -1,0 +1,131 @@
+"""OCR for PDF pages without a text layer, using a vision-capable chat model.
+
+Scanned pages are rendered to grayscale PNG with pypdfium2 (the optional ``ocr`` extra) and
+transcribed by the configured chat model. Pages are handled one at a time: render, transcribe,
+release, so only a single page image is held in memory. The PNG is encoded with the standard
+library, so no image library is needed.
+
+PDFium is not thread-safe, so every call into it goes through one process-wide lock, even for
+different documents rendered from different threads.
+"""
+
+import asyncio
+import base64
+import struct
+import threading
+import zlib
+from collections.abc import Sequence
+from typing import Any
+
+from langchain_core.messages import HumanMessage
+
+from .contextual import message_text
+
+RENDER_SCALE = 2.0  # 144 DPI: legible for scanned text without oversized images
+MAX_RENDER_SIDE = 2000  # pixels; caps oversized pages such as posters or large scans
+
+_PDFIUM_LOCK = threading.Lock()
+
+OCR_PROMPT = (
+    "Transcribe all text on this scanned document page exactly as written, in its original "
+    "language. Keep the reading order, paragraphs, and table rows. Do not translate, correct, "
+    "summarize, or add any commentary. Write [illegible] for unreadable words. If the page has "
+    "no text, reply with nothing."
+)
+
+
+class OcrUnavailableError(RuntimeError):
+    """OCR was requested but cannot run: missing extra, model, or image support."""
+
+
+def _pdfium() -> Any:
+    try:
+        import pypdfium2 as pdfium
+    except ImportError as exc:
+        raise OcrUnavailableError(
+            "OCR needs the 'ocr' extra; install it with: uv sync --extra ocr"
+        ) from exc
+    return pdfium
+
+
+def render_scale(width_pt: float, height_pt: float, max_side: int = MAX_RENDER_SIDE) -> float:
+    """The render scale for a page, capped so its longer side fits within ``max_side`` pixels."""
+    longest = max(width_pt, height_pt, 1.0)
+    return min(RENDER_SCALE, max_side / longest)
+
+
+def render_page(data: bytes, index: int, max_side: int = MAX_RENDER_SIDE) -> bytes:
+    """Render one zero-based PDF page to a grayscale PNG, holding the PDFium lock throughout."""
+    pdfium = _pdfium()
+    with _PDFIUM_LOCK:
+        document = pdfium.PdfDocument(data)
+        try:
+            page = document[index]
+            try:
+                width, height = page.get_size()
+                bitmap = page.render(scale=render_scale(width, height, max_side), grayscale=True)
+                try:
+                    return encode_grayscale_png(
+                        bitmap.buffer, bitmap.width, bitmap.height, bitmap.stride
+                    )
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+        finally:
+            document.close()
+
+
+def encode_grayscale_png(buffer: Any, width: int, height: int, stride: int) -> bytes:
+    """Encode 8-bit grayscale pixels, ``stride`` bytes per row, as a PNG file."""
+    raw = bytes(buffer)
+    rows = b"".join(b"\x00" + raw[row * stride : row * stride + width] for row in range(height))
+
+    def chunk(tag: bytes, body: bytes) -> bytes:
+        crc = zlib.crc32(tag + body) & 0xFFFFFFFF
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", crc)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)  # 8-bit grayscale
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows, 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+async def transcribe_page(model: Any, image: bytes) -> str:
+    """Ask the model to transcribe one page image."""
+    message = HumanMessage(
+        content=[
+            {"type": "text", "text": OCR_PROMPT},
+            {
+                "type": "image",
+                "base64": base64.b64encode(image).decode("ascii"),
+                "mime_type": "image/png",
+            },
+        ]
+    )
+    try:
+        response = await model.ainvoke([message])
+    except Exception as exc:
+        raise OcrUnavailableError(
+            f"the OCR model could not read a page image ({type(exc).__name__}: {exc}); "
+            "check that the model supports images"
+        ) from exc
+    return message_text(response)
+
+
+async def ocr_pages(model: Any, data: bytes, page_indexes: Sequence[int]) -> dict[int, str]:
+    """OCR the given pages one at a time, so only one page image is alive at once."""
+    recognized: dict[int, str] = {}
+    for index in page_indexes:
+        image = await asyncio.to_thread(render_page, data, index)
+        recognized[index] = await transcribe_page(model, image)
+        del image
+    return recognized
+
+
+def merge_pages(page_texts: Sequence[str], recognized: dict[int, str]) -> list[str]:
+    """Put OCR output back in place of the scanned pages, keeping the page order."""
+    return [recognized.get(index, text) for index, text in enumerate(page_texts)]

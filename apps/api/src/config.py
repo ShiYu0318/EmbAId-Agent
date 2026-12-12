@@ -88,6 +88,12 @@ class Settings(BaseSettings):
     retrieval_top_k: int = 6
     confidence_threshold: float = 0.35
     contextual_embedding_enabled: bool = True
+    # OCR for PDF pages without a text layer: a vision-capable chat model transcribes them.
+    # Empty provider and model reuse the project's chat model. Needs the 'ocr' extra.
+    ocr_enabled: bool = False
+    ocr_provider: str = ""
+    ocr_model: str = ""
+    ocr_max_pages: int = 50
     document_staleness_days: int = 180
 
     rate_limit_publishable: int = 20

@@ -608,6 +608,7 @@ pnpm --filter @embaid/dashboard dev
 ```bash
 uv sync --extra dev --extra rerank    # Cross-encoder 重排序（第一次使用時會下載模型）
 uv sync --extra dev --extra crawl     # 爬取大量使用 JavaScript 的網站時，用無頭瀏覽器補抓
+uv sync --extra dev --extra ocr       # 把掃描版 PDF 頁面轉成圖片供 OCR 使用（需設定 OCR_ENABLED=true）
 uv run playwright install chromium    # 加了 crawl 之後執行一次
 ```
 
@@ -773,6 +774,9 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `RERANK_PROVIDER` | `local`（上面的 Cross-encoder），或用 `cohere`／`jina` 的託管重排序 API，搭配 `COHERE_API_KEY`／`JINA_API_KEY`。託管版不用額外安裝，但每次提問的候選段落都會送到該服務。 |
 | `RERANK_API_MODEL` | 託管重排序使用的模型，預設為 `rerank-v3.5`（Cohere）或 `jina-reranker-v2-base-multilingual`（Jina）。 |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | 建立索引時由 LLM 為每段寫一句定位說明。檢索更準，但每段都要呼叫一次模型。 |
+| `OCR_ENABLED` | 用能讀圖的聊天模型辨識沒有文字層的 PDF 頁面（掃描檔），每頁呼叫一次模型。預設關閉，需要 `ocr` extra。關閉時，整份都是掃描頁的 PDF 會失敗並說明原因。 |
+| `OCR_PROVIDER`、`OCR_MODEL` | OCR 使用的聊天供應商與模型，留空就沿用專案的聊天模型。模型必須能讀圖，掃描頁會傳給該供應商。 |
+| `OCR_MAX_PAGES` | 一份文件最多 OCR 幾頁（預設 `50`），超過就失敗，避免模型費用失控。 |
 | `DOCUMENT_STALENESS_DAYS` | 文件超過多久視為過時並降低權重。 |
 
 ### 伺服器、安全與登入

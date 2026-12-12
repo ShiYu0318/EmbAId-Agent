@@ -1,4 +1,5 @@
 import io
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -44,6 +45,9 @@ class LoadedDocument:
     title: str
     text: str
     format: str
+    # PDFs only: the text of every page, and the indexes of pages without a text layer.
+    page_texts: tuple[str, ...] = ()
+    scanned_pages: tuple[int, ...] = ()
 
 
 def detect_format(filename: str | None = None, content_type: str | None = None) -> str:
@@ -73,11 +77,28 @@ def load_document(
     data: bytes,
     filename: str | None = None,
     content_type: str | None = None,
+    *,
+    allow_scanned: bool = False,
 ) -> LoadedDocument:
+    """Read an uploaded file into plain text.
+
+    A PDF whose pages all lack a text layer is rejected as scanned unless ``allow_scanned`` is
+    set, in which case the caller is expected to OCR ``scanned_pages``.
+    """
     document_format = detect_format(filename, content_type)
+    page_texts: tuple[str, ...] = ()
+    scanned_pages: tuple[int, ...] = ()
 
     if document_format == "pdf":
-        text, embedded_title = _read_pdf(data)
+        pages, embedded_title = _read_pdf(data)
+        page_texts = tuple(pages)
+        scanned_pages = tuple(index for index, page in enumerate(pages) if not page.strip())
+        if pages and len(scanned_pages) == len(pages) and not allow_scanned:
+            raise DocumentParseError(
+                f"none of the {len(pages)} page(s) has a text layer; this looks like a scanned "
+                "PDF, which needs OCR (set OCR_ENABLED=true with a vision-capable model)"
+            )
+        text = join_pages(pages)
     elif document_format == "docx":
         text, embedded_title = _read_docx(data), None
     else:
@@ -88,10 +109,16 @@ def load_document(
         title=_pick_title(embedded_title, filename, text),
         text=text,
         format=document_format,
+        page_texts=page_texts,
+        scanned_pages=scanned_pages,
     )
 
 
-def _read_pdf(data: bytes) -> tuple[str, str | None]:
+def join_pages(pages: Sequence[str]) -> str:
+    return _clean("\n\n".join(page for page in pages if page.strip()))
+
+
+def _read_pdf(data: bytes) -> tuple[list[str], str | None]:
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
 
@@ -109,7 +136,7 @@ def _read_pdf(data: bytes) -> tuple[str, str | None]:
     except Exception:
         title = None
 
-    return _clean("\n\n".join(page for page in pages if page.strip())), title
+    return pages, title
 
 
 def _read_docx(data: bytes) -> str:
