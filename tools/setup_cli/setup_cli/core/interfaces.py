@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -15,6 +16,21 @@ class ProviderAdapter(Protocol):
 
     def check_model(
         self, model: str, installed: list[str] | None, check_id: str, category: str
+    ) -> CheckResult: ...
+
+
+class ContextualProviderAdapter(Protocol):
+    """Opt-in contract for provider CLI probes under an injected environment.
+
+    The original ProviderAdapter stays unchanged. Adapters without this method
+    cannot safely inspect a CLI selected by an ExecutionContext.
+    """
+
+    def check_installation_in_context(
+        self,
+        required: bool,
+        environment: Mapping[str, str],
+        executable: Path | None,
     ) -> CheckResult: ...
 
 
