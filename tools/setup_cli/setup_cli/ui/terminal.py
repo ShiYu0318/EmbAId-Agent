@@ -1,10 +1,13 @@
-import re
-
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from setup_cli.core.models import DoctorReport, Status, sanitize_model_name
+from setup_cli.core.models import (
+    DoctorReport,
+    Status,
+    redact_text,
+    sanitize_model_name,
+)
 from setup_cli.locales import check_name, messages, status_label
 
 STYLE = {
@@ -18,13 +21,7 @@ STYLE = {
 
 def _safe_text(value: object) -> Text:
     # Rich Text bypasses markup parsing; control sequences are stripped before rendering.
-    cleaned = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", str(value))
-    cleaned = re.sub(
-        r"(?:/(?:Users|home|private|tmp|opt/homebrew|Applications|Library|Volumes|usr/local|var/folders)/[^\s]+|[A-Za-z]:\\(?:Users\\)?[^\s]+)",
-        "[local path omitted]",
-        cleaned,
-    )
-    return Text(cleaned)
+    return Text(redact_text(str(value)))
 
 
 def render_terminal(

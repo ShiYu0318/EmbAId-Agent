@@ -13,11 +13,22 @@ class Status(StrEnum):
     ERROR = "ERROR"
 
 
+LOCAL_PATH_PATTERN = re.compile(
+    r"(?:/(?:Users|home|private|tmp|opt/homebrew|Applications|Library|Volumes|usr/local|var/folders)/[^\s]+|(?:[A-Za-z]:[\\/]|\\\\)[^\s]+)"
+)
+
+
 def sanitize_model_name(value: str) -> str:
     """Redact absolute filesystem paths while preserving valid registry/model names."""
     if PurePosixPath(value).is_absolute() or PureWindowsPath(value).is_absolute():
         return "[local path omitted]"
     return value
+
+
+def redact_text(value: str) -> str:
+    """Strip terminal control characters and redact local Unix/Windows paths."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value)
+    return LOCAL_PATH_PATTERN.sub("[local path omitted]", cleaned)
 
 
 @dataclass(frozen=True)
@@ -50,12 +61,7 @@ class CheckResult:
             if isinstance(value, str):
                 if key == "model_name":
                     value = sanitize_model_name(value)
-                value = re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value)
-                result[key] = re.sub(
-                    r"(?:/(?:Users|home|private|tmp|opt/homebrew|Applications|Library|Volumes|usr/local|var/folders)/[^\s]+|[A-Za-z]:\\(?:Users\\)?[^\s]+)",
-                    "[local path omitted]",
-                    value,
-                )
+                result[key] = redact_text(value)
         return result
 
 

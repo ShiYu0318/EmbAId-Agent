@@ -4,26 +4,38 @@
 
 ### Scope and use
 
-The current diagnostic profile is macOS Apple Silicon, Local deployment, and Ollama. Other
-platforms are detected as outside the supported scope; CI tests on Windows and Linux validate
-platform-independent code only and do not claim support there. Python 3.13 or newer is required.
+The currently supported diagnostic profiles are:
+
+- **macOS Apple Silicon** (`Darwin`, `arm64`), Local deployment, and Ollama
+- **Native Windows 10 / Windows 11 (64-bit x64)** (`Windows`, `release` `10` or `11`, `AMD64` / `x86_64`, 64-bit Python), Local deployment, and Ollama
+
+Other platforms—including Linux, WSL (which reports `Linux` and is not treated as native Windows),
+macOS Intel, Windows 7/8/8.1, Windows Server, 32-bit Windows/Python, and Windows on ARM
+(`arm64`)—are detected as outside the supported scope. Linux CI tests validate platform-independent
+code only and do not claim Linux support. Python 3.13 or newer is required.
 
 Platform identification follows the `PlatformAdapter` contract in `setup_cli/core/interfaces.py`.
-The current selector uses the Darwin adapter on macOS and an explicit unsupported-platform adapter
-elsewhere. Adding a platform profile requires an adapter under `setup_cli/platforms/` and an update
-to `setup_cli/platforms/__init__.py`; this extension point does not itself provide Windows, Linux,
-or macOS Intel support. Tool commands and environment paths still need platform-specific validation.
+The selector uses `DarwinPlatformAdapter` on macOS, `WindowsPlatformAdapter` on native Windows, and
+`UnsupportedPlatformAdapter` elsewhere. Adding another platform profile requires an adapter under
+`setup_cli/platforms/` and an update to `setup_cli/platforms/__init__.py`.
 
-The Python version check prefers the interpreter in `apps/api/.venv`, matching the API dependency
-probe. It falls back to `python3` or `python` on `PATH` only when the API virtual environment is
-absent. An existing but unusable API environment is reported as an error rather than masked by a
-different Python. Doctor does not search for or download uv-managed Python installations.
+On Windows, `tool.homebrew` is preserved as part of the 17 stable diagnostic check IDs and is
+reported as `SKIPPED` (`required: false`) rather than `WARNING`, so it does not affect the exit
+code.
+
+The Python version check prefers the interpreter in `apps/api/.venv` (`bin/python` on Unix,
+`Scripts/python.exe` on Windows), matching the API dependency probe. It falls back to `PATH` only
+when the API virtual environment is absent (`python3` then `python` on Unix; `python`, `python3`,
+then Windows Python Launcher `py` on Windows, skipping uninstalled Microsoft Store App Execution
+Alias stubs when a real interpreter is available). An existing but unusable API environment is
+reported as an error rather than masked by a different Python. Doctor does not search for or
+download uv-managed Python installations.
 
 The Node.js, Python, and pnpm checks retain prerelease suffixes in detected versions. Prerelease
 builds do not satisfy the stable minimum or exact pnpm version requirement. Node.js version checks,
 the pnpm version check, and frontend dependency probes run with the resolved repository root as
-their working directory so project shims use the target project context; Corepack network access
-remains disabled.
+their working directory so project shims (including Windows `.cmd` wrappers resolved via `PATHEXT`)
+use the target project context; Corepack network access remains disabled.
 
 Prepare this standalone environment once from the repository root. It does not use the API virtual
 environment:
@@ -101,7 +113,8 @@ Example:
 
 ### Settings and known limits
 
-The doctor reads `apps/api/.env` and overlays the process environment using case-insensitive names.
+The doctor reads `apps/api/.env` (supporting both LF/CRLF line endings and optional UTF-8 BOM) and
+overlays the process environment using case-insensitive names.
 It checks the model/provider defaults declared in `apps/api/src/config.py` without importing the
 API or installing its dependencies. Its small read-only dotenv reader supports common `export`,
 quoted values, comments, and `${NAME}` / `${NAME:-default}` expansion. As in the API's dotenv
@@ -133,29 +146,42 @@ Run tests with the prepared environment:
 uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s tools/setup_cli/tests -v
 ```
 
-Windows/Linux CI exercises portable unit behavior only. Docker, cloud providers, other Ollama
-compatibility checks, service lifecycle, model inference, and complete RAG readiness are out of
-scope.
+Linux CI exercises portable unit behavior only. WSL, Windows on ARM, Windows Server, 32-bit
+Windows/Python, Docker, cloud providers, other Ollama compatibility checks, service lifecycle, model
+inference, and complete RAG readiness are out of scope.
 
 ## 繁體中文
 
 ### 支援範圍與執行方式
 
-目前診斷設定為 macOS Apple Silicon、本機部署與 Ollama。其他平台會被辨識為尚未支援；CI
-在 Windows 與 Linux 執行測試只驗證可攜的程式邏輯，不代表完整平台支援。需要 Python 3.13 以上。
+目前正式支援的診斷範圍為：
+
+- **macOS Apple Silicon**（`Darwin`、`arm64`）、本機部署與 Ollama
+- **原生 Windows 10 / Windows 11（64 位元 x64）**（`Windows`、版本 `10` 或 `11`、`AMD64` / `x86_64`、64 位元 Python）、本機部署與 Ollama
+
+其餘平台——包含 Linux、WSL（在 WSL 中回報為 `Linux`，不視為原生 Windows）、macOS Intel、
+Windows 7/8/8.1、Windows Server、32 位元 Windows/Python 與 Windows on ARM（`arm64`）——皆會
+被辨識為不在支援範圍內。Linux CI 僅驗證可攜的程式邏輯，不代表 Linux 平台支援。需要 Python 3.13 以上。
 
 平台辨識使用 `setup_cli/core/interfaces.py` 中的 `PlatformAdapter` 契約。目前選擇器在 macOS
-使用 Darwin adapter，其他系統則使用明確標示不支援的平台 adapter。新增平台設定時，需在
-`setup_cli/platforms/` 新增 adapter，並更新 `setup_cli/platforms/__init__.py` 的選擇器；這個擴充點
-本身不代表已支援 Windows、Linux 或 macOS Intel。工具命令與環境路徑仍需逐平台驗證。
+使用 `DarwinPlatformAdapter`，在原生 Windows 使用 `WindowsPlatformAdapter`，其他系統則使用
+`UnsupportedPlatformAdapter`。新增其他平台設定時，需在 `setup_cli/platforms/` 新增 adapter 並
+更新 `setup_cli/platforms/__init__.py`。
 
-Python 版本檢查會優先使用 `apps/api/.venv` 內的解譯器，與 API 依賴探測使用相同環境。只有 API
-虛擬環境不存在時，才回退到 PATH 中的 `python3` 或 `python`。若虛擬環境存在但無法使用，Doctor
-會回報錯誤，不會用其他 Python 掩蓋問題。Doctor 不搜尋或下載 uv 管理的 Python 安裝。
+在 Windows 上，`tool.homebrew` 會保留在既有的 17 個穩定 Check ID 中，並回報為 `SKIPPED`
+（`required: false`）而非 `WARNING`，不影響 Exit Code。
+
+Python 版本檢查會優先使用 `apps/api/.venv` 內的解譯器（Unix 為 `bin/python`、Windows 為
+`Scripts/python.exe`），與 API 依賴探測使用相同環境。只有 API 虛擬環境不存在時，才回退到
+PATH（Unix 為 `python3` / `python`；Windows 依序為 `python`、`python3`、Windows Python
+Launcher `py`，並在有可用解譯器時避開未安裝的 Microsoft Store App Execution Alias 佔位檔）。
+若虛擬環境存在但無法使用，Doctor 會回報錯誤，不會用其他 Python 掩蓋問題。Doctor 不搜尋或下載
+uv 管理的 Python 安裝。
 
 Node.js、Python 與 pnpm 診斷會保留偵測版本中的 prerelease 後綴；prerelease 不符合正式版最低
 需求或 pnpm 的精確版本要求。Node.js 版本、pnpm 版本及前端依賴探測會以解析後的 repository root
-作為工作目錄，使專案 shim 依目標專案環境執行；Corepack 網路存取仍維持停用。
+作為工作目錄，使專案 shim（包含 Windows 透過 `PATHEXT` 解析的 `.cmd` 包裝器）依目標專案環境執
+行；Corepack 網路存取仍維持停用。
 
 在 repository 根目錄建立獨立的 Doctor 環境；它不會使用 API 虛擬環境：
 
@@ -224,7 +250,7 @@ JSON 包含 `schema_version`、`platform`、`checks`、`summary` 與計算後的
 
 ### 設定解析與已知限制
 
-Doctor 讀取 `apps/api/.env`，並以不區分大小寫的環境變數覆寫檔案值。它參照
+Doctor 讀取 `apps/api/.env`（相容 LF/CRLF 換行與選用的 UTF-8 BOM），並以不區分大小寫的環境變數覆寫檔案值。它參照
 `apps/api/src/config.py` 中的模型與 provider 預設值，不匯入 API，也不安裝 API 依賴。唯讀 dotenv
 解析器支援常見的 `export`、引號、註解與 `${NAME}`、`${NAME:-default}` 插值。與 API dotenv
 解析器相同，單獨的 `$NAME` 不會展開；已定義但為空的變數也會維持空值，不套用 fallback。對已知 API
@@ -250,5 +276,5 @@ Ollama URL 僅接受 HTTP(S) loopback，停用 proxy 並拒絕 redirect。模型
 uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s tools/setup_cli/tests -v
 ```
 
-Windows/Linux CI 只驗證可攜的單元測試。Docker、雲端 provider、完整 Ollama 相容性、服務生命週期、
-模型推論與完整 RAG 就緒狀態均不在本階段範圍。
+Linux CI 只驗證可攜的單元測試。WSL、Windows on ARM、Windows Server、32 位元 Windows/Python、
+Docker、雲端 provider、完整 Ollama 相容性、服務生命週期、模型推論與完整 RAG 就緒狀態均不在本階段範圍。
