@@ -65,6 +65,10 @@ def _api_venv_layout(root: Path) -> tuple[Path, Path]:
 
 
 class VersionTests(unittest.TestCase):
+    @unittest.skipUnless(
+        os.name == "posix",
+        "simulates macOS /usr/bin and CommandLineTools POSIX path semantics",
+    )
     def test_apple_python_shim_requires_read_only_developer_directory_probe(self):
         from setup_cli.core.commands import CommandResult
 

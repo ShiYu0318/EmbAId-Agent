@@ -6,8 +6,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
+from setup_cli.core.commands import CommandResult
 from setup_cli.core.models import CheckResult, DoctorReport, Status
 from setup_cli.installation.command import InstallCommandResult
 from setup_cli.installation.context import (
@@ -120,6 +122,19 @@ def action(action_id: str, kind: ActionType, **params: str) -> InstallAction:
 
 
 class MacOSInstallerTests(unittest.TestCase):
+    def setUp(self):
+        # These adapter unit tests exercise controlled macOS actions on any
+        # host; the executor's real unsupported-host gate is tested separately.
+        self._host_patches = (
+            patch(
+                "setup_cli.installation.macos.platform",
+                SimpleNamespace(system=lambda: "Darwin", machine=lambda: "arm64"),
+            ),
+        )
+        for patcher in self._host_patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_bootstrap_not_ready_returns_failed_without_false_readiness_evidence(
         self,
     ):
@@ -195,11 +210,17 @@ class MacOSInstallerTests(unittest.TestCase):
             )
             with (
                 patch(
-                    "setup_cli.installation.executor.platform.system",
+                    "setup_cli.installation.executor.platform",
+                    SimpleNamespace(
+                        system=lambda: "Darwin", machine=lambda: "arm64"
+                    ),
+                ),
+                patch(
+                    "setup_cli.installation.macos.platform.system",
                     return_value="Darwin",
                 ),
                 patch(
-                    "setup_cli.installation.executor.platform.machine",
+                    "setup_cli.installation.macos.platform.machine",
                     return_value="arm64",
                 ),
             ):
@@ -291,6 +312,10 @@ class MacOSInstallerTests(unittest.TestCase):
             )
         )
 
+    @unittest.skipUnless(
+        os.name == "posix",
+        "Homebrew formula fixture requires POSIX absolute paths and symlinks",
+    )
     def test_node_install_uses_brew_then_verifies_and_hands_off_path(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -357,6 +382,14 @@ class MacOSInstallerTests(unittest.TestCase):
             )
             with (
                 patch(
+                    "setup_cli.installation.executor.platform.system",
+                    return_value="Darwin",
+                ),
+                patch(
+                    "setup_cli.installation.executor.platform.machine",
+                    return_value="arm64",
+                ),
+                patch(
                     "setup_cli.installation.macos._find_executable",
                     return_value=node,
                 ),
@@ -383,6 +416,13 @@ class MacOSInstallerTests(unittest.TestCase):
             self.assertEqual(runner.calls, [])
             self.assertEqual(result.context_update.executable, node)
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "pnpm install requires POSIX O_NOFOLLOW, geteuid and private-mode file leases",
+    )
     def test_pnpm_install_is_isolated_and_uses_exact_repository_pin(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -429,6 +469,13 @@ class MacOSInstallerTests(unittest.TestCase):
                 str(result.context_update.executable).startswith(str(root / ".setup"))
             )
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "pnpm install requires POSIX O_NOFOLLOW, geteuid and private-mode file leases",
+    )
     def test_actual_missing_pnpm_probe_enters_authorized_local_install(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -482,6 +529,13 @@ class MacOSInstallerTests(unittest.TestCase):
             self.assertIn("install", runner.calls[0][1])
             self.assertEqual(runner.calls[0][0], node)
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "pnpm install requires POSIX O_NOFOLLOW, geteuid and private-mode file leases",
+    )
     def test_incompatible_local_pnpm_enters_pinned_install_and_revalidates(
         self,
     ) -> None:
@@ -524,18 +578,35 @@ class MacOSInstallerTests(unittest.TestCase):
             pnpm = self.write_local_pnpm(root)
             before = (pnpm.read_bytes(), pnpm.stat().st_mode, pnpm.stat().st_mtime_ns)
             runner = FakeCommandRunner()
-            result = MacOSInstallerAdapter(runner=runner).execute(
-                action(
-                    "pnpm.install",
-                    ActionType.INSTALL,
-                    required_version="==10.33.0",
+            real_access = os.access
+
+            def fixture_access(path, mode):
+                if Path(path) == pnpm and mode == os.X_OK:
+                    return True
+                return real_access(path, mode)
+
+            with (
+                patch(
+                    "setup_cli.installation.macos.os.access",
+                    side_effect=fixture_access,
                 ),
-                ExecutionContext(root, node_path=node),
-                cancellation=CancellationToken(),
-                prior_results=(),
-                owned_resources=(),
-                register_owned_resource=lambda _handle: None,
-            )
+                patch(
+                    "setup_cli.deployments.local.run_command",
+                    return_value=CommandResult("node pnpm --version", 0, "10.33.0\n"),
+                ),
+            ):
+                result = MacOSInstallerAdapter(runner=runner).execute(
+                    action(
+                        "pnpm.install",
+                        ActionType.INSTALL,
+                        required_version="==10.33.0",
+                    ),
+                    ExecutionContext(root, node_path=node),
+                    cancellation=CancellationToken(),
+                    prior_results=(),
+                    owned_resources=(),
+                    register_owned_resource=lambda _handle: None,
+                )
             self.assertEqual(result.status, ActionStatus.SUCCESS)
             self.assertEqual(result.context_update.executable, pnpm)
             self.assertEqual(runner.calls, [])
@@ -543,14 +614,24 @@ class MacOSInstallerTests(unittest.TestCase):
                 (pnpm.read_bytes(), pnpm.stat().st_mode, pnpm.stat().st_mtime_ns),
                 before,
             )
-            reused = MacOSInstallerAdapter(runner=runner).execute(
-                action("pnpm.reuse", ActionType.REUSE, required_version="==10.33.0"),
-                ExecutionContext(root, node_path=node),
-                cancellation=CancellationToken(),
-                prior_results=(),
-                owned_resources=(),
-                register_owned_resource=lambda _handle: None,
-            )
+            with (
+                patch(
+                    "setup_cli.installation.macos.os.access",
+                    side_effect=fixture_access,
+                ),
+                patch(
+                    "setup_cli.deployments.local.run_command",
+                    return_value=CommandResult("node pnpm --version", 0, "10.33.0\n"),
+                ),
+            ):
+                reused = MacOSInstallerAdapter(runner=runner).execute(
+                    action("pnpm.reuse", ActionType.REUSE, required_version="==10.33.0"),
+                    ExecutionContext(root, node_path=node),
+                    cancellation=CancellationToken(),
+                    prior_results=(),
+                    owned_resources=(),
+                    register_owned_resource=lambda _handle: None,
+                )
             self.assertEqual(reused.status, ActionStatus.SUCCESS)
             self.assertEqual(reused.context_update.executable, pnpm)
             self.assertEqual(runner.calls, [])
@@ -1551,6 +1632,12 @@ class MacOSInstallerTests(unittest.TestCase):
                 planning_fingerprint(planned, context), True, approvals
             )
             with (
+                patch(
+                    "setup_cli.installation.executor.platform",
+                    SimpleNamespace(
+                        system=lambda: "Darwin", machine=lambda: "arm64"
+                    ),
+                ),
                 patch(
                     "setup_cli.installation.macos._find_executable",
                     side_effect=lambda name, _ctx: node if name == "node" else pnpm,

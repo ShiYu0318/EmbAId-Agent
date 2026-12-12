@@ -371,6 +371,34 @@ def _path_exists_or_symlink(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
 
+_API_VENV_FRAMEWORK_HOME_CODE = """
+def verified_framework_home_link(home, base_resolved, base_name, version):
+    # Require the executable to be directly inside the versioned Framework
+    # bin directory; a matching path fragment deeper in a path is not proof.
+    binary_dir = base_resolved.parent
+    version_dir = binary_dir.parent
+    versions_dir = version_dir.parent
+    framework_dir = versions_dir.parent
+    if (
+        binary_dir.name != "bin"
+        or version_dir.name != version
+        or versions_dir.name != "Versions"
+        or framework_dir.name != "Python.framework"
+    ):
+        return False
+    candidate = home / base_name
+    try:
+        return (
+            not home.is_symlink()
+            and candidate.is_symlink()
+            and candidate.is_file()
+            and os.path.samefile(candidate, base_resolved)
+        )
+    except OSError:
+        return False
+"""
+
+
 _API_VENV_IDENTITY_CODE = """
 import os, pathlib, sys
 venv = pathlib.Path(sys.argv[1])
@@ -387,19 +415,62 @@ try:
     home = pathlib.Path(home_value)
     norm = lambda path: os.path.normcase(os.path.abspath(os.fspath(path)))
     reported = pathlib.Path(sys.executable)
-    within = os.path.commonpath((norm(reported), norm(venv))) == norm(venv)
+    resolved_venv = venv.resolve(strict=True)
+    reported_prefix = pathlib.Path(sys.prefix).resolve(strict=True)
+    base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
+    reported_identity_path = reported.parent.resolve(strict=True) / reported.name
+    within = (
+        os.path.commonpath((norm(reported_identity_path), norm(resolved_venv)))
+        == norm(resolved_venv)
+    )
+    # Python 3.13 applies venv prefixes in site initialization; with -S the
+    # prefix intentionally remains the base prefix. In that isolated mode,
+    # the selected executable's verified in-venv entry is the prefix evidence.
+    prefix_matches = (
+        within
+        if sys.flags.no_site
+        else norm(reported_prefix) == norm(resolved_venv)
+    )
+    base_resolved = base.resolve(strict=True) if base is not None else None
+    framework_home_matches = (
+        base_resolved is not None
+        and base is not None
+        and verified_framework_home_link(
+            home,
+            base_resolved,
+            base.name,
+            f"{sys.version_info.major}.{sys.version_info.minor}",
+        )
+    )
+    # Normalize parent aliases (such as macOS /var -> /private/var), but keep
+    # the executable entry name. samefile() alone accepts another venv entry
+    # that happens to resolve to the same base binary.
+    reported_entry = reported.parent.resolve(strict=True) / reported.name
+    expected_entry = expected.parent.resolve(strict=True) / expected.name
+    reported_matches = norm(reported_entry) == norm(expected_entry)
     identity_valid = (
-        norm(reported) == norm(expected)
+        reported_matches
         and within
+        and prefix_matches
+        and os.path.commonpath((norm(base_prefix), norm(resolved_venv)))
+        != norm(resolved_venv)
         and base is not None
         and base.is_file()
-        and os.path.commonpath((norm(base), norm(venv))) != norm(venv)
+        and os.path.commonpath((norm(base_resolved), norm(resolved_venv)))
+        != norm(resolved_venv)
         and home.is_dir()
-        and os.path.samefile(home, base.parent)
+        and (
+            os.path.samefile(home, base.parent) or framework_home_matches
+        )
     )
-except (OSError, StopIteration, ValueError):
+except (OSError, StopIteration, ValueError, IndexError):
     identity_valid = False
 """
+_API_VENV_IDENTITY_CODE = _API_VENV_IDENTITY_CODE.replace(
+    "import os, pathlib, sys\n",
+    "import os, pathlib, sys\n" + _API_VENV_FRAMEWORK_HOME_CODE,
+    1,
+)
 
 _BASE_PYTHON_IDENTITY_CODE = """
 import os, pathlib, platform, sys
@@ -410,7 +481,14 @@ base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
 api_venv = pathlib.Path(sys.argv[2])
 cli_venv = pathlib.Path(sys.argv[3])
 norm = lambda path: os.path.normcase(os.path.abspath(os.fspath(path)))
-within = lambda path, parent: os.path.commonpath((norm(path), norm(parent))) == norm(parent)
+def within(path, parent):
+    try:
+        return os.path.commonpath((norm(path), norm(parent))) == norm(parent)
+    except ValueError:
+        # On Windows, paths on different drives have no common path and cannot
+        # be descendants of one another. Treat that relation as false while
+        # retaining the executable and prefix identity checks below.
+        return False
 is_arm = sys.platform != "darwin" or platform.machine().lower() in ("arm64", "aarch64")
 valid = (
     norm(reported) == norm(expected)

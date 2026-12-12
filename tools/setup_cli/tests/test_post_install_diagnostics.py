@@ -3,9 +3,13 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
+import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from rich.console import Console
@@ -27,6 +31,7 @@ from setup_cli.installation.executor import (
 )
 from setup_cli.installation.macos import (
     MacOSInstallerAdapter,
+    _find_brew,
     _formula_prefix_valid,
     _inspect_tool,
     _post_install_diagnostic,
@@ -64,6 +69,18 @@ def _write_executable(path: Path, body: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
     path.chmod(0o700)
+
+
+def _brew_executable(homebrew: Path) -> Path:
+    """Use a Windows-discoverable suffix for the synthetic command fixture."""
+    return homebrew / "bin" / ("brew.exe" if os.name == "nt" else "brew")
+
+
+def _posix_homebrew_formula_test(test):
+    return unittest.skipUnless(
+        os.name == "posix",
+        "Homebrew formula fixture requires POSIX paths, executable scripts and symlinks",
+    )(test)
 
 
 def _node_install_action() -> InstallAction:
@@ -137,6 +154,53 @@ class _FormulaRunner:
 
 
 class PostInstallDiagnosticsTests(unittest.TestCase):
+    def setUp(self):
+        # This module validates adapter diagnostics with synthetic tools and
+        # runners; host support is tested at the executor/platform boundary.
+        patcher = patch(
+            "setup_cli.installation.macos.platform",
+            SimpleNamespace(system=lambda: "Darwin", machine=lambda: "arm64"),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        probe_patcher = patch(
+            "setup_cli.deployments.local.run_command",
+            side_effect=self._run_script_probe_fixture,
+        )
+        probe_patcher.start()
+        self.addCleanup(probe_patcher.stop)
+
+    @staticmethod
+    def _run_script_probe_fixture(command, **kwargs):
+        """Interpret only the tiny echo/printf fixtures without a POSIX shell."""
+        executable = Path(command[0])
+        if not executable.is_absolute():
+            environment = kwargs.get("env") or os.environ
+            path_value = next(
+                (value for key, value in environment.items() if key.lower() == "path"),
+                None,
+            )
+            selected = shutil.which(command[0], path=path_value)
+            if selected is None:
+                return CommandResult(str(command[0]), None, error="not_found")
+            executable = Path(selected)
+        try:
+            source = executable.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return CommandResult(str(command[0]), None, error="not_found")
+        exit_match = re.search(r"(?m)^\s*exit\s+(\d+)\s*$", source)
+        if exit_match:
+            return CommandResult(str(command[0]), int(exit_match.group(1)))
+        output_parts = []
+        for match in re.finditer(r"(?:printf|echo)\s+(['\"])(.*?)\1", source):
+            output_parts.append(match.group(2).replace("\\n", "\n"))
+            if match.group(0).lstrip().startswith("echo"):
+                output_parts.append("\n")
+        if not output_parts:
+            return CommandResult(str(command[0]), 1)
+        return CommandResult(str(command[0]), 0, "".join(output_parts))
+
     @staticmethod
     def _repo(root: Path) -> None:
         (root / "package.json").write_text(
@@ -156,6 +220,16 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
             encoding="utf-8",
         )
         (root / ".nvmrc").write_text("22\n", encoding="utf-8")
+
+    def test_fake_homebrew_discovery_uses_host_executable_suffix(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            homebrew = root / "homebrew"
+            brew = _brew_executable(homebrew)
+            _write_executable(brew, "printf 'Homebrew 7.0.20\\n'")
+            context = ExecutionContext(root, path_entries=(brew.parent,))
+            with patch.dict(os.environ, {"PATH": str(brew.parent)}):
+                self.assertEqual(_find_brew(context), brew.absolute())
 
     def _execute_install(
         self, root: Path, homebrew: Path, action: InstallAction, runner: _FormulaRunner
@@ -180,7 +254,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
             homebrew = Path(temporary) / "homebrew"
             formula = "node@22" if tool == "node" else "ollama"
             binary = tool
-            _write_executable(homebrew / "bin" / "brew", "printf 'Homebrew 7.0.20\\n'")
+            _write_executable(_brew_executable(homebrew), "printf 'Homebrew 7.0.20\\n'")
             runner = _FormulaRunner(homebrew, formula, binary, body, file_state)
             if prefix_in_cellar:
                 runner.prefix = homebrew / "Cellar" / formula / runner.cellar_version
@@ -202,6 +276,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
                 )
             return result, runner, homebrew
 
+    @_posix_homebrew_formula_test
     def test_node_install_uses_real_opt_cellar_and_bin_links(self):
         result, runner, homebrew = self._formula_case("node", "printf 'v22.24.0\\n'")
         self.assertEqual(
@@ -215,6 +290,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
         self.assertEqual(len(runner.created_symlinks), 2)
         self.assertEqual(runner.calls[0][1], ("install", "node@22"))
 
+    @_posix_homebrew_formula_test
     def test_node_handoff_is_executor_valid_and_doctor_rediscovers_path_link(self):
         with tempfile.TemporaryDirectory() as temporary:
             temporary_root = Path(temporary)
@@ -222,7 +298,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
             root.mkdir()
             self._repo(root)
             homebrew = temporary_root / "homebrew"
-            _write_executable(homebrew / "bin" / "brew", "printf 'Homebrew 7.0.20\\n'")
+            _write_executable(_brew_executable(homebrew), "printf 'Homebrew 7.0.20\\n'")
             runner = _FormulaRunner(homebrew, "node@22", "node", "printf 'v22.24.0\\n'")
             context = ExecutionContext(root, path_entries=(homebrew / "bin",))
             action = _node_install_action()
@@ -272,9 +348,10 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
                     root, execution_context=discovered_context
                 )
             node = next(item for item in checks if item.check_id == "tool.node")
-            self.assertEqual(node.status, Status.PASS)
+            self.assertEqual(node.status, Status.PASS, node)
             self.assertEqual(node.detected_version, "22.24.0")
 
+    @_posix_homebrew_formula_test
     def test_executor_preserves_real_install_handoff_and_failure_diagnostics(self):
         from tools.setup_cli.tests.test_installation_executor import (
             doctor_report,
@@ -296,7 +373,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
                 self._repo(root)
                 homebrew = Path(temp) / "homebrew"
                 _write_executable(
-                    homebrew / "bin" / "brew", "printf 'Homebrew 7.0.20\\n'"
+                    _brew_executable(homebrew), "printf 'Homebrew 7.0.20\\n'"
                 )
                 runner = _FormulaRunner(homebrew, "node@22", "node", probe_body)
                 context = ExecutionContext(root, path_entries=(homebrew / "bin",))
@@ -515,6 +592,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
                         )
                     )
 
+    @_posix_homebrew_formula_test
     def test_ollama_install_uses_real_opt_cellar_and_bin_links(self):
         result, _runner, homebrew = self._formula_case(
             "ollama", "printf 'ollama version is 0.40.21\\n'"
@@ -525,6 +603,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
             homebrew / "opt" / "ollama" / "bin" / "ollama",
         )
 
+    @_posix_homebrew_formula_test
     def test_ollama_install_accepts_brew_cellar_prefix(self):
         result, _runner, homebrew = self._formula_case(
             "ollama", "printf 'ollama version is 0.40.21\\n'", prefix_in_cellar=True
@@ -535,6 +614,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
             homebrew / "Cellar" / "ollama" / "0.40.21" / "bin" / "ollama",
         )
 
+    @_posix_homebrew_formula_test
     def test_ollama_install_accepts_server_warning_split_from_version(self):
         result, _runner, _homebrew = self._formula_case(
             "ollama",
@@ -558,6 +638,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
                 self.assertTrue(_formula_prefix_valid(cellar, "ollama"))
                 self.assertFalse(_formula_prefix_valid(root / "outside", "ollama"))
 
+    @_posix_homebrew_formula_test
     def test_unsafe_or_missing_formula_executable_fails_before_update(self):
         for body, file_state, expected_reason in (
             (
@@ -586,6 +667,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
                     result.post_install_diagnostic.failure_reason, expected_reason
                 )
 
+    @_posix_homebrew_formula_test
     def test_external_formula_binary_symlink_is_rejected(self):
         result, _runner, _homebrew = self._formula_case(
             "node", "printf 'v22.24.0\\n'", file_state="unsafe_link"
@@ -594,6 +676,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
         self.assertEqual(result.error_code, "installer.install_path_invalid")
         self.assertIsNone(result.context_update)
 
+    @_posix_homebrew_formula_test
     def test_uv_and_api_python_validation_failures_keep_primary_error(self):
         cases = (
             (
@@ -622,7 +705,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
                 self._repo(root)
                 homebrew = Path(temp) / "homebrew"
                 _write_executable(
-                    homebrew / "bin" / "brew", "printf 'Homebrew 7.0.20\\n'"
+                    _brew_executable(homebrew), "printf 'Homebrew 7.0.20\\n'"
                 )
                 runner = _FormulaRunner(homebrew, formula, binary, body)
                 action = InstallAction(
@@ -654,6 +737,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(result.satisfied_check_ids, ())
                 self.assertIsNone(result.post_install_diagnostic)
 
+    @_posix_homebrew_formula_test
     def test_diagnostic_builder_exception_does_not_mask_install_failure(self):
         with patch(
             "setup_cli.installation.macos._post_install_diagnostic",
@@ -666,6 +750,7 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
         self.assertIsNone(result.post_install_diagnostic)
         self.assertNotIn("synthetic-secret-output", repr(result))
 
+    @_posix_homebrew_formula_test
     def test_node_preferred_major_mismatch_is_diagnosed(self):
         result, _runner, _homebrew = self._formula_case("node", "printf 'v20.18.0\\n'")
         self.assertEqual(result.status, ActionStatus.FAILED)
@@ -759,15 +844,14 @@ class PostInstallDiagnosticsTests(unittest.TestCase):
 
     def test_bounded_command_runner_reports_truncated_streams(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            executable = root / "emit"
-            _write_executable(
-                executable,
-                'i=0; while [ "$i" -lt 1600 ]; do printf x; '
-                "i=$((i + 1)); done; printf '\\n'; "
-                "printf 'ollama version is 0.40.21\\n' >&2",
+            source = (
+                "import sys; "
+                "sys.stdout.write('x' * 1600 + '\\n'); "
+                "sys.stderr.write('ollama version is 0.40.21\\n')"
             )
-            result = run_command([str(executable)], env={"PATH": "/bin"})
+            result = run_command(
+                [sys.executable, "-B", "-c", source], env=dict(os.environ)
+            )
         self.assertEqual(result.returncode, 0)
         self.assertTrue(result.stdout_truncated)
         self.assertFalse(result.stderr_truncated)

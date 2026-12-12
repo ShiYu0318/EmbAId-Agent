@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import fcntl
 import hashlib
 import json
 import os
-import pty
+import secrets
 import select
 import shlex
 import shutil
@@ -12,15 +11,39 @@ import signal
 import stat
 import subprocess
 import sys
-import sysconfig
 import tarfile
 import tempfile
-import termios
 import time
 import unittest
+import weakref
 from pathlib import Path
+from unittest.mock import patch
 
 from setup_cli.installation.context import ExecutionContext
+
+try:
+    import fcntl
+    import pty
+    import termios
+except ImportError:
+    fcntl = None
+    pty = None
+    termios = None
+
+POSIX_BOOTSTRAP_HARNESS_AVAILABLE = (
+    os.name == "posix"
+    and fcntl is not None
+    and termios is not None
+    and Path("/bin/bash").is_file()
+)
+MACOS_BOOTSTRAP_CONTRACT_AVAILABLE = sys.platform == "darwin"
+
+
+def macos_bootstrap_contract(test):
+    return unittest.skipUnless(
+        MACOS_BOOTSTRAP_CONTRACT_AVAILABLE,
+        "Bootstrap install integration relies on macOS ARM64 preflight and BSD stat identity semantics",
+    )(test)
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = REPOSITORY_ROOT / "tools" / "setup_cli" / "setup.sh"
@@ -32,30 +55,585 @@ def _attach_test_tty(fd: int) -> None:
     os.tcsetpgrp(fd, os.getpgrp())
 
 
-def _terminate_test_group(process: subprocess.Popen) -> None:
-    """Best-effort bounded cleanup that never masks the test's original error."""
+def _process_group_exists(process_group_id: int) -> bool:
     try:
-        if process.poll() is None:
+        os.killpg(process_group_id, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _owned_child_group(
+    marker: Path,
+    executable: Path,
+    bootstrap: subprocess.Popen,
+    expected_token: str,
+):
+    """Validate a controlled fixture child before allowing group cleanup."""
+    try:
+        marker_stat = marker.lstat()
+        if not stat.S_ISREG(marker_stat.st_mode) or marker_stat.st_uid != os.getuid():
+            raise ValueError("marker is not a private regular test file")
+        child_text = marker.read_text(encoding="ascii").strip().split(":")
+        if len(child_text) != 3 or child_text[2] != expected_token:
+            raise ValueError("marker does not contain this test's ownership token")
+        child_pid, declared_group = map(int, child_text[:2])
+        process_group_id = os.getpgid(child_pid)
+        if (
+            child_pid <= 1
+            or process_group_id != child_pid
+            or declared_group != child_pid
+        ):
+            raise ValueError("marker does not identify a session group leader")
+        if process_group_id == os.getpgid(bootstrap.pid):
+            raise ValueError("marker identifies the Bootstrap process group")
+        executable_stat = executable.stat()
+        if not stat.S_ISREG(executable_stat.st_mode) or not os.access(
+            executable, os.X_OK
+        ):
+            raise ValueError(
+                "controlled fixture executable is not a regular executable"
+            )
+        return child_pid, process_group_id
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise AssertionError(
+            "controlled child ownership could not be verified"
+        ) from error
+
+
+def _terminate_owned_child_group(owner) -> None:
+    """Bounded fallback cleanup, called only after fixture ownership proof."""
+    if owner is None:
+        return
+    _, process_group_id = owner
+    if not _process_group_exists(process_group_id):
+        return
+    os.killpg(process_group_id, signal.SIGTERM)
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline and _process_group_exists(process_group_id):
+        time.sleep(0.01)
+    if _process_group_exists(process_group_id):
+        os.killpg(process_group_id, signal.SIGKILL)
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline and _process_group_exists(process_group_id):
+            time.sleep(0.01)
+    if _process_group_exists(process_group_id):
+        raise RuntimeError("owned fixture process group cleanup was not confirmed")
+
+
+_TEST_GROUP_CLEANUP_RESULTS: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def _terminate_test_group(process: subprocess.Popen) -> None:
+    """Terminate this PTY-owned group and require the direct child to be reaped."""
+    previous = _TEST_GROUP_CLEANUP_RESULTS.get(process, ...)
+    if previous is None:
+        return
+    if previous is not ...:
+        raise RuntimeError(f"PTY group cleanup previously failed ({previous})")
+    _TEST_GROUP_CLEANUP_RESULTS[process] = "in_progress"
+    try:
+        _terminate_test_group_once(process)
+    except BaseException as error:
+        _TEST_GROUP_CLEANUP_RESULTS[process] = type(error).__name__
+        raise
+    else:
+        _TEST_GROUP_CLEANUP_RESULTS[process] = None
+
+
+def _terminate_test_group_once(process: subprocess.Popen) -> None:
+    """Perform the one permitted signal pass for this Popen-owned group."""
+    process_group_id = process.pid
+    cleanup_errors = []
+    try:
+        group_exists = _process_group_exists(process_group_id)
+    except OSError as error:
+        cleanup_errors.append(type(error).__name__)
+        group_exists = False
+    if group_exists:
+        try:
+            os.killpg(process_group_id, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        except OSError as error:
+            cleanup_errors.append(type(error).__name__)
+            if process.poll() is None:
+                try:
+                    process.terminate()
+                except OSError as terminate_error:
+                    cleanup_errors.append(type(terminate_error).__name__)
+    try:
+        process.wait(timeout=1)
+    except subprocess.TimeoutExpired:
+        try:
+            group_exists = _process_group_exists(process_group_id)
+        except OSError as error:
+            cleanup_errors.append(type(error).__name__)
+            group_exists = False
+        if group_exists:
             try:
-                os.killpg(process.pid, signal.SIGTERM)
+                os.killpg(process_group_id, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            except OSError as error:
+                cleanup_errors.append(type(error).__name__)
+        if process.poll() is None:
             try:
-                process.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                process.kill()
+            except OSError as error:
+                cleanup_errors.append(type(error).__name__)
         try:
             process.wait(timeout=1)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                "PTY test child could not be reaped after SIGKILL"
+            ) from error
+
+    deadline = time.monotonic() + 1
+    while time.monotonic() < deadline:
+        try:
+            group_exists = _process_group_exists(process_group_id)
+        except OSError as error:
+            cleanup_errors.append(type(error).__name__)
+            group_exists = False
+            break
+        if not group_exists:
+            break
+        time.sleep(0.01)
+    try:
+        group_exists = _process_group_exists(process_group_id)
+    except OSError as error:
+        cleanup_errors.append(type(error).__name__)
+        group_exists = False
+    if group_exists:
+        try:
+            os.killpg(process_group_id, signal.SIGKILL)
+        except ProcessLookupError:
             pass
+        except OSError as error:
+            cleanup_errors.append(type(error).__name__)
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            try:
+                group_exists = _process_group_exists(process_group_id)
+            except OSError as error:
+                cleanup_errors.append(type(error).__name__)
+                group_exists = False
+                break
+            if not group_exists:
+                break
+            time.sleep(0.01)
+    try:
+        group_exists = _process_group_exists(process_group_id)
+    except OSError as error:
+        cleanup_errors.append(type(error).__name__)
+        group_exists = False
+    if process.returncode is None:
+        cleanup_errors.append("direct_child_not_reaped")
+    if group_exists:
+        cleanup_errors.append("owned_group_remains")
+    if cleanup_errors:
+        details = ",".join(dict.fromkeys(cleanup_errors))
+        raise RuntimeError(f"PTY test cleanup could not be confirmed ({details})")
+
+
+def _cleanup_test_group_preserving_error(process: subprocess.Popen) -> None:
+    active_error = sys.exc_info()[1]
+    previous = _TEST_GROUP_CLEANUP_RESULTS.get(process, ...)
+    if previous is not ... and previous is not None:
+        message = f"PTY cleanup previously failed ({previous})"
+        if active_error is None:
+            raise RuntimeError(message)
+        active_error.add_note(message)
+        return
+    try:
+        _terminate_test_group(process)
+    except BaseException as cleanup_error:
+        if active_error is None:
+            raise
+        active_error.add_note(f"PTY cleanup also failed: {cleanup_error}")
+
+
+def _start_tty_process(
+    script: Path, arguments: list[str], env: dict[str, str]
+) -> tuple[subprocess.Popen, int]:
+    master, slave = pty.openpty()
+    try:
+        process = subprocess.Popen(
+            ["/bin/bash", str(script), *arguments],
+            cwd=script.parent,
+            env=env,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            start_new_session=True,
+            preexec_fn=lambda: _attach_test_tty(slave),  # noqa: PLW1509
+            close_fds=True,
+        )
+    except BaseException:
+        for descriptor in (slave, master):
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+        raise
+    try:
+        os.close(slave)
+        os.set_blocking(master, False)
+    except BaseException as start_error:
+        try:
+            _terminate_test_group(process)
+        except BaseException as cleanup_error:  # noqa: BLE001 - preserve startup failure
+            start_error.add_note(f"PTY startup cleanup also failed: {cleanup_error}")
+        _close_tty_master(master)
+        raise
+    return process, master
+
+
+def _close_tty_master(master: int) -> None:
+    try:
+        os.close(master)
     except OSError:
         pass
 
 
+def _bootstrap_authorization_interactions(
+    language: str = "en",
+) -> list[tuple[str, str]]:
+    if language == "zh-TW":
+        prompts = (
+            "是否授權這份 Bootstrap 計畫？",
+            "是否從 Astral 下載已驗證的 uv 0.13.13",
+            "是否使用已驗證的 uv 將 CPython 3.13",
+            "是否將鎖定依賴同步至 tools/setup_cli/.venv？",
+        )
+    else:
+        prompts = (
+            "Approve this Bootstrap plan?",
+            "Download the verified uv 0.13.13 binary",
+            "Download CPython 3.13 with the verified uv executable",
+            "Synchronize the locked CLI dependencies into tools/setup_cli/.venv?",
+        )
+    return [(prompt, "y\n") for prompt in prompts[:2] + prompts[3:]]
+
+
+def _python_fixture_diagnostic() -> str:
+    info = BASE_PYTHON.stat()
+    return (
+        f"Python candidate fixture={BASE_PYTHON.name}; "
+        f"version={sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}; "
+        f"identity={info.st_dev}:{info.st_ino}:{info.st_size}:{int(info.st_mtime)}"
+    )
+
+
+def _safe_bootstrap_prompt_summary(output: bytes) -> str:
+    allowed = (
+        "Bootstrap preflight",
+        "CLI Python",
+        "uv:",
+        "Repository:",
+        "Approve this Bootstrap plan?",
+        "是否授權這份 Bootstrap 計畫？",
+        "Download the verified uv",
+        "Synchronize the locked CLI dependencies",
+        "是否從 Astral 下載已驗證的 uv",
+        "是否將鎖定依賴同步至",
+    )
+    lines = output.decode(errors="replace").splitlines()
+    return " | ".join(
+        line[:200] for line in lines if any(token in line for token in allowed)
+    )[-1000:]
+
+
+def _authorization_event(output: bytes, cursor: int, expected: bytes):
+    """Return (status, marker end) for the next complete prompt line."""
+    marker = b"[y/N]"
+    marker_at = output.find(marker, cursor)
+    if marker_at < 0:
+        return "incomplete", None
+    line_start = (
+        max(
+            output.rfind(b"\n", cursor, marker_at),
+            output.rfind(b"\r", cursor, marker_at),
+        )
+        + 1
+    )
+    line = output[line_start:marker_at]
+    prompt_at = line.find(expected)
+    if prompt_at < 0 or line[:prompt_at].strip():
+        return "unexpected", marker_at + len(marker)
+    return "matched", marker_at + len(marker)
+
+
+@unittest.skipUnless(
+    POSIX_BOOTSTRAP_HARNESS_AVAILABLE,
+    "Bootstrap integration tests require POSIX fcntl/termios, PTY, and /bin/bash",
+)
 class BootstrapScriptTests(unittest.TestCase):
+    def test_tty_process_start_closes_descriptors_when_popen_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary) / "bootstrap.sh"
+            script.write_text("exit 0\n", encoding="utf-8")
+            descriptors = []
+            openpty = pty.openpty
+
+            def recording_openpty():
+                result = openpty()
+                descriptors.extend(result)
+                return result
+
+            with (
+                patch(f"{__name__}.pty.openpty", recording_openpty),
+                patch(
+                    f"{__name__}.subprocess.Popen",
+                    side_effect=OSError("controlled spawn failure"),
+                ),
+                self.assertRaisesRegex(OSError, "controlled spawn failure"),
+            ):
+                _start_tty_process(script, [], dict(os.environ))
+
+            self.assertEqual(len(descriptors), 2)
+            for descriptor in descriptors:
+                with self.assertRaises(OSError):
+                    os.fstat(descriptor)
+
+    def test_tty_cleanup_stops_descendants_after_direct_child_exits(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            script = base / "bootstrap.sh"
+            started = base / "descendant-started"
+            terminated = base / "descendant-terminated"
+            child_code = (
+                "import os,signal,time; "
+                "signal.signal(signal.SIGHUP, signal.SIG_IGN); "
+                "signal.signal(signal.SIGTERM, lambda *_: ("
+                f"open({str(terminated)!r}, 'w').write('terminated'),"
+                "os._exit(0))); "
+                f"open({str(started)!r}, 'w').write(str(os.getpid())+':'+str(os.getpgrp())); "
+                "time.sleep(30)"
+            )
+            script.write_text(
+                "#!/bin/bash\n"
+                f"{shlex.quote(sys.executable)} -c {shlex.quote(child_code)} &\n"
+                "child=$!\n"
+                "for attempt in 1 2 3 4 5 6 7 8 9 10; do\n"
+                f"  [ -f {shlex.quote(str(started))} ] && break\n"
+                "  /bin/sleep 0.02\n"
+                "done\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            process, master = _start_tty_process(script, [], dict(os.environ))
+            try:
+                process.wait(timeout=5)
+                self.assertTrue(started.exists())
+                child_pid_text = started.read_text(encoding="utf-8")
+                child_pid, child_group = map(int, child_pid_text.split(":"))
+                self.assertEqual(child_group, process.pid)
+                os.kill(child_pid, 0)
+                _terminate_test_group(process)
+                self.assertIsNotNone(process.returncode)
+                self.assertTrue(terminated.exists())
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(child_pid, 0)
+            finally:
+                _cleanup_test_group_preserving_error(process)
+                _close_tty_master(master)
+
+    def test_tty_cleanup_does_not_signal_group_twice(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            script = Path(temporary) / "wait.sh"
+            script.write_text("exec /bin/sleep 30\n", encoding="utf-8")
+            process, master = _start_tty_process(script, [], dict(os.environ))
+            killpg = os.killpg
+            calls = []
+
+            def recording_killpg(group, sig):
+                calls.append((group, sig))
+                return killpg(group, sig)
+
+            try:
+                with patch(f"{__name__}.os.killpg", side_effect=recording_killpg):
+                    _terminate_test_group(process)
+                    first_count = len(calls)
+                    _terminate_test_group(process)
+                self.assertGreater(first_count, 0)
+                self.assertEqual(len(calls), first_count)
+            finally:
+                if _TEST_GROUP_CLEANUP_RESULTS.get(process, ...) is ...:
+                    _cleanup_test_group_preserving_error(process)
+                _close_tty_master(master)
+
+    def test_unverified_independent_group_marker_is_never_signalled(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            marker = Path(temporary) / "marker"
+            marker.write_text("99999999", encoding="ascii")
+            # Keep the Popen-owned process group alive through the mocked
+            # ownership probe.  An already-exited leader can make a later
+            # killpg(..., 0) race with OS cleanup and report PermissionError.
+            script = Path(temporary) / "wait.sh"
+            script.write_text("exec /bin/sleep 30\n", encoding="utf-8")
+            process, master = _start_tty_process(script, [], dict(os.environ))
+            try:
+                with (
+                    patch(f"{__name__}.os.getpgid", side_effect=ProcessLookupError),
+                    patch(f"{__name__}.os.killpg") as killpg,
+                    self.assertRaisesRegex(
+                        AssertionError, "ownership could not be verified"
+                    ),
+                ):
+                    _owned_child_group(marker, script, process, "expected-token")
+                killpg.assert_not_called()
+            finally:
+                try:
+                    _cleanup_test_group_preserving_error(process)
+                finally:
+                    _close_tty_master(master)
+
+    def test_owned_independent_group_is_cleaned_after_group_leader_exits(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            token = secrets.token_hex(16)
+            marker = base / "owned-marker"
+            release = base / "release-parent"
+            ready = base / "descendant-ready"
+            stopped = base / "descendant-stopped"
+            executable = base / "controlled-child.py"
+            descendant_code = (
+                "import os,signal,time; "
+                f"signal.signal(signal.SIGTERM, lambda *_: (open({str(stopped)!r},'w').write('ok'), os._exit(0))); "
+                f"open({str(ready)!r},'w').write('ready'); "
+                "time.sleep(60)"
+            )
+            executable.write_text(
+                f"#!{sys.executable}\n"
+                "import os,signal,subprocess,sys,time\n"
+                f"token={token!r}\n"
+                f"subprocess.Popen([sys.executable,'-c',{descendant_code!r}])\n"
+                f"deadline=time.monotonic()+3\nwhile not os.path.exists({str(ready)!r}) and time.monotonic()<deadline: time.sleep(.01)\n"
+                f"if not os.path.exists({str(ready)!r}): raise SystemExit(70)\n"
+                f"open({str(marker)!r},'w').write(str(os.getpid())+':'+str(os.getpgrp())+':'+token)\n"
+                f"while not os.path.exists({str(release)!r}): time.sleep(.01)\n",
+                encoding="utf-8",
+            )
+            executable.chmod(0o700)
+            bootstrap_script = base / "bootstrap.sh"
+            bootstrap_script.write_text("/bin/sleep 5\n", encoding="utf-8")
+            bootstrap, master = _start_tty_process(
+                bootstrap_script, [], dict(os.environ)
+            )
+            group_parent = subprocess.Popen(
+                [sys.executable, str(executable)],
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                deadline = time.monotonic() + 3
+                while not marker.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(marker.exists())
+                owner = _owned_child_group(marker, executable, bootstrap, token)
+                release.touch()
+                group_parent.wait(timeout=3)
+                self.assertTrue(_process_group_exists(owner[1]))
+                _terminate_owned_child_group(owner)
+                self.assertTrue(stopped.exists())
+                self.assertFalse(_process_group_exists(owner[1]))
+            finally:
+                release.touch()
+                try:
+                    group_parent.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    group_parent.kill()
+                    group_parent.wait(timeout=2)
+                try:
+                    _cleanup_test_group_preserving_error(bootstrap)
+                finally:
+                    _close_tty_master(master)
+
+    def test_tty_helper_closes_master_even_when_group_cleanup_raises(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap cleanup error ") as temp:
+            script = Path(temp) / "exit.sh"
+            script.write_text("exit 0\n", encoding="utf-8")
+            closed = []
+            close_master = _close_tty_master
+
+            def recording_close(master):
+                closed.append(master)
+                close_master(master)
+
+            with (
+                patch(
+                    f"{__name__}._terminate_test_group",
+                    side_effect=RuntimeError("controlled cleanup failure"),
+                ),
+                patch(
+                    f"{__name__}._close_tty_master",
+                    side_effect=recording_close,
+                ),
+                self.assertRaisesRegex(RuntimeError, "controlled cleanup failure"),
+            ):
+                self._run_tty(
+                    script,
+                    [],
+                    env=dict(os.environ),
+                    replies="",
+                    timeout=3,
+                )
+            self.assertEqual(len(closed), 1)
+            with self.assertRaises(OSError):
+                os.fstat(closed[0])
+
+    def test_tty_group_probe_error_reaps_direct_child_and_fails_explicitly(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap group probe error ") as temp:
+            script = Path(temp) / "wait.sh"
+            script.write_text("exec /bin/sleep 30\n", encoding="utf-8")
+            process, master = _start_tty_process(script, [], dict(os.environ))
+            try:
+                with (
+                    patch(
+                        f"{__name__}._process_group_exists",
+                        side_effect=PermissionError("synthetic group query denial"),
+                    ),
+                    self.assertRaisesRegex(
+                        RuntimeError, "cleanup could not be confirmed"
+                    ),
+                ):
+                    _terminate_test_group(process)
+                self.assertIsNotNone(process.returncode)
+            finally:
+                if _TEST_GROUP_CLEANUP_RESULTS.get(process, ...) is ...:
+                    _cleanup_test_group_preserving_error(process)
+                _close_tty_master(master)
+
+    def test_tty_text_probe_failure_still_cleans_owned_group_and_master(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap foreground error ") as temp:
+            script = Path(temp) / "wait.sh"
+            script.write_text("/bin/sleep 30\n", encoding="utf-8")
+            closed = []
+            close_master = _close_tty_master
+
+            def recording_close(master):
+                closed.append(master)
+                close_master(master)
+
+            with (
+                patch(f"{__name__}.os.tcgetpgrp", side_effect=OSError("no pgrp")),
+                patch(f"{__name__}._close_tty_master", side_effect=recording_close),
+                self.assertRaisesRegex(OSError, "no pgrp"),
+            ):
+                self._run_tty_until_text(
+                    script,
+                    [],
+                    env=dict(os.environ),
+                    text="never emitted",
+                    timeout=2,
+                )
+            self.assertEqual(len(closed), 1)
+            with self.assertRaises(OSError):
+                os.fstat(closed[0])
+
     def test_bash_syntax_is_valid(self):
         result = subprocess.run(
             ["/bin/bash", "-n", str(SCRIPT)],
@@ -81,6 +659,118 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("--dry-run", result.stdout)
             self.assertEqual(sorted(path.name for path in caller.iterdir()), before)
+
+    def test_tty_prompt_parser_waits_for_split_utf8_text_and_authorization_marker(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap split prompt ") as temp:
+            script = Path(temp) / "split-prompt.sh"
+            child = (
+                "import os,sys,time; "
+                "chunks=(b'Approve ', '計畫'.encode()[:2], '計畫'.encode()[2:] + b'? ', b'[y', b'/N]'); "
+                "[(os.write(1, chunk), time.sleep(.03)) for chunk in chunks]; "
+                "sys.stdin.readline(); "
+                "os.write(1, b'Continue? [y/N]'); sys.stdin.readline()"
+            )
+            script.write_text(
+                f"{shlex.quote(sys.executable)} -c {shlex.quote(child)}\n",
+                encoding="utf-8",
+            )
+            result = self._run_tty(
+                script,
+                [],
+                env={**os.environ, "TERM": "dumb"},
+                replies="",
+                expected_prompts=[("Approve 計畫?", "y\n"), ("Continue?", "n\n")],
+                timeout=5,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_tty_prompt_parser_rejects_duplicate_or_unexpected_prompt(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap duplicate prompt ") as temp:
+            script = Path(temp) / "duplicate-prompt.sh"
+            child = (
+                "import os,sys; os.write(1, b'Approve? [y/N]'); "
+                "sys.stdin.readline(); os.write(1, b'Unexpected? [y/N]')"
+            )
+            script.write_text(
+                f"{shlex.quote(sys.executable)} -c {shlex.quote(child)}\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(AssertionError, "unexpected extra"):
+                self._run_tty(
+                    script,
+                    [],
+                    env={**os.environ, "TERM": "dumb"},
+                    replies="",
+                    expected_prompts=[("Approve?", "y\n")],
+                    timeout=5,
+                )
+
+    def test_tty_prompt_parser_rejects_diagnostic_fragment_before_unknown_prompt(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap prompt fragment ") as temp:
+            script = Path(temp) / "fragment.sh"
+            answered = Path(temp) / "answered"
+            child = (
+                "import os,sys; "
+                "os.write(1, b'Diagnostic: Approve this plan?\\r\\n'); "
+                "os.write(1, b'Unknown operation? [y/N]'); "
+                f"answer=sys.stdin.readline(); open({str(answered)!r},'w').write(answer)"
+            )
+            script.write_text(
+                f"{shlex.quote(sys.executable)} -c {shlex.quote(child)}\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(AssertionError, "Unexpected Bootstrap"):
+                self._run_tty(
+                    script,
+                    [],
+                    env={**os.environ, "TERM": "dumb"},
+                    replies="",
+                    expected_prompts=[("Approve this plan?", "y\n")],
+                    timeout=5,
+                )
+            self.assertFalse(answered.exists())
+
+    def test_tty_prompt_parser_rejects_diagnostic_prefix_on_prompt_line(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap prompt prefix ") as temp:
+            script = Path(temp) / "prefix.sh"
+            answered = Path(temp) / "answered"
+            child = (
+                "import os,sys; "
+                "os.write(1, b'Diagnostic: Approve this plan? [y/N]'); "
+                f"answer=sys.stdin.readline(); open({str(answered)!r},'w').write(answer)"
+            )
+            script.write_text(
+                f"{shlex.quote(sys.executable)} -c {shlex.quote(child)}\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(AssertionError, "Unexpected Bootstrap"):
+                self._run_tty(
+                    script,
+                    [],
+                    env={**os.environ, "TERM": "dumb"},
+                    replies="",
+                    expected_prompts=[("Approve this plan?", "y\n")],
+                    timeout=5,
+                )
+            self.assertFalse(answered.exists())
+
+    def test_tty_prompt_parser_rejects_out_of_order_prompt(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap reordered prompt ") as temp:
+            script = Path(temp) / "reordered-prompt.sh"
+            child = "import os; os.write(1, b'Second? [y/N]')"
+            script.write_text(
+                f"{shlex.quote(sys.executable)} -c {shlex.quote(child)}\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(AssertionError, "Unexpected Bootstrap"):
+                self._run_tty(
+                    script,
+                    [],
+                    env={**os.environ, "TERM": "dumb"},
+                    replies="",
+                    expected_prompts=[("First?", "y\n"), ("Second?", "y\n")],
+                    timeout=5,
+                )
 
     def test_help_does_not_require_system_tools_in_path(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap help path ") as temporary:
@@ -135,6 +825,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertFalse(marker.exists())
 
+    @macos_bootstrap_contract
     def test_dry_run_from_path_with_spaces_is_read_only(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap source ") as temporary:
             root = Path(temporary) / "EmbAId Agent copy"
@@ -178,6 +869,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(self._tree_snapshot(external), external_before)
             self.assertFalse((home / ".cache").exists())
 
+    @macos_bootstrap_contract
     def test_non_tty_installation_is_incomplete_without_mutation(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap non tty ") as temporary:
             base = Path(temporary)
@@ -210,6 +902,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertIn("interactive terminal", result.stdout + result.stderr)
             self.assertEqual(self._tree_snapshot(root), before)
 
+    @macos_bootstrap_contract
     def test_sigint_at_bootstrap_authorization_prompt_is_not_approval(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap prompt interrupt "
@@ -242,6 +935,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
             self.assertEqual(self._tree_snapshot(root), before)
 
+    @macos_bootstrap_contract
     def test_sigterm_at_bootstrap_authorization_prompt_preserves_status(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap prompt terminate "
@@ -272,6 +966,7 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 143, result.stdout + result.stderr)
 
+    @macos_bootstrap_contract
     def test_authorization_prompt_waits_over_five_seconds_then_accepts(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap prompt wait ") as temporary:
             _, root, env, before = self._authorization_prompt_fixture(Path(temporary))
@@ -292,6 +987,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertIn("Synchronize the locked CLI dependencies", result.stdout)
             self.assertEqual(self._tree_snapshot(root), before)
 
+    @macos_bootstrap_contract
     def test_authorization_prompt_preserves_slow_input_across_timeout_boundary(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap prompt slow ") as temporary:
             _, root, env, before = self._authorization_prompt_fixture(Path(temporary))
@@ -312,6 +1008,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertIn("Synchronize the locked CLI dependencies", result.stdout)
             self.assertEqual(self._tree_snapshot(root), before)
 
+    @macos_bootstrap_contract
     def test_delayed_decline_and_blank_answer_are_not_authorization(self):
         for answer, delay in (("n\n", 5.1), ("\n", 0)):
             with (
@@ -336,6 +1033,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 )
                 self.assertEqual(self._tree_snapshot(root), before)
 
+    @macos_bootstrap_contract
     def test_authorization_prompt_eof_cancels_without_waiting_or_mutation(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap prompt eof ") as temporary:
             _, root, env, before = self._authorization_prompt_fixture(Path(temporary))
@@ -349,6 +1047,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
             self.assertEqual(self._tree_snapshot(root), before)
 
+    @macos_bootstrap_contract
     def test_cli_venv_symlink_to_api_venv_is_rejected(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap venv ") as temporary:
             root = Path(temporary) / "repo"
@@ -372,6 +1071,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertTrue(api_venv.is_dir())
             self.assertEqual(list(api_venv.iterdir()), [])
 
+    @macos_bootstrap_contract
     def test_malformed_repository_manifests_are_rejected_before_sync(self):
         for filename, content in (
             ("package.json", '{"name": "embaid-agent",'),
@@ -435,14 +1135,36 @@ class BootstrapScriptTests(unittest.TestCase):
                 )
                 self.assertEqual(self._tree_snapshot(root), before)
 
+    @macos_bootstrap_contract
     def test_cli_venv_internal_write_symlinks_are_rejected(self):
-        for relative in (
-            "bin",
-            "lib",
-            "lib/python3.13/site-packages",
-        ):
+        with tempfile.TemporaryDirectory(
+            prefix="bootstrap venv internal path "
+        ) as probe_directory:
+            probe_venv = Path(probe_directory) / "venv"
+            subprocess.run(
+                [sys.executable, "-m", "venv", str(probe_venv)],
+                check=True,
+                timeout=20,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            purelib = subprocess.check_output(
+                [
+                    str(probe_venv / "bin/python"),
+                    "-I",
+                    "-c",
+                    "import sysconfig; print(sysconfig.get_path('purelib'))",
+                ],
+                text=True,
+                timeout=5,
+            ).strip()
+            site_packages_relative = (
+                Path(purelib).resolve().relative_to(probe_venv.resolve())
+            )
+
+        for relative in (Path("bin"), Path("lib"), site_packages_relative):
             with (
-                self.subTest(relative=relative),
+                self.subTest(relative=str(relative)),
                 tempfile.TemporaryDirectory(
                     prefix="bootstrap venv internal "
                 ) as temporary,
@@ -462,6 +1184,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 target = venv_path / relative
                 outside = base / "outside"
                 outside.mkdir()
+                target.parent.mkdir(parents=True, exist_ok=True)
                 if target.exists():
                     if target.is_dir() and not target.is_symlink():
                         shutil.rmtree(target)
@@ -480,6 +1203,37 @@ class BootstrapScriptTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
                 self.assertEqual(self._tree_snapshot(outside), before_outside)
 
+    def _isolate_python_fallback_fixture(
+        self, script: Path, fake_bin: Path, runner_bin: Path
+    ) -> Path:
+        """Control the production fixed-path fallback without changing production."""
+        source = script.read_text(encoding="utf-8")
+        fixed_paths = (
+            "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin "
+            "/usr/sbin /sbin; do"
+        )
+        self.assertEqual(source.count(fixed_paths), 1, "fixed search block changed")
+        decoy_marker = runner_bin.parent / "fixed-python-candidate-selected"
+        runner_bin.mkdir()
+        decoy = runner_bin / "python3.13"
+        decoy.write_text(
+            f"#!/bin/sh\nprintf selected > {shlex.quote(str(decoy_marker))}\nexit 91\n",
+            encoding="utf-8",
+        )
+        decoy.chmod(0o755)
+        shim = fake_bin / "python3"
+        self.assertTrue(shim.is_file(), "expected controlled shim fixture")
+        preferred = fake_bin / "python3.13"
+        if preferred.exists() or preferred.is_symlink():
+            preferred.unlink()
+        preferred.symlink_to(shim)
+        isolated_paths = f"for path_entry in {shlex.quote(str(runner_bin))}; do"
+        source = source.replace(fixed_paths, isolated_paths)
+        self.assertEqual(source.count(isolated_paths), 1, "fixture isolation failed")
+        script.write_text(source, encoding="utf-8")
+        return decoy_marker
+
+    @macos_bootstrap_contract
     def test_safe_tool_search_preserves_caller_order_and_excludes_cwd_entries(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap path order ") as temporary:
             base = Path(temporary)
@@ -507,6 +1261,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertTrue(log.exists(), result.stdout + result.stderr)
             self.assertFalse((base / "cwd-uv").exists())
 
+    @macos_bootstrap_contract
     def test_existing_cli_handoff_does_not_require_uv_or_import_from_cwd(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap ready cli ") as temporary:
             base = Path(temporary)
@@ -609,6 +1364,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(len(identity_lines), 2)
             self.assertFalse(uv_log.exists())
 
+    @macos_bootstrap_contract
     def test_existing_cli_handoff_uses_verified_apple_runtime_and_identity(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap cli shim handoff "
@@ -688,8 +1444,12 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             shim.chmod(0o755)
             xcode_select = fake_bin / "xcode-select"
+            xcode_calls = base / "xcode-select-calls"
             xcode_select.write_text(
-                "#!/bin/sh\nprintf '%s\\n' " + shlex.quote(str(developer_dir)) + "\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "
+                f"{shlex.quote(str(xcode_calls))}\nprintf '%s\\n' "
+                + shlex.quote(str(developer_dir))
+                + "\n",
                 encoding="utf-8",
             )
             xcode_select.chmod(0o755)
@@ -751,6 +1511,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(identity_lines, [str(expected_runtime), expected_identity])
             self.assertNotIn(f"BASE={shim}", handoff)
 
+    @macos_bootstrap_contract
     def test_real_wizard_doctor_and_planner_rediscover_bootstrap_uv(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap real wizard ") as temporary:
             base = Path(temporary)
@@ -794,10 +1555,11 @@ class BootstrapScriptTests(unittest.TestCase):
                 / f"python{sys.version_info.major}.{sys.version_info.minor}"
                 / "site-packages"
             )
+            import rich
+
+            rich_site = Path(rich.__file__).resolve().parent.parent
             for package in ("rich", "markdown_it", "mdurl", "pygments"):
-                shutil.copytree(
-                    Path(sysconfig.get_path("purelib")) / package, site / package
-                )
+                shutil.copytree(rich_site / package, site / package)
             (site / "setup_cli").symlink_to(
                 root / "tools/setup_cli/setup_cli", target_is_directory=True
             )
@@ -963,6 +1725,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertFalse(any(call.startswith("sync --project") for call in calls))
             self.assertEqual(self._tree_snapshot(root), clean_before)
 
+    @macos_bootstrap_contract
     def test_sigint_during_locked_sync_cancels_owned_child(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap sync interrupt "
@@ -982,6 +1745,7 @@ class BootstrapScriptTests(unittest.TestCase):
             grandchild_started = base / "sync-grandchild-started"
             grandchild_stopped = base / "sync-grandchild-stopped"
             calls = base / "uv-calls"
+            ownership_token = secrets.token_hex(16)
             grandchild_code = (
                 "import signal,sys,time; "
                 f"signal.signal(signal.SIGTERM, lambda *_: (open({str(grandchild_stopped)!r}, 'w').write('stopped'), sys.exit(143))); "
@@ -1002,7 +1766,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 f" signal.signal(signal.SIGTERM, lambda *_: (open({str(stopped)!r}, 'w').write('stopped'), sys.exit(143)))\n"
                 f" grandchild = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}])\n"
                 f" deadline = time.monotonic() + 5\n while not os.path.exists({str(grandchild_started)!r}) and time.monotonic() < deadline: time.sleep(0.01)\n"
-                f" open({str(started)!r}, 'w').write(str(os.getpid()))\n"
+                f" open({str(started)!r}, 'w').write(str(os.getpid())+':'+str(os.getpgrp())+':'+{ownership_token!r})\n"
                 " while True: time.sleep(0.05)\n"
                 "else: sys.exit(90)\n",
                 encoding="utf-8",
@@ -1020,6 +1784,8 @@ class BootstrapScriptTests(unittest.TestCase):
                 env=environment,
                 replies="y\ny\ny\n",
                 marker=started,
+                owned_executable=uv,
+                ownership_token=ownership_token,
                 timeout=15,
             )
             self.assertEqual(
@@ -1034,6 +1800,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertTrue(grandchild_stopped.exists(), result.stdout + result.stderr)
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
+    @macos_bootstrap_contract
     def test_sigint_during_managed_python_preparation_cancels_owned_child(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap python interrupt "
@@ -1059,6 +1826,7 @@ class BootstrapScriptTests(unittest.TestCase):
             grandchild_started = base / "python-grandchild-started"
             grandchild_stopped = base / "python-grandchild-stopped"
             calls = base / "uv-calls"
+            ownership_token = secrets.token_hex(16)
             grandchild_code = (
                 "import signal,sys,time; "
                 f"signal.signal(signal.SIGTERM, lambda *_: (open({str(grandchild_stopped)!r}, 'w').write('stopped'), sys.exit(143))); "
@@ -1079,7 +1847,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 f" signal.signal(signal.SIGTERM, lambda *_: (open({str(stopped)!r}, 'w').write('stopped'), sys.exit(143)))\n"
                 f" grandchild = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}])\n"
                 f" deadline = time.monotonic() + 5\n while not os.path.exists({str(grandchild_started)!r}) and time.monotonic() < deadline: time.sleep(0.01)\n"
-                f" open({str(started)!r}, 'w').write(str(os.getpid()))\n"
+                f" open({str(started)!r}, 'w').write(str(os.getpid())+':'+str(os.getpgrp())+':'+{ownership_token!r})\n"
                 " while True: time.sleep(0.05)\n"
                 "else: sys.exit(90)\n",
                 encoding="utf-8",
@@ -1096,6 +1864,8 @@ class BootstrapScriptTests(unittest.TestCase):
                 },
                 replies="y\ny\ny\n",
                 marker=started,
+                owned_executable=uv,
+                ownership_token=ownership_token,
                 timeout=15,
             )
             self.assertEqual(result.returncode, 130, result.stdout + result.stderr)
@@ -1106,6 +1876,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 any(call.startswith("sync ") for call in calls.read_text().splitlines())
             )
 
+    @macos_bootstrap_contract
     def test_sigint_during_uv_download_cancels_owned_process_group(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap download interrupt "
@@ -1122,6 +1893,7 @@ class BootstrapScriptTests(unittest.TestCase):
             stopped = base / "curl-stopped"
             grandchild_started = base / "curl-grandchild-started"
             grandchild_stopped = base / "curl-grandchild-stopped"
+            ownership_token = secrets.token_hex(16)
             grandchild_code = (
                 "import signal,sys,time,os; "
                 f"signal.signal(signal.SIGTERM, lambda *_: (open({str(grandchild_stopped)!r}, 'w').write('stopped'), sys.exit(143))); "
@@ -1140,7 +1912,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 "open(os.path.join(stage, 'unowned-marker'), 'w').write('keep')\n"
                 f"grandchild = subprocess.Popen([sys.executable, '-c', {grandchild_code!r}])\n"
                 f"deadline = time.monotonic() + 5\nwhile not os.path.exists({str(grandchild_started)!r}) and time.monotonic() < deadline: time.sleep(0.01)\n"
-                f"open({str(started)!r}, 'w').write(str(os.getpid()))\n"
+                f"open({str(started)!r}, 'w').write(str(os.getpid())+':'+str(os.getpgrp())+':'+{ownership_token!r})\n"
                 "while True: time.sleep(0.05)\n",
                 encoding="utf-8",
             )
@@ -1168,6 +1940,8 @@ class BootstrapScriptTests(unittest.TestCase):
                 },
                 replies="y\ny\ny\n",
                 marker=started,
+                owned_executable=curl,
+                ownership_token=ownership_token,
                 timeout=15,
             )
             output = result.stdout + result.stderr
@@ -1200,6 +1974,22 @@ class BootstrapScriptTests(unittest.TestCase):
                 "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
                 "for path_entry in /usr/bin /bin /usr/sbin /sbin; do",
             )
+            fake_stat = base / "bsd-stat-fixture"
+            fake_stat.write_text(
+                f"#!{BASE_PYTHON}\n"
+                "import os,stat,sys\n"
+                "fmt=sys.argv[2]; info=os.stat(sys.argv[3], follow_symlinks=False)\n"
+                "values={'%d':str(info.st_dev),'%i':str(info.st_ino),"
+                "'%Lp':format(stat.S_IMODE(info.st_mode),'o'),"
+                "'%z':str(info.st_size),'%m':str(int(info.st_mtime)),"
+                "'%l':str(info.st_nlink)}\n"
+                "for key,value in values.items(): fmt=fmt.replace(key,value)\n"
+                "print(fmt)\n",
+                encoding="utf-8",
+            )
+            fake_stat.chmod(0o700)
+            self.assertIn("/usr/bin/stat", source)
+            source = source.replace("/usr/bin/stat", shlex.quote(str(fake_stat)))
             script.write_text(source, encoding="utf-8")
             fake_bin = base / "fake-bin"
             fake_bin.mkdir()
@@ -1244,6 +2034,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertTrue(grandchild_stopped.exists(), output)
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
+    @macos_bootstrap_contract
     def test_replaced_download_staging_directory_is_not_removed(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap temp identity "
@@ -1304,6 +2095,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(markers[0].read_text(), "preserved")
             self.assertIn("could not verify or remove", result.stdout + result.stderr)
 
+    @macos_bootstrap_contract
     def test_python_probe_isolates_python_environment_variables(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap python probe ") as temporary:
             base = Path(temporary)
@@ -1346,6 +2138,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertIn("PYTHONHOME=unset", probe_environment)
             self.assertEqual(self._tree_snapshot(root), before)
 
+    @macos_bootstrap_contract
     def test_python_probe_error_does_not_trigger_download_or_sync(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap probe error ") as temporary:
             base = Path(temporary)
@@ -1376,6 +2169,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertNotIn("python install 3.13", calls)
             self.assertFalse(any(line.startswith("sync --project ") for line in calls))
 
+    @macos_bootstrap_contract
     def test_non_apple_python_identity_mismatch_remains_probe_error(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap python identity mismatch "
@@ -1427,6 +2221,7 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             self.assertFalse(any(line.startswith("sync --project ") for line in calls))
 
+    @macos_bootstrap_contract
     def test_apple_python_shim_without_developer_directory_is_not_executed(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap apple shim missing "
@@ -1465,6 +2260,9 @@ class BootstrapScriptTests(unittest.TestCase):
                 f"XCODE_SELECT_PATH={shlex.quote(str(xcode_select))}",
             )
             script.write_text(source, encoding="utf-8")
+            decoy_marker = self._isolate_python_fallback_fixture(
+                script, fake_bin, base / "runner-fixed-python-bin"
+            )
             before = self._tree_snapshot(root)
             uv_calls = root.parent / f"{root.name}-uv-calls.txt"
 
@@ -1479,7 +2277,7 @@ class BootstrapScriptTests(unittest.TestCase):
                     "quick",
                 ],
                 cwd=base,
-                env={**os.environ, "PATH": f"{fake_bin}:/usr/bin:/bin"},
+                env={**os.environ, "PATH": str(fake_bin)},
                 capture_output=True,
                 text=True,
                 timeout=20,
@@ -1491,7 +2289,8 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertIn("CLI Python（>=3.13）：Missing", result.stdout)
             self.assertIn("使用 uv 下載 CPython 3.13 至 .setup/python/", result.stdout)
             self.assertFalse(shim_marker.exists())
-            self.assertEqual(xcode_calls.read_text().splitlines(), ["-p"])
+            self.assertFalse(decoy_marker.exists())
+            self.assertEqual(xcode_calls.read_text().splitlines(), ["-p", "-p"])
             calls = uv_calls.read_text(encoding="utf-8").splitlines()
             self.assertTrue(
                 any(line.startswith("python find --managed-python") for line in calls)
@@ -1503,6 +2302,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertFalse((root / ".setup/python").exists())
             self.assertEqual(self._tree_snapshot(root), before)
 
+    @macos_bootstrap_contract
     def test_apple_python_shim_runs_only_after_developer_directory_is_confirmed(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap apple shim ready "
@@ -1552,35 +2352,34 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             shim.chmod(0o755)
             xcode_select = fake_bin / "xcode-select"
+            xcode_calls = base / "xcode-select-calls"
             xcode_select.write_text(
-                "#!/bin/sh\nprintf '%s\\n' " + shlex.quote(str(developer_dir)) + "\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "
+                f"{shlex.quote(str(xcode_calls))}\nprintf '%s\\n' "
+                + shlex.quote(str(developer_dir))
+                + "\n",
                 encoding="utf-8",
             )
             xcode_select.chmod(0o755)
             self._fake_uv(root)
             script = root / "tools/setup_cli/setup.sh"
             source = script.read_text(encoding="utf-8")
-            source = (
-                source.replace(
-                    'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
-                    f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
-                )
-                .replace(
-                    'XCODE_SELECT_PATH="/usr/bin/xcode-select"',
-                    f"XCODE_SELECT_PATH={shlex.quote(str(xcode_select))}",
-                )
-                .replace(
-                    "for path_entry in /opt/homebrew/bin /usr/local/bin "
-                    "/usr/bin /bin /usr/sbin /sbin; do",
-                    "for path_entry in /usr/bin /bin /usr/sbin /sbin; do",
-                )
+            source = source.replace(
+                'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
+                f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
+            ).replace(
+                'XCODE_SELECT_PATH="/usr/bin/xcode-select"',
+                f"XCODE_SELECT_PATH={shlex.quote(str(xcode_select))}",
             )
             script.write_text(source, encoding="utf-8")
+            decoy_marker = self._isolate_python_fallback_fixture(
+                script, fake_bin, base / "runner-fixed-python-bin"
+            )
 
             result = subprocess.run(
                 ["/bin/bash", str(script), "--dry-run"],
                 cwd=base,
-                env={**os.environ, "PATH": f"{fake_bin}:/usr/bin:/bin"},
+                env={**os.environ, "PATH": str(fake_bin)},
                 capture_output=True,
                 text=True,
                 timeout=20,
@@ -1589,9 +2388,12 @@ class BootstrapScriptTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             self.assertTrue(shim_marker.exists())
+            self.assertFalse(decoy_marker.exists())
             self.assertIn("CLI Python (>=3.13): Available", result.stdout)
             self.assertIn("Repository: Validated", result.stdout)
+            self.assertEqual(xcode_calls.read_text().splitlines(), ["-p", "-p"])
 
+    @macos_bootstrap_contract
     def test_apple_python_shim_forward_to_old_clt_python_is_incompatible(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap apple shim old clt python "
@@ -1642,8 +2444,12 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             shim.chmod(0o755)
             xcode_select = fake_bin / "xcode-select"
+            xcode_calls = base / "xcode-select-calls"
             xcode_select.write_text(
-                "#!/bin/sh\nprintf '%s\\n' " + shlex.quote(str(developer_dir)) + "\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "
+                f"{shlex.quote(str(xcode_calls))}\nprintf '%s\\n' "
+                + shlex.quote(str(developer_dir))
+                + "\n",
                 encoding="utf-8",
             )
             xcode_select.chmod(0o755)
@@ -1661,6 +2467,9 @@ class BootstrapScriptTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
+            decoy_marker = self._isolate_python_fallback_fixture(
+                script, fake_bin, base / "runner-fixed-python-bin"
+            )
             before = self._tree_snapshot(root)
             uv_calls = root.parent / f"{root.name}-uv-calls.txt"
 
@@ -1675,7 +2484,7 @@ class BootstrapScriptTests(unittest.TestCase):
                     "quick",
                 ],
                 cwd=base,
-                env={**os.environ, "PATH": f"{fake_bin}:/usr/bin:/bin"},
+                env={**os.environ, "PATH": str(fake_bin)},
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -1701,10 +2510,15 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertFalse((root / ".setup/python").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
             self.assertEqual(self._tree_snapshot(root), before)
+            self.assertFalse(decoy_marker.exists())
+            xcode_calls_made = xcode_calls.read_text().splitlines()
+            self.assertGreaterEqual(len(xcode_calls_made), 2)
+            self.assertTrue(all(call == "-p" for call in xcode_calls_made))
             calls = uv_calls.read_text(encoding="utf-8").splitlines()
             self.assertNotIn("python install 3.13 --no-config", calls)
             self.assertFalse(any(line.startswith("sync --project ") for line in calls))
 
+    @macos_bootstrap_contract
     def test_apple_python_shim_forward_to_untrusted_runtime_target_is_error(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap apple shim wrong target "
@@ -1798,6 +2612,7 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             self.assertFalse(any(line.startswith("sync --project ") for line in calls))
 
+    @macos_bootstrap_contract
     def test_python_probe_requires_exactly_five_nonempty_fields(self):
         malformed = {
             "missing": ["3.13.9", "{executable}", "{prefix}", "{prefix}"],
@@ -1879,6 +2694,7 @@ class BootstrapScriptTests(unittest.TestCase):
                     any(line.startswith("sync --project ") for line in calls)
                 )
 
+    @macos_bootstrap_contract
     def test_apple_python_target_identity_change_during_probe_is_error(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap apple target replacement "
@@ -1973,6 +2789,7 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             self.assertNotIn("python install 3.13 --no-config", calls)
 
+    @macos_bootstrap_contract
     def test_clt_python_symlink_resolving_outside_developer_directory_is_error(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap apple symlink escape "
@@ -2045,6 +2862,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 calls,
             )
 
+    @macos_bootstrap_contract
     def test_littlemac_clean_environment_dry_run_shows_all_bootstrap_steps(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap littlemac clean dry run "
@@ -2152,6 +2970,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
+    @macos_bootstrap_contract
     def test_developer_directory_probe_error_keeps_python_state_unknown(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap xcode probe error "
@@ -2171,7 +2990,10 @@ class BootstrapScriptTests(unittest.TestCase):
             shim.chmod(0o755)
             xcode_select = fake_bin / "xcode-select"
             xcode_select.write_text(
-                "#!/bin/sh\necho probe-error >&2\nexit 7\n", encoding="utf-8"
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "
+                f"{shlex.quote(str(base / 'xcode-select-calls'))}\n"
+                "echo probe-error >&2\nexit 7\n",
+                encoding="utf-8",
             )
             xcode_select.chmod(0o755)
             self._fake_uv(root)
@@ -2185,12 +3007,15 @@ class BootstrapScriptTests(unittest.TestCase):
                 f"XCODE_SELECT_PATH={shlex.quote(str(xcode_select))}",
             )
             script.write_text(source, encoding="utf-8")
+            decoy_marker = self._isolate_python_fallback_fixture(
+                script, fake_bin, base / "runner-fixed-python-bin"
+            )
             uv_calls = root.parent / f"{root.name}-uv-calls.txt"
 
             result = subprocess.run(
                 ["/bin/bash", str(script), "--dry-run"],
                 cwd=base,
-                env={**os.environ, "PATH": f"{fake_bin}:/usr/bin:/bin"},
+                env={**os.environ, "PATH": str(fake_bin)},
                 capture_output=True,
                 text=True,
                 timeout=20,
@@ -2202,6 +3027,10 @@ class BootstrapScriptTests(unittest.TestCase):
                 "will not be treated as missing", result.stdout + result.stderr
             )
             self.assertFalse(shim_marker.exists())
+            self.assertFalse(decoy_marker.exists())
+            self.assertEqual(
+                (base / "xcode-select-calls").read_text().splitlines(), ["-p", "-p"]
+            )
             calls = uv_calls.read_text(encoding="utf-8").splitlines()
             self.assertNotIn(
                 "python find --managed-python --no-project 3.13 --no-python-downloads --no-config",
@@ -2211,6 +3040,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 any(line.startswith("python install 3.13") for line in calls)
             )
 
+    @macos_bootstrap_contract
     def test_developer_directory_probe_unexpected_failure_is_not_missing(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap xcode unknown "
@@ -2226,7 +3056,10 @@ class BootstrapScriptTests(unittest.TestCase):
             shim.chmod(0o755)
             xcode_select = fake_bin / "xcode-select"
             xcode_select.write_text(
-                "#!/bin/sh\necho unexpected >&2\nexit 2\n", encoding="utf-8"
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> "
+                f"{shlex.quote(str(base / 'xcode-select-calls'))}\n"
+                "echo unexpected >&2\nexit 2\n",
+                encoding="utf-8",
             )
             xcode_select.chmod(0o755)
             self._fake_uv(root)
@@ -2240,11 +3073,14 @@ class BootstrapScriptTests(unittest.TestCase):
                 f"XCODE_SELECT_PATH={shlex.quote(str(xcode_select))}",
             )
             script.write_text(source, encoding="utf-8")
+            decoy_marker = self._isolate_python_fallback_fixture(
+                script, fake_bin, base / "runner-fixed-python-bin"
+            )
 
             result = subprocess.run(
                 ["/bin/bash", str(script), "--dry-run"],
                 cwd=base,
-                env={**os.environ, "PATH": f"{fake_bin}:/usr/bin:/bin"},
+                env={**os.environ, "PATH": str(fake_bin)},
                 capture_output=True,
                 text=True,
                 timeout=20,
@@ -2255,7 +3091,12 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertIn(
                 "will not be treated as missing", result.stdout + result.stderr
             )
+            self.assertFalse(decoy_marker.exists())
+            self.assertEqual(
+                (base / "xcode-select-calls").read_text().splitlines(), ["-p", "-p"]
+            )
 
+    @macos_bootstrap_contract
     def test_unprepared_dry_run_only_probes_uv_without_install_or_sync(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap fake uv ") as temporary:
             base = Path(temporary)
@@ -2315,6 +3156,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertNotIn("python install 3.13", calls)
             self.assertEqual(self._tree_snapshot(root), before)
 
+    @macos_bootstrap_contract
     def test_first_uv_install_publishes_only_after_verification_and_cleans_staging(
         self,
     ):
@@ -2342,7 +3184,8 @@ class BootstrapScriptTests(unittest.TestCase):
                     "UV_PROJECT_ENVIRONMENT": str(base / "wrong-venv"),
                     "VIRTUAL_ENV": str(base / "wrong-active-venv"),
                 },
-                replies="y\ny\ny\n",
+                replies="",
+                expected_prompts=_bootstrap_authorization_interactions("en"),
             )
             output = result.stdout + result.stderr
             self.assertEqual(result.returncode, 1, output)
@@ -2359,7 +3202,14 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertIn(
                 f"UV_PROJECT_ENVIRONMENT={root.resolve()}/tools/setup_cli/.venv", calls
             )
-            self.assertIn(f"UV_PYTHON={BASE_PYTHON.resolve()}", calls)
+            selected_python = Path(
+                next(
+                    line.partition("=")[2]
+                    for line in calls.splitlines()
+                    if line.startswith("UV_PYTHON=")
+                )
+            )
+            self.assertEqual(selected_python.resolve(), BASE_PYTHON.resolve())
             self.assertIn("VIRTUAL_ENV=unset", calls)
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
@@ -2372,6 +3222,7 @@ class BootstrapScriptTests(unittest.TestCase):
             source,
         )
 
+    @macos_bootstrap_contract
     def test_successful_bootstrap_handoff_removes_staging_and_exposes_managed_uv(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap uv handoff ") as temporary:
             base = Path(temporary)
@@ -2427,7 +3278,8 @@ class BootstrapScriptTests(unittest.TestCase):
                     "BOOTSTRAP_TEST_ARCHIVE": str(archive),
                     "BOOTSTRAP_CURL_LOG": str(curl_log),
                 },
-                replies="y\ny\ny\n",
+                replies="",
+                expected_prompts=_bootstrap_authorization_interactions("en"),
             )
             self.assertEqual(result.returncode, 29, result.stdout + result.stderr)
             handoff = json.loads(
@@ -2441,6 +3293,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(len(handoff["identity"].splitlines()), 2)
             self.assertTrue((root / "tools/setup_cli/.venv/pyvenv.cfg").is_file())
 
+    @macos_bootstrap_contract
     def test_uv_download_authorization_rejection_has_no_filesystem_mutation(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap uv decline ") as temporary:
             base = Path(temporary)
@@ -2476,6 +3329,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(self._tree_snapshot(root), before)
             self.assertFalse(curl_log.exists())
 
+    @macos_bootstrap_contract
     def test_api_venv_interpreter_symlink_is_not_selected_as_cli_base_python(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap api python ") as temporary:
             base = Path(temporary)
@@ -2512,6 +3366,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertIn("python find --managed-python --no-project 3.13", calls)
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
+    @macos_bootstrap_contract
     def test_cli_venv_internal_path_changed_after_approval_blocks_sync(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap venv race ") as temporary:
             base = Path(temporary)
@@ -2576,6 +3431,7 @@ class BootstrapScriptTests(unittest.TestCase):
             if uv_log.exists():
                 self.assertNotIn("sync --project", uv_log.read_text(encoding="utf-8"))
 
+    @macos_bootstrap_contract
     def test_failed_uv_archive_attempt_cleans_owned_staging_and_can_retry(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap uv retry ") as temporary:
             base = Path(temporary)
@@ -2602,7 +3458,8 @@ class BootstrapScriptTests(unittest.TestCase):
                 root / "tools/setup_cli/setup.sh",
                 [],
                 env=common_env,
-                replies="y\ny\ny\n",
+                replies="",
+                expected_prompts=_bootstrap_authorization_interactions("en"),
             )
             self.assertEqual(mismatch.returncode, 1, mismatch.stdout + mismatch.stderr)
             self.assertIn("checksum did not match", mismatch.stdout + mismatch.stderr)
@@ -2615,12 +3472,14 @@ class BootstrapScriptTests(unittest.TestCase):
                 root / "tools/setup_cli/setup.sh",
                 [],
                 env=common_env,
-                replies="y\ny\ny\n",
+                replies="",
+                expected_prompts=_bootstrap_authorization_interactions("en"),
             )
             self.assertEqual(retry.returncode, 1, retry.stdout + retry.stderr)
             self.assertTrue((root / ".setup/bootstrap-uv/uv").is_file())
             self.assertFalse(list((root / ".setup").glob(".bootstrap-uv-download.*")))
 
+    @macos_bootstrap_contract
     def test_failed_uv_download_leaves_no_destination_and_no_python_or_sync_action(
         self,
     ):
@@ -2652,13 +3511,15 @@ class BootstrapScriptTests(unittest.TestCase):
                     "BOOTSTRAP_CURL_LOG": str(curl_log),
                     "BOOTSTRAP_CURL_FAIL": "1",
                 },
-                replies="y\ny\ny\n",
+                replies="",
+                expected_prompts=_bootstrap_authorization_interactions("en"),
             )
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertFalse((root / ".setup/bootstrap-uv").exists())
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
+    @macos_bootstrap_contract
     def test_uv_download_timeout_uses_bounded_low_speed_policy_and_cleans_up(
         self,
     ):
@@ -2694,7 +3555,8 @@ class BootstrapScriptTests(unittest.TestCase):
                         "BOOTSTRAP_CURL_LOG": str(curl_log),
                         "BOOTSTRAP_CURL_EXIT_CODE": "28",
                     },
-                    replies="y\ny\ny\n",
+                    replies="",
+                    expected_prompts=_bootstrap_authorization_interactions(language),
                 )
                 output = result.stdout + result.stderr
                 self.assertEqual(result.returncode, 1, output)
@@ -2726,6 +3588,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 self.assertFalse((base / "uv-actions.txt").exists())
                 self.assertNotIn("setup_cli.wizard", output)
 
+    @macos_bootstrap_contract
     def test_uv_extraction_failure_removes_only_owned_staging(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap uv extract failure "
@@ -2755,7 +3618,8 @@ class BootstrapScriptTests(unittest.TestCase):
                     "BOOTSTRAP_TEST_ARCHIVE": str(archive),
                     "BOOTSTRAP_CURL_LOG": str(curl_log),
                 },
-                replies="y\ny\ny\n",
+                replies="",
+                expected_prompts=_bootstrap_authorization_interactions("en"),
             )
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn(
@@ -2765,6 +3629,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
+    @macos_bootstrap_contract
     def test_managed_python_failure_stops_before_sync(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap python failure "
@@ -2796,6 +3661,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertIn("python install 3.13 --no-config", calls.read_text())
             self.assertNotIn("sync --project", calls.read_text())
 
+    @macos_bootstrap_contract
     def test_managed_python_is_scoped_and_locked_sync_uses_its_verified_identity(self):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap python managed "
@@ -2890,6 +3756,9 @@ class BootstrapScriptTests(unittest.TestCase):
     ) -> None:
         fake_curl = root / "test-tools/curl"
         fake_curl.parent.mkdir(parents=True, exist_ok=True)
+        python_candidate = fake_curl.parent / "python3.13"
+        if not python_candidate.exists() and not python_candidate.is_symlink():
+            python_candidate.symlink_to(BASE_PYTHON)
         fake_curl.write_text(
             "#!/bin/sh\n"
             f'for argument in "$@"; do '
@@ -2923,10 +3792,17 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             fake_tar.chmod(0o755)
             source = source.replace("/usr/bin/tar", shlex.quote(str(fake_tar)))
-        source = source.replace(
-            "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
-            f"for path_entry in {shlex.quote(str(root / 'test-tools'))} {shlex.quote(str(BASE_PYTHON.parent))}; do",
+        original_search = (
+            "for path_entry in /opt/homebrew/bin /usr/local/bin "
+            "/usr/bin /bin /usr/sbin /sbin; do"
         )
+        isolated_search = (
+            f"for path_entry in {shlex.quote(str(root / 'test-tools'))}; do"
+        )
+        if original_search in source:
+            source = source.replace(original_search, isolated_search, 1)
+        elif isolated_search not in source:
+            raise AssertionError("Bootstrap executable search fixture was not isolated")
         script.write_text(source, encoding="utf-8")
 
     def _write_managed_python_uv(
@@ -3017,20 +3893,7 @@ class BootstrapScriptTests(unittest.TestCase):
         interactions: list[tuple[str, list[tuple[float, str]]]],
         timeout: float,
     ) -> subprocess.CompletedProcess[str]:
-        master, slave = pty.openpty()
-        process = subprocess.Popen(
-            ["/bin/bash", str(script), *arguments],
-            cwd=script.parent,
-            env=env,
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            start_new_session=True,
-            preexec_fn=lambda: _attach_test_tty(slave),  # noqa: PLW1509
-            close_fds=True,
-        )
-        os.close(slave)
-        os.set_blocking(master, False)
+        process, master = _start_tty_process(script, arguments, env)
         output = bytearray()
         deadline = time.monotonic() + timeout
 
@@ -3098,8 +3961,10 @@ class BootstrapScriptTests(unittest.TestCase):
                 "",
             )
         finally:
-            _terminate_test_group(process)
-            os.close(master)
+            try:
+                _cleanup_test_group_preserving_error(process)
+            finally:
+                _close_tty_master(master)
 
     @staticmethod
     def _run_tty(
@@ -3108,26 +3973,65 @@ class BootstrapScriptTests(unittest.TestCase):
         *,
         env: dict[str, str],
         replies: str,
+        expected_prompts: list[tuple[str, str]] | None = None,
         timeout: float = 40,
     ) -> subprocess.CompletedProcess[str]:
-        master, slave = pty.openpty()
-        process = subprocess.Popen(
-            ["/bin/bash", str(script), *arguments],
-            cwd=script.parent,
-            env=env,
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            start_new_session=True,
-            preexec_fn=lambda: _attach_test_tty(slave),  # noqa: PLW1509
-            close_fds=True,
-        )
-        os.close(slave)
-        os.set_blocking(master, False)
+        process, master = _start_tty_process(script, arguments, env)
         output = bytearray()
         deadline = time.monotonic() + timeout
         try:
-            os.write(master, replies.encode())
+            if expected_prompts is None:
+                os.write(master, replies.encode())
+            else:
+                cursor = 0
+                for expected_prompt, answer in expected_prompts:
+                    expected = expected_prompt.encode()
+                    consumed = False
+                    while True:
+                        status, marker_end = _authorization_event(
+                            bytes(output), cursor, expected
+                        )
+                        if status == "unexpected":
+                            raise AssertionError(
+                                "Unexpected Bootstrap authorization prompt; "
+                                f"expected={expected_prompt!r}; "
+                                f"observed={output.count(b'[y/N]')}; "
+                                f"prompts={_safe_bootstrap_prompt_summary(bytes(output))}; "
+                                f"{_python_fixture_diagnostic()}"
+                            )
+                        if status == "matched":
+                            cursor = marker_end
+                            os.write(master, answer.encode())
+                            consumed = True
+                            break
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                "Expected Bootstrap prompt was not observed; "
+                                f"expected={expected_prompt!r}; "
+                                f"prompts={_safe_bootstrap_prompt_summary(bytes(output))}; "
+                                f"{_python_fixture_diagnostic()}"
+                            )
+                        readable, _, _ = select.select(
+                            [master], [], [], min(0.1, remaining)
+                        )
+                        if readable:
+                            try:
+                                chunk = os.read(master, 4096)
+                            except (BlockingIOError, OSError):
+                                break
+                            if not chunk:
+                                break
+                            output.extend(chunk)
+                        if process.poll() is not None:
+                            break
+                    if not consumed:
+                        raise AssertionError(
+                            "Bootstrap exited before the complete expected prompt; "
+                            f"expected={expected_prompt!r}; "
+                            f"prompts={_safe_bootstrap_prompt_summary(bytes(output))}; "
+                            f"{_python_fixture_diagnostic()}"
+                        )
             while process.poll() is None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -3144,6 +4048,15 @@ class BootstrapScriptTests(unittest.TestCase):
                     if not chunk:
                         break
                     output.extend(chunk)
+                    if expected_prompts is not None and output.count(b"[y/N]") > len(
+                        expected_prompts
+                    ):
+                        raise AssertionError(
+                            "Bootstrap requested an unexpected extra authorization; "
+                            f"observed={output.count(b'[y/N]')}; "
+                            f"prompts={_safe_bootstrap_prompt_summary(bytes(output))}; "
+                            f"{_python_fixture_diagnostic()}"
+                        )
             while True:
                 readable, _, _ = select.select([master], [], [], 0)
                 if not readable:
@@ -3155,6 +4068,16 @@ class BootstrapScriptTests(unittest.TestCase):
                 if not chunk:
                     break
                 output.extend(chunk)
+            if expected_prompts is not None and output.count(b"[y/N]") != len(
+                expected_prompts
+            ):
+                raise AssertionError(
+                    "Bootstrap authorization prompt count differed after exit; "
+                    f"expected={len(expected_prompts)}; "
+                    f"observed={output.count(b'[y/N]')}; "
+                    f"prompts={_safe_bootstrap_prompt_summary(bytes(output))}; "
+                    f"{_python_fixture_diagnostic()}"
+                )
             returncode = process.wait(timeout=2)
             return subprocess.CompletedProcess(
                 ["/bin/bash", str(script), *arguments],
@@ -3163,8 +4086,10 @@ class BootstrapScriptTests(unittest.TestCase):
                 "",
             )
         finally:
-            _terminate_test_group(process)
-            os.close(master)
+            try:
+                _cleanup_test_group_preserving_error(process)
+            finally:
+                _close_tty_master(master)
 
     @staticmethod
     def _run_tty_until_file(
@@ -3174,24 +4099,14 @@ class BootstrapScriptTests(unittest.TestCase):
         env: dict[str, str],
         replies: str,
         marker: Path,
+        owned_executable: Path,
+        ownership_token: str,
         timeout: float,
     ) -> subprocess.CompletedProcess[str]:
-        master, slave = pty.openpty()
-        process = subprocess.Popen(
-            ["/bin/bash", str(script), *arguments],
-            cwd=script.parent,
-            env=env,
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            start_new_session=True,
-            preexec_fn=lambda: _attach_test_tty(slave),  # noqa: PLW1509
-            close_fds=True,
-        )
-        os.close(slave)
-        os.set_blocking(master, False)
+        process, master = _start_tty_process(script, arguments, env)
         output = bytearray()
         deadline = time.monotonic() + timeout
+        owned_group = None
         try:
             os.write(master, replies.encode())
             while not marker.exists():
@@ -3213,6 +4128,9 @@ class BootstrapScriptTests(unittest.TestCase):
                 if process.poll() is not None:
                     break
             if marker.exists():
+                owned_group = _owned_child_group(
+                    marker, owned_executable, process, ownership_token
+                )
                 # Interrupt Bootstrap's foreground group. Its controller must
                 # forward termination to the independently-owned child group.
                 os.killpg(process.pid, signal.SIGINT)
@@ -3234,6 +4152,17 @@ class BootstrapScriptTests(unittest.TestCase):
                         break
                     output.extend(chunk)
             returncode = process.wait(timeout=1)
+            if owned_group is not None:
+                group_deadline = time.monotonic() + 1
+                while time.monotonic() < group_deadline and _process_group_exists(
+                    owned_group[1]
+                ):
+                    time.sleep(0.01)
+                if _process_group_exists(owned_group[1]):
+                    raise AssertionError(
+                        "Bootstrap exited while its owned child group remained; "
+                        "production cleanup failed"
+                    )
             while select.select([master], [], [], 0)[0]:
                 try:
                     chunk = os.read(master, 4096)
@@ -3249,13 +4178,13 @@ class BootstrapScriptTests(unittest.TestCase):
                 "",
             )
         finally:
-            _terminate_test_group(process)
-            if marker.exists():
+            try:
                 try:
-                    os.killpg(int(marker.read_text(encoding="utf-8")), signal.SIGKILL)
-                except (ProcessLookupError, ValueError):
-                    pass
-            os.close(master)
+                    _cleanup_test_group_preserving_error(process)
+                finally:
+                    _terminate_owned_child_group(owned_group)
+            finally:
+                _close_tty_master(master)
 
     @staticmethod
     def _run_tty_until_text(
@@ -3267,31 +4196,17 @@ class BootstrapScriptTests(unittest.TestCase):
         timeout: float,
         signal_number: int = signal.SIGINT,
     ) -> subprocess.CompletedProcess[str]:
-        master, slave = pty.openpty()
-        process = subprocess.Popen(
-            ["/bin/bash", str(script), *arguments],
-            cwd=script.parent,
-            env=env,
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            start_new_session=True,
-            preexec_fn=lambda: _attach_test_tty(slave),  # noqa: PLW1509
-            close_fds=True,
-        )
-        os.close(slave)
-        foreground_pgid = os.tcgetpgrp(master)
-        if foreground_pgid != os.getpgid(process.pid):
-            _terminate_test_group(process)
-            os.close(master)
-            raise AssertionError(
-                "Bootstrap is not the PTY foreground group: "
-                f"foreground={foreground_pgid}, bootstrap={os.getpgid(process.pid)}"
-            )
-        os.set_blocking(master, False)
+        process, master = _start_tty_process(script, arguments, env)
         output = bytearray()
         deadline = time.monotonic() + timeout
         try:
+            foreground_pgid = os.tcgetpgrp(master)
+            bootstrap_pgid = os.getpgid(process.pid)
+            if foreground_pgid != bootstrap_pgid:
+                raise AssertionError(
+                    "Bootstrap is not the PTY foreground group: "
+                    f"foreground={foreground_pgid}, bootstrap={bootstrap_pgid}"
+                )
             while text.encode() not in output:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -3338,8 +4253,10 @@ class BootstrapScriptTests(unittest.TestCase):
                 "",
             )
         finally:
-            _terminate_test_group(process)
-            os.close(master)
+            try:
+                _cleanup_test_group_preserving_error(process)
+            finally:
+                _close_tty_master(master)
 
     @staticmethod
     def _make_repository(root: Path) -> None:

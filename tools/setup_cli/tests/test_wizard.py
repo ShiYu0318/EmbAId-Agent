@@ -257,6 +257,32 @@ def _action_result(
 
 
 class WizardTests(unittest.TestCase):
+    def setUp(self):
+        # Wizard tests use an explicit macOS ARM64 target with controlled
+        # adapters. The executor still has a separate real unsupported-host
+        # regression below.
+        self._platform_patches = [
+            mock.patch(
+                "setup_cli.installation.executor.platform.system",
+                return_value="Darwin",
+            ),
+            mock.patch(
+                "setup_cli.installation.executor.platform.machine",
+                return_value="arm64",
+            ),
+            mock.patch(
+                "setup_cli.installation.macos.platform.system",
+                return_value="Darwin",
+            ),
+            mock.patch(
+                "setup_cli.installation.macos.platform.machine",
+                return_value="arm64",
+            ),
+        ]
+        for patcher in self._platform_patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def _report(self, updates: dict[str, dict]) -> DoctorReport:
         report = _synthetic_report()
         return DoctorReport(
@@ -333,6 +359,8 @@ class WizardTests(unittest.TestCase):
             "apps/widget": ("esbuild",),
             "packages/sdk-js": ("tsup",),
         }
+        node_environment = dict(os.environ)
+        node_environment["PATH"] = str(node_path.parent)
 
         with tempfile.TemporaryDirectory(prefix="wizard frontend fixture ") as temp:
             root = Path(temp)
@@ -341,7 +369,7 @@ class WizardTests(unittest.TestCase):
             def probe():
                 return _frontend_dependencies(
                     root,
-                    environment={"PATH": str(node_path.parent)},
+                    environment=node_environment,
                     node_path=node_path,
                 )
 
@@ -1648,7 +1676,7 @@ class WizardTests(unittest.TestCase):
 
                 def choose_rediagnosis(self, language):
                     self.failures_menu_called = True
-                    return True
+                    raise AssertionError("result rendering must not offer retry")
 
             ui = InterruptAfterResultUI()
             ui.failures_menu_called = False
@@ -1668,12 +1696,17 @@ class WizardTests(unittest.TestCase):
             self._repo(root)
 
             class OwnedThenFailedCleanup(_Adapter):
+                start_calls = 0
+                cleanup_calls = 0
+
                 def execute(self, action, context, **kwargs):
                     if action.action_id == "ollama.service.start_temp":
+                        self.start_calls += 1
                         kwargs["register_owned_resource"](object())
                         kwargs["cancellation"].cancel()
                         return _action_result(action, check_ids=action.check_ids)
                     if action.action_id == "ollama.service.stop_temp":
+                        self.cleanup_calls += 1
                         return ActionResult(
                             action.action_id,
                             ActionStatus.FAILED,
@@ -1701,7 +1734,7 @@ class WizardTests(unittest.TestCase):
 
                 def choose_rediagnosis(self, language):
                     self.retry_offered = True
-                    return True
+                    raise AssertionError("cleanup failure must not offer retry")
 
             report = self._report(
                 {
@@ -1713,10 +1746,11 @@ class WizardTests(unittest.TestCase):
             )
             ui = InterruptingWarningUI()
             ui.retry_offered = False
+            adapter = OwnedThenFailedCleanup()
             orchestrator, _adapters = self._orchestrator(
                 root,
                 ui,
-                adapter=OwnedThenFailedCleanup(),
+                adapter=adapter,
                 diagnostics=lambda *_args, _report=report, **_kwargs: (
                     _report.platform,
                     _report.checks,
@@ -1728,6 +1762,8 @@ class WizardTests(unittest.TestCase):
             )
             self.assertEqual(outcome.exit_code, WizardExitCode.FAILED)
             self.assertFalse(ui.retry_offered)
+            self.assertEqual(adapter.start_calls, 1)
+            self.assertEqual(adapter.cleanup_calls, 1)
 
     def test_orchestrator_progress_ui_errors_do_not_rewrite_executor_result(self):
         for failure_point in ("progress", "end", "result"):
@@ -1760,12 +1796,13 @@ class WizardTests(unittest.TestCase):
                         return super().show_result(result, language, verbose)
 
                 ui = FailingPresentation()
-                orchestrator, _adapters = self._orchestrator(root, ui)
+                orchestrator, adapters = self._orchestrator(root, ui)
                 outcome = orchestrator.run(language="en", mode=SetupMode.QUICK)
                 self.assertEqual(outcome.exit_code, WizardExitCode.SUCCESS)
                 self.assertEqual(
                     outcome.installation_result.status, InstallationStatus.SUCCESS
                 )
+                self.assertTrue(any(adapter.calls for adapter in adapters))
 
     def test_begin_progress_failure_does_not_start_executor_and_closes_partial_ui(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -2577,7 +2614,9 @@ class WizardTests(unittest.TestCase):
             )
             context = ExecutionContext(
                 root,
-                api_base_python_path=Path(sys.executable).resolve(),
+                api_base_python_path=Path(
+                    getattr(sys, "_base_executable", sys.executable)
+                ).resolve(),
             )
 
             class CapturingUI(_UI):
@@ -2594,11 +2633,32 @@ class WizardTests(unittest.TestCase):
                     )
 
             ui = CapturingUI()
+
+            class SyntheticDarwinPlatform:
+                def identify(self):
+                    return _synthetic_report().platform, CheckResult(
+                        "platform.support",
+                        "platform",
+                        Status.PASS,
+                        "Synthetic supported target for host-independent Wizard integration.",
+                        required=True,
+                        message_key="platform.supported",
+                    )
+
+            def diagnostics_for_supported_target(
+                selected_root, *, execution_context
+            ):
+                return run_diagnostics(
+                    selected_root,
+                    platform_adapter=SyntheticDarwinPlatform(),
+                    execution_context=execution_context,
+                )
+
             orchestrator = WizardOrchestrator(
                 root=root,
                 interaction=ui,
                 context_factory=lambda _root: context,
-                diagnostics=run_diagnostics,
+                diagnostics=diagnostics_for_supported_target,
                 configuration_factory=lambda ctx: ConfigurationManager(ctx, environ={}),
                 readiness=lambda _context: True,
                 ollama_target_diagnostics=lambda _context: CheckResult(
@@ -2611,16 +2671,21 @@ class WizardTests(unittest.TestCase):
                     message_key="ollama.installation.available",
                 ),
             )
-            with mock.patch.dict(
-                os.environ,
-                {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
-                clear=True,
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"PATH": os.defpath},
+                ),
             ):
                 outcome = orchestrator.run(
                     language="en", mode=SetupMode.QUICK, dry_run=True
                 )
 
-            self.assertEqual(outcome.exit_code, WizardExitCode.INCOMPLETE)
+            self.assertEqual(
+                outcome.exit_code,
+                WizardExitCode.INCOMPLETE,
+                (outcome.message_key, outcome.planning_result, ui.messages),
+            )
             self.assertIsNotNone(outcome.planning_result)
             check = next(
                 item for item in ui.report.checks if item.check_id == "config.required"
@@ -2635,6 +2700,14 @@ class WizardTests(unittest.TestCase):
             self.assertIn(
                 "config.configure",
                 {action.action_id for action in outcome.planning_result.plan.actions},
+                (
+                    outcome.planning_result.blocking_issues,
+                    outcome.planning_result.issues,
+                    [
+                        (item.check_id, item.status, item.message_key)
+                        for item in ui.report.checks
+                    ],
+                ),
             )
             self.assertTrue(
                 any(
@@ -3205,8 +3278,13 @@ class WizardTests(unittest.TestCase):
             self._repo(root)
 
             class RecheckExecutableUI(_UI):
+                rechecks = 0
+
                 def choose_rediagnosis(self, language):
-                    node.chmod(0o600)
+                    self.rechecks += 1
+                    if self.rechecks > 1:
+                        raise AssertionError("unexpected extra re-diagnosis")
+                    node.unlink()
                     return True
 
             ui = RecheckExecutableUI(rediagnose=True)
@@ -3284,6 +3362,36 @@ class WizardTests(unittest.TestCase):
                 outcome.installation_result.status, InstallationStatus.FAILED
             )
             self.assertEqual(len(adapters), 1)
+
+    def test_unsupported_preflight_uses_finite_rediagnosis_and_never_mutates(self):
+        for operating_system, architecture in (
+            ("Linux", "x86_64"),
+            ("Windows", "AMD64"),
+        ):
+            with (
+                self.subTest(operating_system=operating_system),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                self._repo(root)
+                ui = _UI(rediagnose=True)
+                orchestrator, adapters = self._orchestrator(root, ui)
+                with (
+                    mock.patch(
+                        "setup_cli.installation.executor.platform.system",
+                        return_value=operating_system,
+                    ),
+                    mock.patch(
+                        "setup_cli.installation.executor.platform.machine",
+                        return_value=architecture,
+                    ),
+                ):
+                    outcome = orchestrator.run(language="en", mode=SetupMode.QUICK)
+
+                self.assertEqual(outcome.exit_code, WizardExitCode.INCOMPLETE)
+                self.assertEqual(ui.diagnostics_count, 2)
+                self.assertEqual(len(adapters), 2)
+                self.assertTrue(all(not adapter.calls for adapter in adapters))
 
 
 if __name__ == "__main__":

@@ -91,6 +91,10 @@ class _InspectingRunner:
 
 
 class PnpmNpmConfigIsolationTests(unittest.TestCase):
+    def test_missing_posix_nofollow_capability_fails_closed(self):
+        with patch("setup_cli.installation.macos.os", new=object()):
+            self.assertIsNone(_create_npm_config_files())
+
     def _run_adapter(self, root: Path, runner: _InspectingRunner):
         node = root / "node"
         node.write_text("controlled node\n", encoding="utf-8")
@@ -120,6 +124,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             )
         return result, context, node
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_private_configs_are_distinct_empty_and_cleaned_for_command_outcomes(self):
         outcomes = (
             (InstallCommandResult(0), ActionStatus.SUCCESS, None),
@@ -174,6 +185,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
                     self.assertIsNone(result.context_update)
                     self.assertEqual(result.satisfied_check_ids, ())
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_config_creation_failure_does_not_run_npm(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -210,6 +228,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertEqual(runner.calls, [])
             self.assertIsNone(result.context_update)
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_mkdtemp_failure_has_no_owned_resource_to_clean(self):
         with tempfile.TemporaryDirectory() as temp:
             with (
@@ -225,6 +250,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
                 self.assertIsNone(_create_npm_config_files())
             self.assertEqual(list(Path(temp).iterdir()), [])
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_directory_identity_probe_failure_reports_cleanup_uncertainty(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -267,6 +299,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertEqual(len(created_directories), 1)
             self.assertTrue(created_directories[0].is_dir())
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_runtime_project_npmrc_is_rejected_before_install(self):
         for kind in ("file", "symlink", "dangling_symlink", "directory", "denied"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp:
@@ -332,6 +371,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
                 elif kind == "denied":
                     self.assertFalse(project_config.exists())
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_missing_runtime_project_config_allows_isolated_command(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -344,6 +390,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertFalse(runtime_config.exists())
             self.assertIsNotNone(result.context_update)
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_repository_npmrc_is_ignored_by_prefix_install_contract(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -357,6 +410,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertEqual(result.error_code, "installer.command_failed")
             self.assertEqual(len(runner.calls), 1)
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_partial_config_creation_failure_cleans_created_files(self):
         with tempfile.TemporaryDirectory() as temp:
             real_open = os.open
@@ -387,6 +447,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertFalse(created_user_configs[0].exists())
             self.assertFalse(created_user_configs[0].parent.exists())
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_keyboard_interrupt_after_first_config_cleans_owned_resources(self):
         with tempfile.TemporaryDirectory() as temp:
             real_open = os.open
@@ -417,6 +484,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertFalse(created[0].exists())
             self.assertEqual(list(Path(temp).iterdir()), [])
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_keyboard_interrupt_during_second_config_never_unlinks_unowned_file(self):
         with tempfile.TemporaryDirectory() as temp:
             real_open = os.open
@@ -457,6 +531,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
                     if child.is_dir():
                         child.rmdir()
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_creation_cancellation_never_runs_npm_and_preserves_cleanup_priority(self):
         for cleanup_failed, expected_status, expected_error in (
             (False, ActionStatus.CANCELLED, "installer.cancelled"),
@@ -506,6 +587,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
                 self.assertEqual(result.satisfied_check_ids, ())
                 self.assertIsNone(result.context_update)
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_cleanup_refuses_replaced_config_and_preserves_external_target(self):
         with tempfile.TemporaryDirectory() as temp:
             sentinel = Path(temp) / "sentinel"
@@ -519,6 +607,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep")
             self.assertTrue(lease.directory.exists())
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_failed_cleanup_prevents_success_and_context_handoff(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -574,6 +669,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertEqual(result.satisfied_check_ids, ())
             self.assertTrue(real_lease.cleanup())
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_command_failure_and_config_cleanup_failure_preserve_safe_diagnostic(self):
         outcomes = (
             (
@@ -642,6 +744,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
                 self.assertNotIn(str(root), repr(result))
                 self.assertTrue(real_lease.cleanup())
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_runner_exception_is_safely_classified_and_does_not_leak_text(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -691,6 +800,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertNotIn("secret-token", repr(result))
             self.assertNotIn("/private/private-cache", repr(result))
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_partial_creation_cleanup_failure_is_distinct_and_not_run(self):
         with tempfile.TemporaryDirectory() as temp:
             real_open = os.open
@@ -727,6 +843,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertTrue(real_cleanup(parent, directory, identity, files))
             self.assertFalse(directory.exists())
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_partial_creation_cleanup_failure_blocks_npm_command(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -756,6 +879,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
             self.assertIsNone(result.context_update)
             self.assertEqual(result.satisfied_check_ids, ())
 
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
+    )
     def test_cleanup_refuses_replaced_directory_identity(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -775,6 +905,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
 
     @unittest.skipUnless(
         shutil.which("npm") and shutil.which("node"), "宿主機未提供 npm／Node"
+    )
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
     )
     def test_host_npm_version_accepts_distinct_configs_without_install_or_network(self):
         npm = shutil.which("npm")
@@ -801,9 +938,9 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
                     [
                         npm,
                         "--userconfig",
-                        "/dev/null",
+                        os.devnull,
                         "--globalconfig",
-                        "/dev/null",
+                        os.devnull,
                         "--version",
                     ],
                     cwd=temp,
@@ -893,6 +1030,13 @@ class PnpmNpmConfigIsolationTests(unittest.TestCase):
 
     @unittest.skipUnless(
         shutil.which("npm") and shutil.which("node"), "宿主機未提供 npm／Node"
+    )
+    @unittest.skipUnless(
+        os.name == "posix"
+        and hasattr(os, "O_NOFOLLOW")
+        and hasattr(os, "geteuid")
+        and hasattr(os, "fchmod"),
+        "private npm config lease requires POSIX O_NOFOLLOW, geteuid, and fchmod semantics",
     )
     def test_host_npm_project_config_lookup_and_cli_precedence_are_read_only(self):
         npm = shutil.which("npm")

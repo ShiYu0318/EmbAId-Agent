@@ -3,6 +3,8 @@ from __future__ import annotations
 import http.server
 import io
 import json
+import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,9 +13,11 @@ import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from setup_cli.core.models import CheckResult, DoctorReport, Status
+from setup_cli.core.commands import CommandResult
 from setup_cli.installation.command import InstallCommandResult
 from setup_cli.installation.configuration import ConfigurationManager
 from setup_cli.installation.context import ExecutionContext
@@ -238,6 +242,59 @@ class FakeProcess:
 
 
 class OllamaPreparationTests(unittest.TestCase):
+    def setUp(self):
+        # Integration plans target the supported adapter host while exercising
+        # fake processes and HTTP. Unsupported-host rejection remains covered
+        # by the executor's dedicated gate tests.
+        patcher = patch(
+            "setup_cli.installation.executor.platform",
+            SimpleNamespace(system=lambda: "Darwin", machine=lambda: "arm64"),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        adapter_patcher = patch(
+            "setup_cli.installation.macos.platform",
+            SimpleNamespace(system=lambda: "Darwin", machine=lambda: "arm64"),
+        )
+        adapter_patcher.start()
+        self.addCleanup(adapter_patcher.stop)
+        probe_patcher = patch(
+            "setup_cli.deployments.local.run_command",
+            side_effect=self._run_script_probe_fixture,
+        )
+        probe_patcher.start()
+        self.addCleanup(probe_patcher.stop)
+
+    @staticmethod
+    def _run_script_probe_fixture(command, **kwargs):
+        """Resolve shell-shaped test tools without requiring POSIX execution."""
+        executable = Path(command[0])
+        if not executable.is_absolute():
+            environment = kwargs.get("env") or os.environ
+            path_value = next(
+                (value for key, value in environment.items() if key.lower() == "path"),
+                None,
+            )
+            selected = shutil.which(command[0], path=path_value)
+            if selected is None:
+                return CommandResult(str(command[0]), None, error="not_found")
+            executable = Path(selected)
+        try:
+            source = executable.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return CommandResult(str(command[0]), None, error="not_found")
+        exit_match = re.search(r"(?m)^\s*exit\s+(\d+)\s*$", source)
+        if exit_match:
+            return CommandResult(str(command[0]), int(exit_match.group(1)))
+        output_parts = []
+        for match in re.finditer(r"(?:printf|echo)\s+(['\"])(.*?)\1", source):
+            output_parts.append(match.group(2).replace("\\n", "\n"))
+            if match.group(0).lstrip().startswith("echo"):
+                output_parts.append("\n")
+        if not output_parts:
+            return CommandResult(str(command[0]), 1)
+        return CommandResult(str(command[0]), 0, "".join(output_parts))
+
     def _final_verification_root(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -265,15 +322,23 @@ class OllamaPreparationTests(unittest.TestCase):
         return root, context, ConfigurationManager(context, environ=environment)
 
     def execute(self, adapter, action, context, **kwargs):
-        return adapter.execute(
-            action,
-            context,
-            cancellation=kwargs.get("cancellation", CancellationToken()),
-            prior_results=kwargs.get("prior_results", ()),
-            owned_resources=kwargs.get("owned_resources", ()),
-            register_owned_resource=kwargs.get("register", lambda _resource: None),
-            on_progress=kwargs.get("on_progress"),
-        )
+        # These tests exercise the macOS adapter contract with controlled
+        # processes and transports; host support is tested separately.
+        with (
+            patch(
+                "setup_cli.installation.macos.platform",
+                SimpleNamespace(system=lambda: "Darwin", machine=lambda: "arm64"),
+            ),
+        ):
+            return adapter.execute(
+                action,
+                context,
+                cancellation=kwargs.get("cancellation", CancellationToken()),
+                prior_results=kwargs.get("prior_results", ()),
+                owned_resources=kwargs.get("owned_resources", ()),
+                register_owned_resource=kwargs.get("register", lambda _resource: None),
+                on_progress=kwargs.get("on_progress"),
+            )
 
     def test_ollama_reuse_verifies_same_executable_and_hands_off_context(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -311,6 +376,47 @@ class OllamaPreparationTests(unittest.TestCase):
                 "ollama.installed", "ollama", executable, context
             )
 
+    def test_ollama_reuse_runs_selected_executable_probe_portably(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            executable = self._write_tool(
+                Path(temporary)
+                / ("ollama.exe" if os.name == "nt" else "ollama"),
+                'echo "ollama version 0.5.0"',
+            )
+            action = InstallAction(
+                "ollama.reuse",
+                ActionType.REUSE,
+                ("ollama.installed",),
+                description_key="test.ollama.reuse",
+            )
+            context = ExecutionContext(Path(temporary), ollama_path=executable)
+
+            with patch(
+                "setup_cli.providers.ollama.run_command",
+                side_effect=self._run_script_probe_fixture,
+            ) as version_probe:
+                result = self.execute(MacOSInstallerAdapter(), action, context)
+
+            self.assertEqual(
+                result.status,
+                ActionStatus.SUCCESS,
+                (
+                    result.error_code,
+                    executable.is_file(),
+                    os.access(executable, os.X_OK),
+                    [
+                        (Path(call.args[0][0]).name, tuple(call.args[0][1:]))
+                        for call in version_probe.call_args_list
+                    ],
+                ),
+            )
+            version_probe.assert_called_once()
+            self.assertEqual(
+                version_probe.call_args.args[0], [str(executable), "--version"]
+            )
+            self.assertEqual(result.context_update.executable, executable)
+            self.assertEqual(result.satisfied_check_ids, ("ollama.installed",))
+
     @staticmethod
     def _write_tool(path: Path, body: str) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -318,6 +424,10 @@ class OllamaPreparationTests(unittest.TestCase):
         path.chmod(0o700)
         return path
 
+    @unittest.skipUnless(
+        os.name == "posix",
+        "Synthetic Homebrew install requires POSIX absolute paths and Cellar layout",
+    )
     def test_ollama_install_decision_uses_real_version_probe_states(self):
         action = InstallAction(
             "ollama.install",
@@ -329,7 +439,8 @@ class OllamaPreparationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             bin_dir = root / "bin"
-            brew = self._write_tool(bin_dir / "brew", 'echo "Homebrew 4.4.0"')
+            brew_name = "brew.exe" if os.name == "nt" else "brew"
+            brew = self._write_tool(bin_dir / brew_name, 'echo "Homebrew 4.4.0"')
             prefix = root / "opt" / "ollama"
 
             class Runner:
@@ -2173,6 +2284,10 @@ class OllamaPreparationTests(unittest.TestCase):
         self.assertEqual(result.status, ActionStatus.FAILED)
         self.assertEqual(result.error_code, "installer.final_verification_failed")
 
+    @unittest.skipUnless(
+        os.name == "posix",
+        "Integration requires POSIX Homebrew layout and owned service process group",
+    )
     def test_real_planner_executor_and_adapter_prepare_and_clean_temporary_service(
         self,
     ):
@@ -2188,7 +2303,8 @@ class OllamaPreparationTests(unittest.TestCase):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(repository / relative, destination)
             brew_bin = temp_root / "bin"
-            brew = self._write_tool(brew_bin / "brew", 'echo "Homebrew 4.4.0"')
+            brew_name = "brew.exe" if os.name == "nt" else "brew"
+            brew = self._write_tool(brew_bin / brew_name, 'echo "Homebrew 4.4.0"')
             prefix = temp_root / "opt" / "ollama"
 
             class BrewRunner:
@@ -2416,6 +2532,14 @@ class OllamaPreparationTests(unittest.TestCase):
             )
             with (
                 patch(
+                    "setup_cli.installation.executor.platform.system",
+                    return_value="Darwin",
+                ),
+                patch(
+                    "setup_cli.installation.executor.platform.machine",
+                    return_value="arm64",
+                ),
+                patch(
                     "setup_cli.installation.macos._find_executable",
                     return_value=None,
                 ),
@@ -2489,6 +2613,14 @@ class OllamaPreparationTests(unittest.TestCase):
             )
             with (
                 patch(
+                    "setup_cli.installation.executor.platform.system",
+                    return_value="Darwin",
+                ),
+                patch(
+                    "setup_cli.installation.executor.platform.machine",
+                    return_value="arm64",
+                ),
+                patch(
                     "setup_cli.installation.macos._find_executable",
                     return_value=None,
                 ),
@@ -2541,6 +2673,14 @@ class OllamaPreparationTests(unittest.TestCase):
                 diagnostics=lambda _context: (platform, checks_pass),
             )
             with (
+                patch(
+                    "setup_cli.installation.executor.platform.system",
+                    return_value="Darwin",
+                ),
+                patch(
+                    "setup_cli.installation.executor.platform.machine",
+                    return_value="arm64",
+                ),
                 patch(
                     "setup_cli.installation.macos._find_executable",
                     return_value=None,
@@ -2645,6 +2785,14 @@ class OllamaPreparationTests(unittest.TestCase):
             production_adapter._authorization = authorization2
             with (
                 patch(
+                    "setup_cli.installation.executor.platform.system",
+                    return_value="Darwin",
+                ),
+                patch(
+                    "setup_cli.installation.executor.platform.machine",
+                    return_value="arm64",
+                ),
+                patch(
                     "setup_cli.installation.macos._find_executable",
                     return_value=None,
                 ),
@@ -2678,6 +2826,11 @@ class OllamaPreparationTests(unittest.TestCase):
                 ActionStatus.SUCCESS,
             )
 
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "fchmod") and hasattr(os, "O_NOFOLLOW"),
+        "full configure-to-final-gate flow requires POSIX fchmod/O_NOFOLLOW for "
+        "private configuration writes",
+    )
     def test_real_planner_executor_adapter_and_manager_configure_to_final_gate(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "repo"
@@ -2692,7 +2845,9 @@ class OllamaPreparationTests(unittest.TestCase):
                 shutil.copyfile(repository / relative, target)
 
             ollama = self._write_tool(
-                Path(temporary) / "bin" / "ollama",
+                Path(temporary)
+                / "bin"
+                / ("ollama.exe" if os.name == "nt" else "ollama"),
                 'echo "ollama version 0.5.0"',
             )
             context = ExecutionContext(root, ollama_path=ollama)
@@ -2820,9 +2975,19 @@ class OllamaPreparationTests(unittest.TestCase):
                         ),
                     )
 
-            result = execute_installation(
-                planning, context, ConfigIntegrationAdapter(), authorization
-            )
+            with (
+                patch(
+                    "setup_cli.installation.executor.platform.system",
+                    return_value="Darwin",
+                ),
+                patch(
+                    "setup_cli.installation.executor.platform.machine",
+                    return_value="arm64",
+                ),
+            ):
+                result = execute_installation(
+                    planning, context, ConfigIntegrationAdapter(), authorization
+                )
             self.assertEqual(
                 result.status.value,
                 "success",

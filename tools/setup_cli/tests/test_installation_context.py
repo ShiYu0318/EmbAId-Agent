@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,9 @@ from unittest.mock import patch
 from setup_cli.core.commands import CommandResult, _child_environment, run_command
 from setup_cli.core.models import CheckResult, Status
 from setup_cli.deployments.local import (
+    _BASE_PYTHON_IDENTITY_CODE,
+    _API_VENV_FRAMEWORK_HOME_CODE,
+    _API_VENV_IDENTITY_CODE,
     _api_dependencies,
     _api_venv_python,
     _find_python,
@@ -24,6 +28,11 @@ from setup_cli.deployments.local import (
 from setup_cli.installation.context import ExecutionContext
 from setup_cli.installation.models import ExecutionContextUpdate
 from setup_cli.providers.ollama import check_installation_in_context
+
+
+def _base_python_executable() -> Path:
+    """Return the interpreter underlying a test venv, not its venv launcher."""
+    return Path(getattr(sys, "_base_executable", sys.executable)).resolve()
 
 
 def prepare_venv_structure(venv_path: Path) -> None:
@@ -103,7 +112,7 @@ class ExecutionContextTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            executable = Path(sys.executable).resolve()
+            executable = _base_python_executable()
             info = executable.stat()
             identity = (
                 f"{executable}\n{info.st_dev}:{info.st_ino}:"
@@ -121,10 +130,12 @@ class ExecutionContextTests(unittest.TestCase):
                 self.assertEqual(context.api_base_python_path, executable)
                 self.assertEqual(context.api_base_python_identity, identity)
                 self.assertIsNone(context.api_python_path)
-                child = context.subprocess_environment({"PATH": "/usr/bin"})
+                child_path = root / "child-path"
+                child_path.mkdir()
+                child = context.subprocess_environment({"PATH": str(child_path)})
                 self.assertNotIn(BOOTSTRAP_API_BASE_PYTHON_ENV, child)
                 self.assertNotIn(BOOTSTRAP_API_BASE_PYTHON_IDENTITY_ENV, child)
-                self.assertEqual(child["PATH"], "/usr/bin")
+                self.assertEqual(child["PATH"], os.path.abspath(child_path))
 
     def test_handed_off_base_python_is_revalidated_and_matches_adapter_probe(self):
         from setup_cli.installation.macos import _inspect_tool
@@ -132,7 +143,7 @@ class ExecutionContextTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             self._write_repository_requirements(root)
-            executable = Path(sys.executable).resolve()
+            executable = _base_python_executable()
             info = executable.stat()
             identity = (
                 f"{executable}\n{info.st_dev}:{info.st_ino}:"
@@ -154,9 +165,15 @@ class ExecutionContextTests(unittest.TestCase):
                 },
             ):
                 context = ExecutionContext(root)
-                environment = context.subprocess_environment(
-                    {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+                base_environment = dict(os.environ)
+                path_key = next(
+                    (key for key in base_environment if key.casefold() == "path"),
+                    "PATH",
                 )
+                base_environment[path_key] = base_environment.get(
+                    path_key, os.defpath
+                )
+                environment = context.subprocess_environment(base_environment)
                 doctor = _python_tool_check(
                     root,
                     "3.13",
@@ -167,8 +184,8 @@ class ExecutionContextTests(unittest.TestCase):
                 adapter = _inspect_tool(
                     "tool.python", "api_python", executable, context
                 )
-            self.assertEqual(doctor.status, Status.PASS)
-            self.assertEqual(adapter.status, doctor.status)
+            self.assertEqual(doctor.status, Status.PASS, doctor)
+            self.assertEqual(adapter.status, doctor.status, adapter)
             self.assertEqual(adapter.detected_version, doctor.detected_version)
 
             changed_identity = identity.replace(str(info.st_ino), "0", 1)
@@ -181,6 +198,39 @@ class ExecutionContextTests(unittest.TestCase):
             )
             self.assertEqual(invalid.status, Status.ERROR)
 
+    def test_base_python_identity_handles_paths_without_common_drive(self):
+        executable = _base_python_executable()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            # Inject the simulated cross-drive condition only after all strict
+            # Path.resolve calls.  On Windows, resolve itself may use
+            # os.path.commonpath internally and must not be affected.
+            probe = _BASE_PYTHON_IDENTITY_CODE.replace(
+                "cli_venv = pathlib.Path(sys.argv[3])",
+                "cli_venv = pathlib.Path(sys.argv[3])\n"
+                "os.path.commonpath = lambda _paths: "
+                "(_ for _ in ()).throw(ValueError())",
+                1,
+            )
+            result = subprocess.run(
+                [
+                    str(executable),
+                    "-I",
+                    "-S",
+                    "-B",
+                    "-c",
+                    probe,
+                    str(executable),
+                    str(root / "apps/api/.venv"),
+                    str(root / "tools/setup_cli/.venv"),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_api_venv_has_priority_and_corruption_never_falls_back_to_base(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -188,7 +238,7 @@ class ExecutionContextTests(unittest.TestCase):
             venv.EnvBuilder(with_pip=False).create(api_venv)
             self._write_repository_requirements(root)
             (root / ".nvmrc").write_text("v20.11.0\n", encoding="utf-8")
-            base = Path(sys.executable).resolve()
+            base = _base_python_executable()
             selected_api_python = _api_venv_python(root)
             self.assertIsNotNone(selected_api_python)
             self.assertTrue(selected_api_python.is_relative_to(api_venv))
@@ -292,6 +342,264 @@ class ExecutionContextTests(unittest.TestCase):
                     (wrong_site / name).mkdir()
                 mismatch = _api_dependencies(mismatch_root)
                 self.assertEqual(mismatch.status, Status.FAIL)
+
+    def test_framework_venv_identity_requires_verified_home_executable_link(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            framework_bin = base / "Frameworks/Python.framework/Versions/3.14/bin"
+            framework_bin.mkdir(parents=True)
+            executable = framework_bin / "python3.14"
+            executable.write_text("synthetic executable", encoding="utf-8")
+            home = base / "opt/python@3.14/bin"
+            home.mkdir(parents=True)
+            (home / executable.name).symlink_to(executable)
+            other = base / "other/python3.14"
+            other.parent.mkdir()
+            other.write_text("different executable", encoding="utf-8")
+            wrong_home = base / "wrong-home"
+            wrong_home.mkdir()
+            (wrong_home / executable.name).symlink_to(other)
+            home_symlink = base / "home-symlink"
+            home_symlink.symlink_to(home, target_is_directory=True)
+
+            def verify(home_path: Path, base_path: Path, version: str) -> bool:
+                source = (
+                    "import os, pathlib\n"
+                    + _API_VENV_FRAMEWORK_HOME_CODE
+                    + "\nprint(verified_framework_home_link("
+                    + f"pathlib.Path({str(home_path)!r}), "
+                    + f"pathlib.Path({str(base_path)!r}), "
+                    + f"{executable.name!r}, {version!r}))"
+                )
+                result = subprocess.run(
+                    [sys.executable, "-I", "-c", source],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip() == "True"
+
+            self.assertTrue(verify(home, executable, "3.14"))
+            self.assertFalse(verify(wrong_home, executable, "3.14"))
+            self.assertFalse(verify(home_symlink, executable, "3.14"))
+            self.assertFalse(verify(home, executable, "3.13"))
+            self.assertFalse(verify(base / "missing", executable, "3.14"))
+
+            nested = framework_bin / "nested/python3.14"
+            nested.parent.mkdir()
+            nested.write_text("nested executable", encoding="utf-8")
+            nested_home = base / "nested-home"
+            nested_home.mkdir()
+            (nested_home / nested.name).symlink_to(nested)
+            self.assertFalse(verify(nested_home, nested, "3.14"))
+
+    def test_full_api_venv_identity_probe_requires_selected_entry_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            api_venv = root / "apps/api/.venv"
+            venv.EnvBuilder(with_pip=False).create(api_venv)
+            selected = _api_venv_python(root, None, api_venv)
+            self.assertIsNotNone(selected)
+            alternate = root / "alternate-python-entry"
+            alternate.symlink_to(selected)
+            probe = (
+                _API_VENV_IDENTITY_CODE
+                + "\nprint('IDENTITY_VALID=' + str(identity_valid))\n"
+            )
+
+            def run(expected: Path) -> bool:
+                result = subprocess.run(
+                    [
+                        str(selected),
+                        "-I",
+                        "-S",
+                        "-B",
+                        "-c",
+                        probe,
+                        str(api_venv),
+                        str(expected),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return "IDENTITY_VALID=True" in result.stdout
+
+            self.assertTrue(run(selected))
+            # Both paths identify the same executable inode, but the alternate
+            # entry was not the interpreter selected for this API venv.
+            self.assertTrue(os.path.samefile(alternate, selected))
+            self.assertFalse(run(alternate))
+
+    def test_full_api_venv_identity_probe_rejects_cross_venv_entry(self):
+        if os.name != "posix":
+            self.skipTest("uses POSIX venv interpreter symlink semantics")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            api_venv = root / "apps/api/.venv"
+            other_venv = root / "other/.venv"
+            venv.EnvBuilder(with_pip=False).create(api_venv)
+            venv.EnvBuilder(with_pip=False).create(other_venv)
+            api_python = _api_venv_python(root, None, api_venv)
+            other_python = _api_venv_python(root, None, other_venv)
+            probe = _API_VENV_IDENTITY_CODE + "\nprint(identity_valid)\n"
+            result = subprocess.run(
+                [
+                    str(other_python),
+                    "-I",
+                    "-S",
+                    "-B",
+                    "-c",
+                    probe,
+                    str(api_venv),
+                    str(api_python),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "False")
+
+    def test_full_api_venv_identity_probe_validates_framework_layout_and_home_link(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            version = f"{sys.version_info.major}.{sys.version_info.minor}"
+            venv_path = root / "apps/api/.venv"
+            venv_path.mkdir(parents=True)
+            (venv_path / "bin").mkdir()
+            reported = venv_path / "bin/python"
+            reported.symlink_to(sys.executable)
+            framework_bin = (
+                root
+                / "opt/python/Frameworks/Python.framework/Versions"
+                / version
+                / "bin"
+            )
+            framework_bin.mkdir(parents=True)
+            framework_python = framework_bin / "python3"
+            shutil.copy2(sys.executable, framework_python)
+            home = root / "opt/python/bin"
+            home.mkdir(parents=True)
+            (home / framework_python.name).symlink_to(framework_python)
+            config = venv_path / "pyvenv.cfg"
+            config.write_text(f"home = {home}\n", encoding="utf-8")
+
+            def probe(
+                base_executable: Path,
+                home_value: Path,
+                reported_path: Path,
+                runtime_prefix: Path = venv_path,
+                isolated_no_site: bool = True,
+            ):
+                config.write_text(f"home = {home_value}\n", encoding="utf-8")
+                prelude = (
+                    "import sys\n"
+                    f"sys.executable = {str(reported_path)!r}\n"
+                    f"sys._base_executable = {str(base_executable)!r}\n"
+                    f"sys.prefix = {str(runtime_prefix)!r}\n"
+                )
+                source = prelude + _API_VENV_IDENTITY_CODE + "\nprint(identity_valid)\n"
+                command = [sys.executable, "-I"]
+                if isolated_no_site:
+                    command.append("-S")
+                command.extend(["-B", "-c", source, str(venv_path), str(reported_path)])
+                result = subprocess.run(
+                    command,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip() == "True"
+
+            self.assertTrue(probe(framework_python, home, reported))
+            self.assertFalse(
+                probe(
+                    framework_python,
+                    home,
+                    reported,
+                    runtime_prefix=root,
+                    isolated_no_site=False,
+                )
+            )
+            nested_bin = framework_bin / "nested"
+            nested_bin.mkdir()
+            nested_python = nested_bin / framework_python.name
+            shutil.copy2(framework_python, nested_python)
+            nested_home = root / "nested-home"
+            nested_home.mkdir()
+            (nested_home / nested_python.name).symlink_to(nested_python)
+            self.assertFalse(probe(nested_python, nested_home, reported))
+            wrong_version_bin = root / "wrong/Python.framework/Versions/99.0/bin"
+            wrong_version_bin.mkdir(parents=True)
+            wrong_version_python = wrong_version_bin / "python3"
+            shutil.copy2(sys.executable, wrong_version_python)
+            wrong_version_home = root / "wrong-version-home"
+            wrong_version_home.mkdir()
+            (wrong_version_home / wrong_version_python.name).symlink_to(
+                wrong_version_python
+            )
+            self.assertFalse(probe(wrong_version_python, wrong_version_home, reported))
+            wrong_home = root / "wrong-home"
+            wrong_home.mkdir()
+            unrelated = root / "unrelated-python"
+            shutil.copy2(sys.executable, unrelated)
+            (wrong_home / framework_python.name).symlink_to(unrelated)
+            self.assertFalse(probe(framework_python, wrong_home, reported))
+
+    def test_real_homebrew_python_314_venv_identity_matches_doctor_and_adapter(self):
+        if sys.platform != "darwin":
+            self.skipTest("requires the host's native Homebrew Framework interpreter")
+        base_python = Path("/opt/homebrew/opt/python@3.14/bin/python3.14")
+        if not base_python.is_file() or not os.access(base_python, os.X_OK):
+            self.skipTest("requires an already installed Homebrew Python 3.14")
+        version = subprocess.run(
+            [str(base_python), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if version.returncode != 0 or version.stdout.strip() != "Python 3.14.4":
+            self.skipTest("requires the existing Homebrew Python 3.14.4 runtime")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            api_venv = root / "apps/api/.venv"
+            subprocess.run(
+                [str(base_python), "-m", "venv", "--without-pip", str(api_venv)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+            self._write_repository_requirements(root)
+            selected = _api_venv_python(root, None, api_venv)
+            self.assertIsNotNone(selected)
+            doctor = _python_tool_check(
+                root,
+                "3.13",
+                {"PATH": "/usr/bin:/bin"},
+            )
+            context = ExecutionContext(root, api_python_path=selected)
+            from setup_cli.installation.macos import _inspect_tool
+
+            adapter = _inspect_tool("tool.python", "api_python", selected, context)
+            dependencies = _api_dependencies(root, api_python_path=selected)
+            self.assertEqual(doctor.status, Status.PASS, doctor)
+            self.assertEqual(adapter.status, doctor.status)
+            self.assertEqual(adapter.detected_version, doctor.detected_version)
+            # The empty fixture intentionally lacks API packages; identity must
+            # still validate so this is a dependency FAIL, never an identity ERROR.
+            self.assertEqual(dependencies.status, Status.FAIL, dependencies)
 
     def test_real_venv_interpreter_from_another_environment_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -432,8 +740,17 @@ class ExecutionContextTests(unittest.TestCase):
             root = Path(temp)
             venv = root / ".setup/api-python"
             prepare_venv_structure(venv)
-            python = venv / "bin/python"
-            site = venv / "lib/python3.13/site-packages"
+            if os.name == "nt":
+                python = venv / "Scripts/python.exe"
+                site = venv / "Lib/site-packages"
+            else:
+                python = venv / "bin/python"
+                site = (
+                    venv
+                    / "lib"
+                    / f"python{sys.version_info.major}.{sys.version_info.minor}"
+                    / "site-packages"
+                )
             python.parent.mkdir(parents=True)
             site.mkdir(parents=True)
             python.touch()
@@ -452,7 +769,7 @@ class ExecutionContextTests(unittest.TestCase):
             self.assertEqual(result.status, Status.PASS)
             argv = command.call_args.args[0]
             self.assertEqual(argv[0], str(python))
-            self.assertIn(str(site), argv[-1])
+            self.assertIn(str(site), json.loads(argv[-1]))
             self.assertEqual(command.call_args.kwargs["env"], {"PATH": "/isolated/bin"})
 
     def test_doctor_consumes_injected_context_without_global_environment_changes(self):
@@ -910,16 +1227,19 @@ class InjectedCommandEnvironmentTests(unittest.TestCase):
                 popen.assert_not_called()
 
     def test_injected_environment_keeps_allowlist_and_forces_corepack_off(self):
-        child = _child_environment(
-            {
-                "PATH": "/selected/bin",
-                "HOME": "/synthetic/home",
-                "API_KEY": "SYNTHETIC_SECRET",
-                "COREPACK_ENABLE_NETWORK": "1",
-                "COREPACK_ENABLE_DOWNLOAD_PROMPT": "1",
-            }
-        )
-        self.assertEqual(child["PATH"], "/selected/bin")
+        with tempfile.TemporaryDirectory() as temporary:
+            selected_bin = Path(temporary) / "selected" / "bin"
+            selected_bin.mkdir(parents=True)
+            child = _child_environment(
+                {
+                    "PATH": str(selected_bin),
+                    "HOME": "/synthetic/home",
+                    "API_KEY": "SYNTHETIC_SECRET",
+                    "COREPACK_ENABLE_NETWORK": "1",
+                    "COREPACK_ENABLE_DOWNLOAD_PROMPT": "1",
+                }
+            )
+        self.assertEqual(child["PATH"], os.path.abspath(selected_bin))
         self.assertEqual(child["HOME"], "/synthetic/home")
         self.assertNotIn("API_KEY", child)
         self.assertEqual(child["COREPACK_ENABLE_NETWORK"], "0")

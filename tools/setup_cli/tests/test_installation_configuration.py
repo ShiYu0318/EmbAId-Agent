@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from setup_cli.core.models import CheckResult, DoctorReport, Status
 from setup_cli.deployments.local import parse_env_text
+from setup_cli.installation import configuration as configuration_module
 from setup_cli.installation.configuration import (
     _API_DEFAULTS,
     _CHAT_PROVIDERS,
@@ -317,6 +318,37 @@ class ConfigurationManagerTests(unittest.TestCase):
             )
             self.assertFalse(rejected.success)
 
+    def test_configuration_write_fails_closed_without_fchmod_capability(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env_path = make_root(root)
+            manager = ConfigurationManager(ExecutionContext(repo_root=root), environ={})
+            preview = manager.preview()
+            action = config_action(preview)
+            planning = planning_for_actions(manager, (action,))
+            authorization = authorization_for_plan(planning, manager.context, preview)
+            real_os = os
+
+            class NoFchmod:
+                def __getattr__(self, name):
+                    if name == "fchmod":
+                        raise AttributeError(name)
+                    return getattr(real_os, name)
+
+            with patch.object(configuration_module, "os", NoFchmod()):
+                result = manager.execute_action(
+                    action, preview, planning, authorization
+                )
+
+            self.assertFalse(result.success)
+            self.assertEqual(result.error_code, "config.platform_unsupported")
+            self.assertFalse(env_path.exists())
+            self.assertEqual(list(env_path.parent.glob(".env.setup-*")), [])
+
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "fchmod"),
+        "atomic configuration writes require POSIX descriptor permission semantics",
+    )
     def test_real_planner_executor_configuration_change_sets(self) -> None:
         from unittest.mock import patch
 
@@ -605,6 +637,10 @@ class ConfigurationManagerTests(unittest.TestCase):
             self.assertEqual(action.description_params["jwt_action"], "generate")
             self.assertTrue(plan.is_executable, plan.blocking_issues)
 
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "fchmod"),
+        "atomic configuration writes require POSIX descriptor permission semantics",
+    )
     def test_existing_empty_env_is_backed_up_by_true_planner_executor_path(
         self,
     ) -> None:
@@ -700,6 +736,10 @@ class ConfigurationManagerTests(unittest.TestCase):
         self.assertEqual(parsed["HASH"], "#literal")
         self.assertEqual(parsed["QUOTED"], "a # b")
 
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "fchmod"),
+        "atomic configuration writes require POSIX descriptor permission semantics",
+    )
     def test_missing_configuration_preview_is_read_only_and_apply_generates_secret(
         self,
     ) -> None:
@@ -992,15 +1032,27 @@ class ConfigurationManagerTests(unittest.TestCase):
             self.assertTrue(
                 all(change.kind == ChangeKind.PRESERVE for change in preview.changes)
             )
-            before_stat = path.stat().st_mtime_ns
+            before_metadata = (
+                path.stat().st_mtime_ns,
+                path.stat().st_mode & 0o777,
+            )
             action = config_action(preview)
             result = authorized_call(manager, preview, action)
             self.assertTrue(result.success)
             self.assertEqual(path.read_text(), contents)
-            self.assertEqual(path.stat().st_mtime_ns, before_stat)
-            self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(
+                (
+                    path.stat().st_mtime_ns,
+                    path.stat().st_mode & 0o777,
+                ),
+                before_metadata,
+            )
             self.assertFalse((root / ".setup").exists())
 
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "fchmod"),
+        "atomic configuration writes require POSIX descriptor permission semantics",
+    )
     def test_jwt_interpolation_side_effect_blocks_configure_before_replace(
         self,
     ) -> None:
@@ -1193,6 +1245,10 @@ class ConfigurationManagerTests(unittest.TestCase):
             self.assertEqual(env_path.read_text(encoding="utf-8"), original)
             self.assertEqual(list(outside.iterdir()), [])
 
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "fchmod"),
+        "atomic configuration writes require POSIX descriptor permission semantics",
+    )
     def test_existing_modification_requires_snapshot_backup_and_preserves_comments(
         self,
     ) -> None:
@@ -1325,6 +1381,10 @@ class ConfigurationManagerTests(unittest.TestCase):
             self.assertEqual(result.error_code, "config.authorization_invalid")
             self.assertFalse(path.exists())
 
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "fchmod"),
+        "atomic configuration writes require POSIX descriptor permission semantics",
+    )
     def test_replace_failure_preserves_original_and_removes_temp_file(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
