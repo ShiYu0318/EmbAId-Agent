@@ -1,11 +1,12 @@
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import CrawlIndexJob, CrawlProgress, Document, IngestionSource
 from ..db.session import session_scope
+from . import status
 from .crawl_errors import INTERNAL_ERROR_MESSAGE
 
 
@@ -18,7 +19,12 @@ async def start(session: AsyncSession, source_id: str) -> str | None:
     claimed = await session.execute(
         update(IngestionSource)
         .where(IngestionSource.id == source_id, IngestionSource.status == "pending")
-        .values(status="processing", last_error=None)
+        .values(
+            status="processing",
+            last_error=None,
+            ingestion_step="fetch",
+            ingestion_deadline=status.deadline(),
+        )
         .returning(IngestionSource.id)
     )
     if claimed.scalar_one_or_none() is None:
@@ -29,6 +35,21 @@ async def start(session: AsyncSession, source_id: str) -> str | None:
     return run_id
 
 
+async def set_step(run_id: str, step: str) -> None:
+    async with session_scope() as session:
+        await session.execute(
+            update(IngestionSource)
+            .where(
+                IngestionSource.status == "processing",
+                IngestionSource.id
+                == select(CrawlProgress.source_id)
+                .where(CrawlProgress.run_id == run_id, CrawlProgress.phase == "crawling")
+                .scalar_subquery(),
+            )
+            .values(ingestion_step=step)
+        )
+
+
 async def fetched(run_id: str, pages: int, failed: int, page_error: str | None) -> None:
     async with session_scope() as session:
         await session.execute(
@@ -36,6 +57,17 @@ async def fetched(run_id: str, pages: int, failed: int, page_error: str | None) 
             .where(CrawlProgress.run_id == run_id, CrawlProgress.phase == "crawling")
             .values(pages_fetched=pages, pages_failed=failed, page_error=page_error)
         )
+
+
+async def lock_discovery(session: AsyncSession, run_id: str) -> bool:
+    # The discovery transaction and recovery both acquire the progress row first.
+    active = await session.scalar(
+        update(CrawlProgress)
+        .where(CrawlProgress.run_id == run_id, CrawlProgress.phase == "crawling")
+        .values(phase=CrawlProgress.phase)
+        .returning(CrawlProgress.run_id)
+    )
+    return active is not None
 
 
 async def start_indexing(
@@ -49,22 +81,55 @@ async def start_indexing(
         .where(CrawlProgress.run_id == run_id)
         .values(phase="indexing", documents_total=len(document_ids))
     )
+    await session.execute(
+        update(IngestionSource)
+        .where(IngestionSource.id == source_id)
+        .values(ingestion_step=None, ingestion_deadline=status.deadline())
+    )
     session.add_all(
         CrawlIndexJob(source_id=source_id, run_id=run_id, document_id=document_id)
         for document_id in document_ids
     )
 
 
-async def fail(run_id: str, error: str) -> None:
+async def fail(
+    run_id: str,
+    error: str,
+    *,
+    expired_at: datetime | None = None,
+) -> None:
     async with session_scope() as session:
-        updated = await session.execute(
+        # Lock the progress row before checking the lease, in the same order as completion.
+        source_id = await session.scalar(
             update(CrawlProgress)
             .where(CrawlProgress.run_id == run_id, CrawlProgress.phase != "finished")
-            .values(phase="finished")
+            .values(phase=CrawlProgress.phase)
             .returning(CrawlProgress.source_id)
         )
-        source_id = updated.scalar_one_or_none()
-        if source_id is not None:
+        if source_id is None:
+            return
+        source = update(IngestionSource).where(
+            IngestionSource.id == source_id, IngestionSource.status == "processing"
+        )
+        if expired_at is not None:
+            source = source.where(
+                or_(
+                    IngestionSource.ingestion_deadline.is_(None),
+                    IngestionSource.ingestion_deadline <= expired_at,
+                )
+            )
+        failed = await session.scalar(
+            source.values(
+                status="failed",
+                last_error=error,
+                last_run_at=datetime.now(UTC),
+                ingestion_deadline=None,
+            ).returning(IngestionSource.id)
+        )
+        if failed is not None:
+            await session.execute(
+                update(CrawlProgress).where(CrawlProgress.run_id == run_id).values(phase="finished")
+            )
             await session.execute(
                 update(Document)
                 .where(
@@ -74,11 +139,6 @@ async def fail(run_id: str, error: str) -> None:
                     ),
                 )
                 .values(status="failed", error=error)
-            )
-            await session.execute(
-                update(IngestionSource)
-                .where(IngestionSource.id == source_id)
-                .values(status="failed", last_error=error, last_run_at=datetime.now(UTC))
             )
 
 
@@ -91,7 +151,13 @@ async def document_pending(run_id: str, document_id: str) -> bool:
         return progress is not None and progress.run_id == run_id and progress.phase == "indexing"
 
 
-async def document_done(run_id: str, document_id: str, indexed: bool) -> None:
+async def document_done(
+    run_id: str,
+    document_id: str,
+    indexed: bool,
+    *,
+    dispatch_failed: bool = False,
+) -> None:
     async with session_scope() as session:
         claimed = await session.execute(
             update(CrawlIndexJob)
@@ -122,14 +188,36 @@ async def document_done(run_id: str, document_id: str, indexed: bool) -> None:
         if counts is None:
             return
         if not indexed:
+            error = (
+                "Could not queue this page for indexing. Check the job queue and retry."
+                if dispatch_failed
+                else INTERNAL_ERROR_MESSAGE
+            )
             await session.execute(
                 update(Document)
                 .where(Document.id == document_id, Document.status == "pending")
-                .values(status="failed", error=INTERNAL_ERROR_MESSAGE)
+                .values(status="failed", error=error)
             )
         total, indexed_count, failed_count = counts
         if indexed_count + failed_count < total:
+            await session.execute(
+                update(IngestionSource)
+                .where(IngestionSource.id == source_id)
+                .values(ingestion_deadline=status.deadline())
+            )
             return
+
+        failure = None
+        if not indexed_count:
+            failure = (
+                await session.execute(
+                    select(Document.ingestion_step, Document.error)
+                    .join(CrawlIndexJob, CrawlIndexJob.document_id == Document.id)
+                    .where(CrawlIndexJob.run_id == run_id, Document.status == "failed")
+                    .order_by(Document.id)
+                    .limit(1)
+                )
+            ).one_or_none()
 
         await session.execute(
             update(CrawlProgress).where(CrawlProgress.run_id == run_id).values(phase="finished")
@@ -139,7 +227,11 @@ async def document_done(run_id: str, document_id: str, indexed: bool) -> None:
             .where(IngestionSource.id == source_id)
             .values(
                 status="ready" if indexed_count else "failed",
-                last_error=None if indexed_count else INTERNAL_ERROR_MESSAGE,
+                last_error=None
+                if indexed_count
+                else ((failure.error if failure else None) or INTERNAL_ERROR_MESSAGE),
+                ingestion_step=failure.ingestion_step if failure else None,
+                ingestion_deadline=None,
                 last_run_at=datetime.now(UTC),
             )
         )
