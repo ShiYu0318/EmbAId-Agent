@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -252,6 +253,17 @@ def _cleanup_test_group_preserving_error(process: subprocess.Popen) -> None:
         if active_error is None:
             raise
         active_error.add_note(f"PTY cleanup also failed: {cleanup_error}")
+
+
+def _write_replies(master: int, replies: str) -> None:
+    if not replies:
+        return
+    try:
+        os.write(master, replies.encode())
+    except OSError as error:
+        # macOS reports EIO once the child has exited and closed the slave side.
+        if error.errno != errno.EIO:
+            raise
 
 
 def _start_tty_process(
@@ -3981,7 +3993,7 @@ class BootstrapScriptTests(unittest.TestCase):
         deadline = time.monotonic() + timeout
         try:
             if expected_prompts is None:
-                os.write(master, replies.encode())
+                _write_replies(master, replies)
             else:
                 cursor = 0
                 for expected_prompt, answer in expected_prompts:
@@ -4108,7 +4120,7 @@ class BootstrapScriptTests(unittest.TestCase):
         deadline = time.monotonic() + timeout
         owned_group = None
         try:
-            os.write(master, replies.encode())
+            _write_replies(master, replies)
             while not marker.exists():
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
