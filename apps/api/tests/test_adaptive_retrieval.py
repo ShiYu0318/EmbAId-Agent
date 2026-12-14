@@ -455,6 +455,60 @@ async def test_retry_rounds_rerank_only_new_and_eligible_passages(
     assert _stages(events)[-1] == "compose"
 
 
+def _cited(events: dict[str, list[dict]]) -> list[str]:
+    return [item["chunk_id"] for item in events["citations"][0]["items"]]
+
+
+@pytest.mark.parametrize("min_score", ["0", "0.3"])
+async def test_min_score_drops_weak_passages_in_the_first_round(
+    authed_client: AsyncClient,
+    scenario: Scenario,
+    monkeypatch: pytest.MonkeyPatch,
+    min_score: str,
+) -> None:
+    _settings(monkeypatch, RERANK_MIN_SCORE=min_score)
+    model = ReformulatingChatModel(["unused"])
+    _use_model(monkeypatch, model)
+    _, key = await _seed(authed_client, scenario)
+    scenario.backend.lexical_for = lambda query: [scenario.hit("weak"), scenario.hit("strong", 2)]
+
+    events = await _ask(authed_client, key)
+
+    assert _stages(events)[-1] == "compose"
+    prompt = "\n".join(str(message.content) for message in model.prompts[-1])
+    assert STRONG in prompt
+    assert scenario.ids["strong"][0] in _cited(events)
+    kept = min_score == "0"
+    assert (WEAK in prompt) is kept
+    assert (scenario.ids["weak"][0] in _cited(events)) is kept
+
+
+@pytest.mark.parametrize("min_score", ["0", "0.3"])
+async def test_min_score_drops_weak_passages_in_a_retry_round(
+    authed_client: AsyncClient,
+    scenario: Scenario,
+    monkeypatch: pytest.MonkeyPatch,
+    min_score: str,
+) -> None:
+    _settings(monkeypatch, ADAPTIVE_RETRIEVAL_ENABLED="true", RERANK_MIN_SCORE=min_score)
+    model = ReformulatingChatModel(["brass whistle"])
+    _use_model(monkeypatch, model)
+    _, key = await _seed(authed_client, scenario)
+    scenario.finds_strong_passage_when("whistle")
+
+    events = await _ask(authed_client, key)
+
+    # Round 1 found only the kite passage; round 2 pooled the whistle passage with it.
+    assert [entry["pool"] for entry in events["trace"][0]["rounds"]] == [1, 2]
+    assert _stages(events)[-1] == "compose"
+    prompt = "\n".join(str(message.content) for message in model.prompts[-1])
+    assert STRONG in prompt
+    assert scenario.ids["strong"][0] in _cited(events)
+    kept = min_score == "0"
+    assert (WEAK in prompt) is kept
+    assert (scenario.ids["weak"][0] in _cited(events)) is kept
+
+
 async def _stored_reply(authed_client: AsyncClient, events: dict[str, list[dict]]) -> dict:
     conversation_id = events["conversation"][0]["conversation_id"]
     detail = await authed_client.get(f"/v1/conversations/{conversation_id}")
