@@ -192,13 +192,13 @@ async def _model_check(
     return answer == "DIRECT"
 
 
-async def route_message(
-    chat_model: BaseChatModel,
+def route_by_rules(
     question: str,
     history: Sequence[ChatTurn] = (),
     *,
     model_check: bool = True,
-) -> RouteDecision:
+) -> RouteDecision | None:
+    """The rule-based decision, or None when only the model check can decide."""
     normalized = normalize_message(question)
     if not normalized or _too_long(question, normalized) or _DIGIT_OR_URL.search(question):
         return RETRIEVE
@@ -213,7 +213,25 @@ async def route_message(
     # small talk, whatever it looks like.
     if _asked_a_question(_last_assistant_turn(history)):
         return RETRIEVE
+    return None
 
+
+async def route_by_model(
+    chat_model: BaseChatModel, question: str, history: Sequence[ChatTurn] = ()
+) -> RouteDecision:
     if await _model_check(chat_model, question, history):
         return RouteDecision(route="direct", method="model", intent="smalltalk")
     return RouteDecision(route="retrieve", method="model")
+
+
+async def route_message(
+    chat_model: BaseChatModel,
+    question: str,
+    history: Sequence[ChatTurn] = (),
+    *,
+    model_check: bool = True,
+) -> RouteDecision:
+    decision = route_by_rules(question, history, model_check=model_check)
+    if decision is not None:
+        return decision
+    return await route_by_model(chat_model, question, history)

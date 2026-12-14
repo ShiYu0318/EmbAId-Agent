@@ -1,3 +1,4 @@
+import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -18,9 +19,9 @@ from .prompt import (
     resolve_reply_locale,
 )
 from .rerank import drop_weak_passages, rerank
-from .retriever import Retriever
+from .retriever import FusedHit, Retriever
 from .rewrite import reformulate_query, rewrite_query
-from .router import route_message
+from .router import RouteDecision, route_by_model, route_by_rules
 from .text import message_text, normalize
 from .timing import elapsed_ms
 from .types import ChatTurn, Citation, RetrievalTrace, RetrievedChunk
@@ -135,6 +136,14 @@ async def _retry_rounds(
     tried = [rewritten]
     round_number = 1
     while confidence < project.confidence_threshold and round_number < max_rounds:
+        # Report the round before the model writes its query, the slowest step of the
+        # round; the query itself follows with the "search" stage.
+        await stage(
+            "retry",
+            round=round_number + 1,
+            confidence=round(confidence, 2),
+            threshold=project.confidence_threshold,
+        )
         started = time.perf_counter()
         query = await reformulate_query(runtime.chat_model, rewritten, tried)
         trace.timings_ms["reformulate"] = trace.timings_ms.get("reformulate", 0.0) + elapsed_ms(
@@ -146,12 +155,6 @@ async def _retry_rounds(
         tried.append(query)
 
         started = time.perf_counter()
-        await stage(
-            "retry",
-            round=round_number,
-            confidence=round(confidence, 2),
-            threshold=project.confidence_threshold,
-        )
         await stage("search", query=query, round=round_number)
         # A fresh trace per round keeps round 1's hits and timings intact.
         round_trace = RetrievalTrace(original_query=trace.original_query)
@@ -222,6 +225,58 @@ async def _retry_rounds(
     return chunks, confidence
 
 
+async def _route_while_searching(
+    runtime: RagRuntime,
+    retriever: Retriever,
+    question: str,
+    history: Sequence[ChatTurn],
+    trace: RetrievalTrace,
+    stage: Callable[..., Awaitable[None]],
+    started: float,
+) -> tuple[RouteDecision, tuple[str, list[FusedHit]] | None]:
+    """Ask the routing model while the search already runs.
+
+    Only short messages the rules cannot place reach the model check, and most of them are
+    keyword queries ("pricing") that retrieve anyway, so they should not wait a model round
+    trip before searching. The search records into a scratch trace and stays out of the
+    request session (Retriever.find), so a direct route cancels it cleanly and leaves no
+    trace of it. Returns the decision and, when retrieving, the query and its fused hits.
+    """
+    scratch = RetrievalTrace(original_query=question)
+
+    async def rewrite() -> str:
+        began = time.perf_counter()
+        rewritten = await rewrite_query(runtime.chat_model, question, history)
+        scratch.timings_ms["rewrite"] = elapsed_ms(began)
+        return rewritten
+
+    async def search() -> list[FusedHit]:
+        return await retriever.find(await rewrite_task, scratch)
+
+    rewrite_task = asyncio.create_task(rewrite())
+    search_task = asyncio.create_task(search())
+    try:
+        decision = await route_by_model(runtime.chat_model, question, history)
+        trace.timings_ms["route"] = elapsed_ms(started)
+        if decision.route == "direct":
+            return decision, None
+        rewritten = await rewrite_task
+        # Only now, once the search is kept, does the client hear about it.
+        await stage("search", query=rewritten)
+        fused = await search_task
+    finally:
+        # Cancel whatever still runs (a direct route, an error, or the request going away)
+        # and collect every outcome so no task leaks or logs an unretrieved exception.
+        for task in (rewrite_task, search_task):
+            task.cancel()
+        await asyncio.gather(rewrite_task, search_task, return_exceptions=True)
+
+    trace.timings_ms.update(scratch.timings_ms)
+    trace.vector_hits = scratch.vector_hits
+    trace.lexical_hits = scratch.lexical_hits
+    return decision, (rewritten, fused)
+
+
 async def prepare(
     session: AsyncSession,
     project: Project,
@@ -248,15 +303,23 @@ async def prepare(
 
     await stage("understand")
 
+    retriever = Retriever(
+        session,
+        project,
+        runtime.search,
+        runtime.embeddings,
+        candidates=settings.retrieval_candidates,
+    )
+    searched: tuple[str, list[FusedHit]] | None = None
     if settings.query_routing_enabled:
         started = time.perf_counter()
-        decision = await route_message(
-            runtime.chat_model,
-            question,
-            history,
-            model_check=settings.query_routing_model_check,
-        )
-        trace.timings_ms["route"] = elapsed_ms(started)
+        decision = route_by_rules(question, history, model_check=settings.query_routing_model_check)
+        if decision is None:
+            decision, searched = await _route_while_searching(
+                runtime, retriever, question, history, trace, stage, started
+            )
+        else:
+            trace.timings_ms["route"] = elapsed_ms(started)
         trace.route = decision.route
         trace.route_method = decision.method
         if decision.route == "direct":
@@ -268,20 +331,16 @@ async def prepare(
                 confidence=None,
             )
 
-    started = time.perf_counter()
-    rewritten = await rewrite_query(runtime.chat_model, question, history)
-    trace.timings_ms["rewrite"] = elapsed_ms(started)
+    if searched is None:
+        started = time.perf_counter()
+        rewritten = await rewrite_query(runtime.chat_model, question, history)
+        trace.timings_ms["rewrite"] = elapsed_ms(started)
+        await stage("search", query=rewritten)
+        fused = await retriever.find(rewritten, trace)
+    else:
+        rewritten, fused = searched
     trace.rewritten_query = rewritten
-
-    await stage("search", query=rewritten)
-    retriever = Retriever(
-        session,
-        project,
-        runtime.search,
-        runtime.embeddings,
-        candidates=settings.retrieval_candidates,
-    )
-    chunks = await retriever.retrieve(rewritten, trace)
+    chunks = await retriever.load(fused, trace)
 
     max_rounds = 1
     if settings.adaptive_retrieval_enabled:

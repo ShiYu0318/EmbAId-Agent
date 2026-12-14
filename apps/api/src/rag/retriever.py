@@ -117,6 +117,17 @@ class Retriever:
         *,
         embedding: list[float] | None = None,
     ) -> list[RetrievedChunk]:
+        fused = await self.find(query, trace, embedding=embedding)
+        return await self.load(fused, trace)
+
+    async def find(
+        self,
+        query: str,
+        trace: RetrievalTrace,
+        *,
+        embedding: list[float] | None = None,
+    ) -> list[FusedHit]:
+        """Embed, search and fuse. Never touches the request session, so it is safe to cancel."""
         project_id = self.project.id
 
         started = time.perf_counter()
@@ -140,6 +151,10 @@ class Retriever:
         started = time.perf_counter()
         fused = fuse(vector_hits, lexical_hits)
         trace.timings_ms["fuse"] = elapsed_ms(started)
+        return fused
+
+    async def load(self, fused: Sequence[FusedHit], trace: RetrievalTrace) -> list[RetrievedChunk]:
+        """Load the fused hits' passages through the request session and weight them."""
         if not fused:
             trace.fused_hits = []
             return []
