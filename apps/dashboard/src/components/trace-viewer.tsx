@@ -1,7 +1,13 @@
 "use client";
 
 import { Badge, Card, CardBody, CardHeader } from "@/components/ui";
-import type { FusedHit, RerankedHit, RetrievalTrace, VectorHit } from "@/lib/api/types";
+import type {
+  FusedHit,
+  RerankedHit,
+  RetrievalRound,
+  RetrievalTrace,
+  VectorHit,
+} from "@/lib/api/types";
 import { useI18n, type TranslateFn } from "@/lib/i18n";
 
 function Score({ value }: { value: number | null }) {
@@ -97,6 +103,33 @@ function RerankRows({ hits, t }: { hits: RerankedHit[]; t: TranslateFn }) {
   );
 }
 
+function RoundRows({ rounds, t }: { rounds: RetrievalRound[]; t: TranslateFn }) {
+  return (
+    <table className="data-table compact">
+      <thead>
+        <tr>
+          <th>{t("trace.round")}</th>
+          <th>{t("trace.roundQuery")}</th>
+          <th>{t("trace.newCandidates")}</th>
+          <th>{t("trace.confidence")}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rounds.map((entry) => (
+          <tr key={entry.round}>
+            <td>{entry.round}</td>
+            <td>{entry.query}</td>
+            <td>{entry.new_candidates}</td>
+            <td>
+              <Score value={entry.confidence} />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
   const { t } = useI18n();
 
@@ -164,6 +197,15 @@ export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
           ) : null}
         </CardBody>
       </Card>
+
+      {trace.rounds && trace.rounds.length > 1 ? (
+        <Card>
+          <CardHeader title={t("trace.rounds")} subtitle={t("trace.roundsSubtitle")} />
+          <CardBody>
+            <RoundRows rounds={trace.rounds} t={t} />
+          </CardBody>
+        </Card>
+      ) : null}
 
       <div className="trace-columns">
         <Card>

@@ -237,4 +237,25 @@ describe("thinking steps", () => {
     expect(steps).toEqual(["Understanding your question", "Small talk, no search needed"]);
     expect(root.querySelector(".thought")?.getAttribute("data-state")).toBe("done");
   });
+
+  it("shows a retry round as its own step, without the not-enough-evidence warning", async () => {
+    const { widget, root } = await mount(async (_text, _id, handlers) => {
+      handlers.onStatus?.("understand", {});
+      handlers.onStatus?.("search", { query: "Sukayo reward" });
+      handlers.onStatus?.("rerank", { candidates: 4 });
+      handlers.onStatus?.("retry", { round: 2, confidence: 0.12, threshold: 0.35 });
+      handlers.onStatus?.("search", { query: "brass whistle Captain Hana", round: 2 });
+      handlers.onStatus?.("rerank", { candidates: 6, round: 2 });
+      handlers.onStatus?.("compose", { sources: 2, confidence: 0.81 });
+      handlers.onToken?.("A brass whistle from Captain Hana.");
+      handlers.onDone?.(done);
+    });
+
+    await widget.ask("What did Sukayo get?");
+
+    const steps = Array.from(root.querySelectorAll(".step"), (step) => step.textContent);
+    expect(steps[3]).toBe("Not enough yet, searching againBest match 0.12, below threshold 0.35");
+    expect(steps[4]).toContain("brass whistle Captain Hana");
+    expect(root.querySelector(".thought")?.getAttribute("data-state")).toBe("done");
+  });
 });

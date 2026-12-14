@@ -84,6 +84,27 @@ describe("TraceViewer", () => {
     expect(screen.queryByText("高於門檻")).not.toBeInTheDocument();
   });
 
+  it("lists each retrieval round when the agent searched again", () => {
+    renderTrace({
+      ...baseTrace,
+      rounds: [
+        { round: 1, query: "退貨政策是什麼", new_candidates: 4, pool: 4, confidence: 0.12, timings_ms: {} },
+        { round: 2, query: "退貨 期限 天數", new_candidates: 2, pool: 6, confidence: 0.91, timings_ms: {} },
+      ],
+    });
+    expect(screen.getByText("檢索輪次")).toBeInTheDocument();
+    expect(screen.getByText("退貨 期限 天數")).toBeInTheDocument();
+    expect(screen.getByText("0.120")).toBeInTheDocument();
+  });
+
+  it("hides the rounds card when there was only one round", () => {
+    renderTrace({
+      ...baseTrace,
+      rounds: [{ round: 1, query: "退貨政策是什麼", new_candidates: 4, pool: 4, confidence: 0.91, timings_ms: {} }],
+    });
+    expect(screen.queryByText("檢索輪次")).not.toBeInTheDocument();
+  });
+
   it("renders per-stage timings", () => {
     renderTrace(baseTrace);
     expect(screen.getByText("embed")).toBeInTheDocument();

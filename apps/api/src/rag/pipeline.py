@@ -1,6 +1,6 @@
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
@@ -19,13 +19,21 @@ from .prompt import (
 )
 from .rerank import drop_weak_passages, rerank
 from .retriever import Retriever
-from .rewrite import rewrite_query
+from .rewrite import reformulate_query, rewrite_query
 from .router import route_message
 from .text import message_text, normalize
 from .timing import elapsed_ms
 from .types import ChatTurn, Citation, RetrievalTrace, RetrievedChunk
 
 MAX_NORMALIZED_CHARS = 500
+# Hard ceiling on retrieval rounds per question, whatever MAX_RETRIEVAL_ROUNDS says.
+MAX_RETRIEVAL_ROUNDS_CAP = 3
+_ROUND_TIMINGS = ("embed", "search", "fuse", "load", "rerank")
+# In a retry round a passage may count with its score against the reformulated query, but
+# only while it still scores at least this fraction of the threshold against the visitor's
+# question. That rescues badly worded questions without letting a drifting query pass
+# unrelated passages through the gate.
+QUESTION_RELEVANCE_FLOOR = 0.5
 
 # Reports a pipeline stage as it starts, so clients can show what the assistant is doing.
 StageCallback = Callable[[str, dict[str, object]], Awaitable[None]]
@@ -102,6 +110,118 @@ async def flag_question(session: AsyncSession, project: Project, question: str) 
     return flagged
 
 
+async def _retry_rounds(
+    runtime: RagRuntime,
+    project: Project,
+    retriever: Retriever,
+    trace: RetrievalTrace,
+    stage: Callable[..., Awaitable[None]],
+    *,
+    rewritten: str,
+    pool: dict[str, RetrievedChunk],
+    chunks: list[RetrievedChunk],
+    confidence: float,
+    max_rounds: int,
+) -> tuple[list[RetrievedChunk], float]:
+    """Retrieve again with reformulated queries while the evidence stays below the threshold.
+
+    The code decides whether another round runs; the model only writes the query. Every
+    round's candidates are pooled and reranked twice: against the visitor's question and
+    against the reformulated query. A passage counts with the better of the two scores only
+    if it is still relevant to the question (QUESTION_RELEVANCE_FLOOR); otherwise only its
+    score against the question counts.
+    """
+    settings = get_settings()
+    tried = [rewritten]
+    round_number = 1
+    while confidence < project.confidence_threshold and round_number < max_rounds:
+        started = time.perf_counter()
+        query = await reformulate_query(runtime.chat_model, rewritten, tried)
+        trace.timings_ms["reformulate"] = trace.timings_ms.get("reformulate", 0.0) + elapsed_ms(
+            started
+        )
+        if query is None:
+            break
+        round_number += 1
+        tried.append(query)
+
+        started = time.perf_counter()
+        await stage(
+            "retry",
+            round=round_number,
+            confidence=round(confidence, 2),
+            threshold=project.confidence_threshold,
+        )
+        await stage("search", query=query, round=round_number)
+        # A fresh trace per round keeps round 1's hits and timings intact.
+        round_trace = RetrievalTrace(original_query=trace.original_query)
+        found = await retriever.retrieve(query, round_trace)
+        new_candidates = 0
+        for chunk in found:
+            kept = pool.get(chunk.chunk_id)
+            if kept is None:
+                new_candidates += 1
+            if kept is None or chunk.score > kept.score:
+                pool[chunk.chunk_id] = replace(chunk)
+
+        await stage("rerank", candidates=len(pool), round=round_number)
+        merged = sorted(
+            (replace(chunk) for chunk in pool.values()),
+            key=lambda chunk: chunk.score,
+            reverse=True,
+        )
+        by_question = await rerank(
+            rewritten,
+            [replace(chunk) for chunk in merged],
+            round_trace,
+            model_name=settings.rerank_model,
+            enabled=settings.rerank_enabled,
+        )
+        query_trace = RetrievalTrace(original_query=trace.original_query)
+        by_query = await rerank(
+            query,
+            [replace(chunk) for chunk in merged],
+            query_trace,
+            model_name=settings.rerank_model,
+            enabled=settings.rerank_enabled,
+        )
+        if "rerank" in query_trace.timings_ms:
+            round_trace.timings_ms["rerank_query"] = query_trace.timings_ms["rerank"]
+        query_scores = {chunk.chunk_id: chunk.score for chunk in by_query}
+        question_confidence = max((chunk.score for chunk in by_question), default=0.0)
+        query_confidence = max(query_scores.values(), default=0.0)
+
+        floor = project.confidence_threshold * QUESTION_RELEVANCE_FLOOR
+        for chunk in by_question:
+            query_score = query_scores.get(chunk.chunk_id, 0.0)
+            if chunk.score >= floor and query_score > chunk.score:
+                chunk.score = query_score
+                if chunk.rerank_score is not None:
+                    chunk.rerank_score = query_score
+        chunks = sorted(by_question, key=lambda chunk: chunk.score, reverse=True)
+        chunks = drop_weak_passages(chunks[: settings.retrieval_top_k], settings.rerank_min_score)
+        confidence = max((chunk.score for chunk in chunks), default=0.0)
+
+        trace.vector_hits = round_trace.vector_hits
+        trace.lexical_hits = round_trace.lexical_hits
+        trace.fused_hits = round_trace.fused_hits
+        trace.reranked_hits = round_trace.reranked_hits
+        trace.rounds.append(
+            {
+                "round": round_number,
+                "query": query,
+                "new_candidates": new_candidates,
+                "pool": len(pool),
+                "confidence": confidence,
+                "question_confidence": question_confidence,
+                "query_confidence": query_confidence,
+                "timings_ms": dict(round_trace.timings_ms),
+            }
+        )
+        trace.timings_ms["retry"] = trace.timings_ms.get("retry", 0.0) + elapsed_ms(started)
+    return chunks, confidence
+
+
 async def prepare(
     session: AsyncSession,
     project: Project,
@@ -163,6 +283,12 @@ async def prepare(
     )
     chunks = await retriever.retrieve(rewritten, trace)
 
+    max_rounds = 1
+    if settings.adaptive_retrieval_enabled:
+        max_rounds = min(max(settings.max_retrieval_rounds, 1), MAX_RETRIEVAL_ROUNDS_CAP)
+    # Fused candidates from every round, copied before rerank() overwrites their scores.
+    pool = {chunk.chunk_id: replace(chunk) for chunk in chunks} if max_rounds > 1 else {}
+
     await stage("rerank", candidates=len(chunks))
     chunks = await rerank(
         rewritten,
@@ -175,6 +301,33 @@ async def prepare(
 
     confidence = max((chunk.score for chunk in chunks), default=0.0)
     trace.confidence_score = confidence
+
+    if max_rounds > 1:
+        trace.rounds.append(
+            {
+                "round": 1,
+                "query": rewritten,
+                "new_candidates": len(pool),
+                "pool": len(pool),
+                "confidence": confidence,
+                "timings_ms": {
+                    key: trace.timings_ms[key] for key in _ROUND_TIMINGS if key in trace.timings_ms
+                },
+            }
+        )
+        chunks, confidence = await _retry_rounds(
+            runtime,
+            project,
+            retriever,
+            trace,
+            stage,
+            rewritten=rewritten,
+            pool=pool,
+            chunks=chunks,
+            confidence=confidence,
+            max_rounds=max_rounds,
+        )
+        trace.confidence_score = confidence
 
     if confidence < project.confidence_threshold:
         await stage(

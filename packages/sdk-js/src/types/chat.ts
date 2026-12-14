@@ -32,6 +32,18 @@ export interface RetrievalTrace {
   answered: boolean;
   refusal_reason: string | null;
   timings_ms: Record<string, number>;
+  /** One entry per retrieval round when adaptive retrieval is on (round 1 included). */
+  rounds?: Array<{
+    round: number;
+    query: string;
+    new_candidates: number;
+    pool: number;
+    confidence: number;
+    /** Retry rounds only: best score against the visitor's question and the reformulated query. */
+    question_confidence?: number;
+    query_confidence?: number;
+    timings_ms: Record<string, number>;
+  }>;
 }
 
 export interface ChatRequest {

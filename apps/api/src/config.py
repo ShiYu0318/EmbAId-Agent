@@ -94,6 +94,10 @@ class Settings(BaseSettings):
     # chat model about short messages the phrase rules don't recognise.
     query_routing_enabled: bool = False
     query_routing_model_check: bool = True
+    # When the first retrieval round is below the confidence threshold, let the chat model
+    # write a different search query and retrieve again. Rounds include the first (max 3).
+    adaptive_retrieval_enabled: bool = False
+    max_retrieval_rounds: int = 2
     contextual_embedding_enabled: bool = True
     # OCR for PDF pages without a text layer: a vision-capable chat model transcribes them.
     # Empty provider and model reuse the project's chat model. Needs the 'ocr' extra.

@@ -57,6 +57,8 @@ class RetrievalTrace:
     # project switches models.
     chat_model: str | None = None
     embedding_model: str | None = None
+    # One entry per retrieval round when adaptive retrieval is on; empty otherwise.
+    rounds: list[dict[str, Any]] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -76,6 +78,7 @@ class RetrievalTrace:
             "refusal_reason": self.refusal_reason,
             "timings_ms": dict(self.timings_ms),
             "models": {"chat": self.chat_model, "embedding": self.embedding_model},
+            "rounds": [dict(item) for item in self.rounds],
         }
 
 

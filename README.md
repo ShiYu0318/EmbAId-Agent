@@ -242,8 +242,9 @@ sequenceDiagram
 | --- | --- | --- |
 | `understand` | The agent starts working on the question | — |
 | `direct` | Routing is on and the message is small talk; the agent replies without retrieval | `intent` |
-| `search` | The rewritten query goes to hybrid retrieval | `query` |
-| `rerank` | Fused candidates are being reordered | `candidates` |
+| `search` | The rewritten query goes to hybrid retrieval | `query`, `round` (retry rounds only) |
+| `rerank` | Fused candidates are being reordered | `candidates`, `round` (retry rounds only) |
+| `retry` | Adaptive retrieval is on, the evidence is below the threshold and a round is left; the agent searches again with a reformulated query | `round`, `confidence`, `threshold` |
 | `compose` | Evidence cleared the gate; the answer is being written | `sources`, `confidence` |
 | `abstain` | Evidence did not clear the gate | `confidence`, `threshold` |
 
@@ -263,9 +264,24 @@ Every uncertain case — longer messages, anything with a question, digits or a 
 question asked in a searched answer (such as a clarifying question), and model errors or timeouts —
 retrieves as usual. The trace records the decision in `route` and `route_method`.
 
-The loop is deliberately bounded today: one rewrite, one retrieval round, one decision. Multi-round
-retrieval and tool use are on the [roadmap](#roadmap-agentic-retrieval); the event protocol is already
-shaped for them, since a client renders whatever stages arrive.
+**Adaptive retrieval (opt-in).** With `ADAPTIVE_RETRIEVAL_ENABLED=true`, a question whose best passage
+is below the confidence threshold gets another round instead of an immediate refusal. The chat model
+writes one different search query (or replies `NONE` when no query would help), the agent retrieves
+again, pools the new candidates with the earlier ones, and reranks the pool twice: against the
+visitor's question and against the reformulated query. A passage may count with its score for the
+reformulated query (which rescues badly worded questions) only while it still scores at least half the
+threshold against the visitor's question, so a query that drifts off-topic cannot carry unrelated
+passages through the gate. The code, not the model,
+decides whether another round runs: only while the evidence is below the threshold and fewer than
+`MAX_RETRIEVAL_ROUNDS` rounds (default 2, at most 3, counting the first) have run. Questions that
+clear the threshold in the first round cost nothing extra; a question that is still below it after
+the last round is declined and logged as a knowledge gap once. Each extra round streams `retry`,
+`search` and `rerank` stages, and the trace lists every round in `rounds`.
+
+The loop is deliberately bounded: one rewrite, one retrieval round (or a capped few with adaptive
+retrieval), one decision. Open-ended multi-round reasoning and tool use are on the
+[roadmap](#roadmap-agentic-retrieval); the event protocol is already shaped for them, since a client
+renders whatever stages arrive.
 
 ---
 
@@ -931,6 +947,8 @@ values live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `CONFIDENCE_THRESHOLD` | Global default for the refusal gate; overridable per project. |
 | `QUERY_ROUTING_ENABLED` | Answer small talk (greetings, thanks, reactions) without retrieval or a knowledge-gap entry. Off by default; see [the agent loop](#the-agent-loop). |
 | `QUERY_ROUTING_MODEL_CHECK` | With routing on, ask the chat model about short messages the phrase rules don't recognise (one small call each). `false` keeps routing to the free rules only. |
+| `ADAPTIVE_RETRIEVAL_ENABLED` | When the first round is below the threshold, retrieve again with a model-reformulated query before declining. Off by default; see [the agent loop](#the-agent-loop). |
+| `MAX_RETRIEVAL_ROUNDS` | Retrieval rounds per question with adaptive retrieval on, counting the first (default 2, capped at 3). Each extra round costs one small model call, an embedding, a search and a rerank. |
 | `RERANK_ENABLED` | Cross-encoder reranking. Requires the `rerank` extra; skipped without it. |
 | `RERANK_MODEL` | Cross-encoder used for reranking (multilingual by default). |
 | `RERANK_MIN_SCORE` | `0` keeps every retrieved passage. Above `0`, reranked passages scoring below it are left out of the prompt and the citations, so an answer drawn from one page cites that page instead of the whole top-k. The best passage is always kept, so the confidence gate still decides whether to answer. Has no effect without reranking. |
