@@ -115,6 +115,8 @@ async def test_create_all_database_is_adopted(engine: AsyncEngine, before_135: b
         assert {"ingestion_step", "ingestion_deadline"} <= columns
     async with engine.connect() as conn:
         row = (
-            await conn.exec_driver_sql("SELECT title, status FROM documents WHERE id = 'doc_1'")
+            await conn.exec_driver_sql(
+                "SELECT title, status, ingestion_lease FROM documents WHERE id = 'doc_1'"
+            )
         ).one()
-    assert tuple(row) == ("Guide", "ready")
+    assert tuple(row) == ("Guide", "ready", None)

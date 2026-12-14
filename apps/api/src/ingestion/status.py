@@ -78,7 +78,7 @@ async def recover_stale_jobs() -> None:
                 Document.status == "processing",
                 or_(Document.ingestion_deadline.is_(None), Document.ingestion_deadline <= now),
             )
-            .values(status="failed", error=EXPIRED, ingestion_deadline=None)
+            .values(status="failed", error=EXPIRED, ingestion_deadline=None, ingestion_lease=None)
         )
         stale_sources = (
             IngestionSource.status == "processing",
