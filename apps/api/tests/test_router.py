@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 
 from src.rag import router
-from src.rag.router import normalize_message, route_message
+from src.rag.router import normalize_message, route_by_rules, route_message
 from src.rag.types import ChatTurn
 from tests.fakes import FakeChatModel
 
@@ -226,3 +226,14 @@ async def test_question_ending_a_retrieved_answer_still_retrieves(route: str | N
 
     assert (decision.route, decision.method) == ("retrieve", "default")
     assert model.prompts == []
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [("hello", "direct"), ("What is the refund policy?", "retrieve"), ("meh", None)],
+)
+def test_rules_leave_only_unplaced_short_messages_to_the_model(
+    message: str, expected: str | None
+) -> None:
+    decision = route_by_rules(message)
+    assert (decision.route if decision else None) == expected
