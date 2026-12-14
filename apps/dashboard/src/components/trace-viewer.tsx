@@ -148,17 +148,6 @@ export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
             <dd>{trace.original_query}</dd>
             <dt>{t("trace.rewrittenQuery")}</dt>
             <dd>{trace.rewritten_query ?? t("trace.noRewrite")}</dd>
-            <dt>{t("trace.cache")}</dt>
-            <dd>
-              {trace.cache_hit ? (
-                <Badge tone="accent">{t("trace.cacheHit")}</Badge>
-              ) : (
-                <Badge tone="neutral">{t("trace.cacheMiss")}</Badge>
-              )}
-              {trace.cache_hit && trace.cache_similarity !== null
-                ? ` ${t("trace.cacheSimilarity", { value: trace.cache_similarity.toFixed(3) })}`
-                : null}
-            </dd>
           </dl>
         </CardBody>
       </Card>
