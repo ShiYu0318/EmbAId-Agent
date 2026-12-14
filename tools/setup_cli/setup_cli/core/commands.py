@@ -35,6 +35,15 @@ def _child_environment(
     allowed = {
         "path",
         "home",
+        "userprofile",
+        "homedrive",
+        "homepath",
+        "appdata",
+        "localappdata",
+        "comspec",
+        "programdata",
+        "programfiles",
+        "programfiles(x86)",
         "tmp",
         "temp",
         "tmpdir",
@@ -47,6 +56,10 @@ def _child_environment(
         "mise_data_dir",
         "volta_home",
         "nvm_dir",
+        "nvm_home",
+        "nvm_symlink",
+        "fnm_dir",
+        "fnm_multishell_path",
         "pnpm_home",
     }
     source = os.environ if environment is None else environment

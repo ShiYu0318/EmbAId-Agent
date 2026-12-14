@@ -262,6 +262,8 @@ async def chat(
         if stored is not None:
             stored.content = answer
             stored.retrieval_trace = prepared.trace.as_dict()
+            stored.prompt_tokens = prepared.prompt_tokens
+            stored.completion_tokens = prepared.completion_tokens
 
         await session.commit()
 

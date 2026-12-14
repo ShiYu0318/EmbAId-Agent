@@ -47,6 +47,7 @@ responsibilities and [SECURITY.md](SECURITY.md) for private vulnerability report
 - [Your first agent](#your-first-agent)
 - [Configuration](#configuration)
 - [Embedding the widget](#embedding-the-widget)
+- [Chrome Page Chat extension](#chrome-page-chat-extension)
 - [Troubleshooting](#troubleshooting)
 - [Using the SDK](#using-the-sdk)
 - [API reference](#api-reference)
@@ -701,6 +702,16 @@ only two things are required.
 These are the defaults for **new** projects. A project keeps the models it was created with; change
 them later under **Settings** in the dashboard.
 
+**Start both with one command.** From the repository root, run:
+
+```bash
+pnpm dev
+```
+
+This runs steps 3 and 4 together in one terminal, prefixes each line with `[api]` or
+`[dashboard]`, and stops both services on Ctrl+C or when either one exits. To run them in separate
+terminals instead, follow steps 3 and 4.
+
 **3. Start the API** (first terminal):
 
 ```bash
@@ -730,6 +741,7 @@ to point it elsewhere, copy `apps/dashboard/.env.example` to `apps/dashboard/.en
 ```bash
 uv sync --extra dev --extra rerank    # cross-encoder reranking (downloads a model on first use)
 uv sync --extra dev --extra crawl     # headless-browser fallback for JavaScript-heavy websites
+uv sync --extra dev --extra ocr       # render scanned PDF pages for OCR (set OCR_ENABLED=true)
 uv run playwright install chromium    # once, after adding the crawl extra
 ```
 
@@ -908,9 +920,13 @@ values live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `CONFIDENCE_THRESHOLD` | Global default for the refusal gate; overridable per project. |
 | `RERANK_ENABLED` | Cross-encoder reranking. Requires the `rerank` extra; skipped without it. |
 | `RERANK_MODEL` | Cross-encoder used for reranking (multilingual by default). |
+| `RERANK_MIN_SCORE` | `0` keeps every retrieved passage. Above `0`, reranked passages scoring below it are left out of the prompt and the citations, so an answer drawn from one page cites that page instead of the whole top-k. The best passage is always kept, so the confidence gate still decides whether to answer. Has no effect without reranking. |
 | `RERANK_PROVIDER` | `local` (the cross-encoder above), or `cohere` / `jina` for their hosted rerank APIs with `COHERE_API_KEY` / `JINA_API_KEY`. Hosted reranking needs no extra install, but sends each question's candidate passages to that service. |
 | `RERANK_API_MODEL` | Model for the hosted reranker; defaults to `rerank-v3.5` (Cohere) or `jina-reranker-v2-base-multilingual` (Jina). |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | LLM-written locating sentence per chunk at index time: better retrieval, one model call per chunk. |
+| `OCR_ENABLED` | Transcribe PDF pages without a text layer (scanned PDFs) with a vision-capable chat model, one model call per page. Off by default; needs the `ocr` extra. When off, a fully scanned PDF fails with an explanation. |
+| `OCR_PROVIDER`, `OCR_MODEL` | Chat provider and model used for OCR; empty reuses the project's chat model. The model must accept images. Scanned pages are sent to that provider. |
+| `OCR_MAX_PAGES` | Upper limit of scanned pages OCR will process in one document (default `50`); larger documents fail instead of running up model costs. |
 | `DOCUMENT_STALENESS_DAYS` | Age after which a document is treated as stale and down-weighted. |
 
 ### Server, security, and sign-in
@@ -946,8 +962,8 @@ or `--forwarded-allow-ips`), otherwise every visitor shares the proxy's address 
 
 ## Embedding the widget
 
-The [Chrome Page Chat prototype](apps/extension/README.md) lets readers ask about the page
-they have open using their own EmbAId instance. It can be loaded unpacked.
+To ask about pages on sites you don't own, use the
+[Chrome Page Chat extension](#chrome-page-chat-extension) instead.
 
 The dashboard's **Embed** page generates this snippet for you:
 
@@ -983,6 +999,26 @@ dashboard test bot first. Then visit the published page and send a question to v
   generates points there instead of at `localhost`.
 - Set the key's allowed origins to your website. Any site can reach the widget's endpoints, and an
   origin-scoped key is rejected with `403` from anywhere else.
+
+---
+
+## Chrome Page Chat extension
+
+The widget is for websites you own. The Chrome Page Chat extension covers the other case: you want
+to ask about a page you are reading but cannot change, such as a course portal or someone else's
+documentation. It adds a question panel to the current tab and sends that page's readable text to
+your own EmbAId API. Nothing is installed on the website, and only you see the panel.
+
+| | Widget | Page Chat extension |
+| --- | --- | --- |
+| Installed by | The website owner, in the site's HTML | You, in your own Chrome |
+| Answers from | The project's knowledge base | The text of the page you have open |
+| Key | Publishable (`pub_…`) | Sandbox (`sbx_…`) with no allowed origins |
+| Who sees it | Every visitor to the site | Only you |
+
+The extension is an unpacked prototype with no build step. Follow the
+[install guide](apps/extension/README.md) ([繁體中文](apps/extension/README.zh-TW.md)) to load it
+in Chrome and connect it to your API.
 
 ---
 

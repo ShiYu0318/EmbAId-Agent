@@ -61,3 +61,8 @@ def test_pdf_is_detected_from_its_content_type() -> None:
 def test_a_corrupt_pdf_is_reported_as_a_parse_error() -> None:
     with pytest.raises(DocumentParseError):
         load_document(b"%PDF-1.4\nthis is not a pdf at all", filename="broken.pdf")
+
+
+def test_a_pdf_without_any_text_layer_is_reported_as_scanned() -> None:
+    with pytest.raises(DocumentParseError, match="scanned PDF"):
+        load_document(build_pdf([]), filename="scan.pdf")

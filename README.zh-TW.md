@@ -44,6 +44,7 @@
 - [建立你的第一個 Agent](#建立你的第一個-agent)
 - [設定](#設定)
 - [嵌入 Agent](#嵌入-agent)
+- [Chrome 網頁問答擴充功能](#chrome-網頁問答擴充功能)
 - [疑難排解](#疑難排解)
 - [使用 SDK](#使用-sdk)
 - [API 參考](#api-參考)
@@ -582,6 +583,15 @@ uv run python -m src.setup                    # 或加上 --preset ollama | anth
 
 這些是**新專案**的預設值。專案會沿用建立當下的模型設定，之後可以在儀表板的「設定」頁修改。
 
+**一個指令同時啟動。** 在 repo 根目錄執行：
+
+```bash
+pnpm dev
+```
+
+它會在同一個終端機裡同時執行第 3、4 步，每行輸出前面標上 `[api]` 或 `[dashboard]`。按 Ctrl+C，或其中一個服務
+結束時，兩個服務都會停止。想分開在兩個終端機啟動的話，照第 3、4 步操作即可。
+
 **3. 啟動 API**（第一個終端機）：
 
 ```bash
@@ -608,6 +618,7 @@ pnpm --filter @embaid/dashboard dev
 ```bash
 uv sync --extra dev --extra rerank    # Cross-encoder 重排序（第一次使用時會下載模型）
 uv sync --extra dev --extra crawl     # 爬取大量使用 JavaScript 的網站時，用無頭瀏覽器補抓
+uv sync --extra dev --extra ocr       # 把掃描版 PDF 頁面轉成圖片供 OCR 使用（需設定 OCR_ENABLED=true）
 uv run playwright install chromium    # 加了 crawl 之後執行一次
 ```
 
@@ -770,9 +781,13 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `CONFIDENCE_THRESHOLD` | 拒答門檻的全域預設值，可在每個專案覆寫。 |
 | `RERANK_ENABLED` | Cross-encoder 重排序。需要 `rerank` 選用功能，沒有安裝時會略過。 |
 | `RERANK_MODEL` | 重排序使用的 Cross-encoder（預設為多語模型）。 |
+| `RERANK_MIN_SCORE` | `0` 保留所有檢索到的段落。大於 `0` 時，重排序分數低於它的段落不會放進提示與引用，所以只用到一頁的答案只會引用那一頁，而不是整個 top-k。分數最高的段落一定保留，信心門檻仍照常決定要不要回答。沒有重排序時不起作用。 |
 | `RERANK_PROVIDER` | `local`（上面的 Cross-encoder），或用 `cohere`／`jina` 的託管重排序 API，搭配 `COHERE_API_KEY`／`JINA_API_KEY`。託管版不用額外安裝，但每次提問的候選段落都會送到該服務。 |
 | `RERANK_API_MODEL` | 託管重排序使用的模型，預設為 `rerank-v3.5`（Cohere）或 `jina-reranker-v2-base-multilingual`（Jina）。 |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | 建立索引時由 LLM 為每段寫一句定位說明。檢索更準，但每段都要呼叫一次模型。 |
+| `OCR_ENABLED` | 用能讀圖的聊天模型辨識沒有文字層的 PDF 頁面（掃描檔），每頁呼叫一次模型。預設關閉，需要 `ocr` extra。關閉時，整份都是掃描頁的 PDF 會失敗並說明原因。 |
+| `OCR_PROVIDER`、`OCR_MODEL` | OCR 使用的聊天供應商與模型，留空就沿用專案的聊天模型。模型必須能讀圖，掃描頁會傳給該供應商。 |
+| `OCR_MAX_PAGES` | 一份文件最多 OCR 幾頁（預設 `50`），超過就失敗，避免模型費用失控。 |
 | `DOCUMENT_STALENESS_DAYS` | 文件超過多久視為過時並降低權重。 |
 
 ### 伺服器、安全與登入
@@ -806,8 +821,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 
 ## 嵌入 Agent
 
-[Chrome 網頁問答原型](apps/extension/README.md)可在 Chrome 載入未封裝的擴充功能，
-讓讀者透過自己的 EmbAId 服務，針對目前開啟的網頁提問。
+想針對不屬於你的網站提問，請改用 [Chrome 網頁問答擴充功能](#chrome-網頁問答擴充功能)。
 
 儀表板的「嵌入設定」頁會幫你產生這段程式碼：
 
@@ -839,6 +853,24 @@ widget 啟動時會從 `GET /v1/widget-config` 讀取外觀與建議問題，所
 - 用 **https** 提供 API。https 的網頁無法載入 http 的 script，也無法呼叫 http 的 API。
 - 以 API 的公開網址設定 `NEXT_PUBLIC_API_URL` 再建置儀表板，產生的程式碼才會指向它，而不是 `localhost`。
 - 把金鑰的允許網域設成你的網站。任何網站都能連到 widget 的端點，但限定網域的金鑰從其他地方使用時會回傳 `403`。
+
+---
+
+## Chrome 網頁問答擴充功能
+
+Widget 適合用在你自己擁有的網站。Chrome 網頁問答擴充功能則是另一種情況：你想針對正在閱讀、
+但無法修改的網頁提問，例如課程平台或別人的文件網站。它會在目前分頁加一個提問面板，
+把該頁面的畫面文字送到你自己的 EmbAId API。不會在網站上安裝任何東西，也只有你看得到這個面板。
+
+| | Widget | 網頁問答擴充功能 |
+| --- | --- | --- |
+| 由誰安裝 | 網站擁有者，加在網站的 HTML 裡 | 你自己，裝在你的 Chrome |
+| 回答依據 | 專案的知識庫 | 你目前開啟的頁面文字 |
+| 金鑰 | 可公開金鑰（`pub_…`） | 「允許來源」留空的沙盒金鑰（`sbx_…`） |
+| 誰看得到 | 網站的所有訪客 | 只有你 |
+
+這個擴充功能是未封裝的原型，不需要建置。請依照[安裝說明](apps/extension/README.zh-TW.md)
+（[English](apps/extension/README.md)）在 Chrome 載入，並連接到你的 API。
 
 ---
 

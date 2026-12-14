@@ -140,7 +140,9 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
             raise ProviderNotConfiguredError("openai_api_key is not set")
         from langchain_openai import ChatOpenAI
 
-        return ChatOpenAI(model=model, api_key=settings.openai_api_key, streaming=streaming)
+        return ChatOpenAI(
+            model=model, api_key=settings.openai_api_key, streaming=streaming, stream_usage=True
+        )
 
     if provider == "ollama":
         from langchain_ollama import ChatOllama
@@ -151,7 +153,9 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
         from langchain_openai import ChatOpenAI
 
         base_url, key = _compatible_endpoint(provider, settings)
-        return ChatOpenAI(model=model, api_key=key, base_url=base_url, streaming=streaming)
+        return ChatOpenAI(
+            model=model, api_key=key, base_url=base_url, streaming=streaming, stream_usage=True
+        )
 
     if provider in CLOUD_PROVIDERS:
         _cloud_ready(provider, settings)
@@ -164,6 +168,7 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
                 api_key=settings.azure_openai_api_key,
                 api_version=settings.azure_openai_api_version,
                 streaming=streaming,
+                stream_usage=True,
             )
         if provider == "bedrock":
             aws = _module("langchain_aws", "bedrock")

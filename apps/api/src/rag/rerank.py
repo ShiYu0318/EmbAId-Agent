@@ -150,3 +150,18 @@ async def rerank(
         for chunk in ranked
     ]
     return ranked
+
+
+def drop_weak_passages(chunks: list[RetrievedChunk], min_score: float) -> list[RetrievedChunk]:
+    """Keep the passages the reranker scored at least ``min_score``.
+
+    The first (best) passage is always kept, so the confidence gate still sees it and decides
+    whether to answer. Passages without a rerank score (reranking disabled or unavailable) are
+    left alone, because fused scores are ranks rather than relevance.
+    """
+    if min_score <= 0 or not chunks:
+        return chunks
+    head, rest = chunks[0], chunks[1:]
+    return [head] + [
+        chunk for chunk in rest if chunk.rerank_score is None or chunk.rerank_score >= min_score
+    ]

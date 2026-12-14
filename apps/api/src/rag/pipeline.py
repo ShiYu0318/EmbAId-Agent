@@ -12,7 +12,7 @@ from ..config import get_settings
 from ..db.models import FlaggedQuestion, Project
 from ..search.base import SearchBackend
 from .prompt import build_citations, build_messages, resolve_reply_locale
-from .rerank import rerank
+from .rerank import drop_weak_passages, rerank
 from .retriever import Retriever
 from .rewrite import rewrite_query
 from .text import normalize
@@ -62,6 +62,10 @@ class PreparedAnswer:
     messages: list[BaseMessage] | None = None
     answer: str | None = None
     confidence: float = 0.0
+    # Token usage reported by the chat model while streaming the answer; zero when no model
+    # call was made (cache hit or refusal) or the provider reported none.
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
     @property
     def needs_model(self) -> bool:
@@ -137,7 +141,7 @@ async def prepare(
         model_name=settings.rerank_model,
         enabled=settings.rerank_enabled,
     )
-    chunks = chunks[: settings.retrieval_top_k]
+    chunks = drop_weak_passages(chunks[: settings.retrieval_top_k], settings.rerank_min_score)
 
     confidence = max((chunk.score for chunk in chunks), default=0.0)
     trace.confidence_score = confidence
@@ -192,6 +196,17 @@ async def stream_answer(runtime: RagRuntime, prepared: PreparedAnswer) -> AsyncI
 
     started = time.perf_counter()
     async for chunk in runtime.chat_model.astream(prepared.messages):
+        usage = getattr(chunk, "usage_metadata", None)
+        if usage:
+            # Most providers report usage once, on one chunk, but some send running totals on
+            # several (Gemini's OpenAI-compatible endpoint), so keep the largest value seen
+            # instead of adding them up.
+            prepared.prompt_tokens = max(
+                prepared.prompt_tokens, int(usage.get("input_tokens") or 0)
+            )
+            prepared.completion_tokens = max(
+                prepared.completion_tokens, int(usage.get("output_tokens") or 0)
+            )
         text = _message_text(chunk.content)
         if text:
             yield text

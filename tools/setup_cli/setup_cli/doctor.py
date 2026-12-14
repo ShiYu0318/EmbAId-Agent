@@ -26,12 +26,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _ensure_safe_stdout() -> None:
+    """Use UTF-8 on Windows redirected streams so zh-TW text/JSON never raises UnicodeEncodeError."""
+    if sys.platform != "win32":
+        return
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if callable(reconfigure):
+        encoding = (getattr(sys.stdout, "encoding", "") or "").lower().replace("_", "-")
+        if encoding != "utf-8":
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_safe_stdout()
     args = build_parser().parse_args(argv)
     root = args.root.resolve() if args.root else Path(__file__).resolve().parents[3]
     try:
         platform_info, checks = LocalDeployment().diagnose(root)
-        checks = [localize_check(check, args.lang) for check in checks]
+        operating_system = str(platform_info.get("operating_system") or "") or None
+        checks = [
+            localize_check(check, args.lang, operating_system=operating_system)
+            for check in checks
+        ]
         report = DoctorReport(platform=platform_info, checks=checks)
         if args.format == "json":
             print(render_json(report))

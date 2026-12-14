@@ -65,7 +65,7 @@ class RetrievalTrace:
             "confidence_threshold": self.confidence_threshold,
             "answered": self.answered,
             "refusal_reason": self.refusal_reason,
-            "timings_ms": self.timings_ms,
+            "timings_ms": dict(self.timings_ms),
         }
 
 

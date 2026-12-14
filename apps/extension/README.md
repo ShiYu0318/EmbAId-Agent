@@ -1,11 +1,17 @@
 # EmbAId Page Chat for Chrome
 
+**English** · [繁體中文](README.zh-TW.md)
+
 This unpacked Chrome extension adds a floating question panel to the page you are reading. It uses your self-hosted EmbAId API and the chat model configured for the project you connect.
 
 ## Local setup
 
 1. Start the EmbAId API and Dashboard from a revision that includes `POST /v1/page-chat`. Verify the project's chat provider is configured. See the [project quick start](../../README.md#getting-started).
-2. In your Dashboard project, open **API Keys** and create a dedicated **Sandbox** key. Leave **Allowed Origins** empty. Copy the `sbx_` key.
+2. In your Dashboard project, open **Embed**, go to **API keys**, and choose **Create key**. Set the type to **Sandbox** and leave **Allowed origins** empty. Copy the `sbx_` key; it is shown only once.
+
+   > [!IMPORTANT]
+   > Page chat accepts only a **Sandbox** key with no allowed origins. A Publishable (`pub_…`) key, the kind used to embed the widget, or a Sandbox key with allowed origins is rejected with `403`.
+
 3. Open `chrome://extensions` in Chrome, turn on **Developer mode**, and choose **Load unpacked**. Select this `apps/extension` folder. There is no build step.
 4. Open **Details → Extension options** for EmbAId Page Chat. Enter the API origin, for example `http://localhost:8000`, and the sandbox key. Choose **Save and allow API host**, then grant access to that host in Chrome. Remote APIs use HTTPS. Use the API port from your deployment.
 5. Open a regular website, click the EmbAId toolbar icon, and check the destination shown in the panel. Type a question and press **Send**. **Source page** links to the page used for the answer.

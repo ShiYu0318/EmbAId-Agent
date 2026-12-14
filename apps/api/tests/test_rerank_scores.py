@@ -56,3 +56,37 @@ async def test_raw_logits_are_converted_to_probabilities(
     assert ranked[0].rerank_score == pytest.approx(0.982, abs=1e-3)
     assert ranked[1].rerank_score == pytest.approx(0.5)
     assert ranked[2].rerank_score == pytest.approx(0.0025, abs=1e-4)
+
+
+def scored(chunk_id: str, rerank_score: float | None) -> RetrievedChunk:
+    item = chunk(chunk_id)
+    item.rerank_score = rerank_score
+    return item
+
+
+def test_weak_passages_are_dropped_after_the_best_one() -> None:
+    chunks = [scored("a", 0.95), scored("b", 0.14), scored("c", 0.01), scored("d", 0.0)]
+
+    kept = rerank_module.drop_weak_passages(chunks, 0.1)
+
+    assert [c.chunk_id for c in kept] == ["a", "b"]
+
+
+def test_the_best_passage_is_kept_even_below_the_cutoff() -> None:
+    chunks = [scored("a", 0.02), scored("b", 0.01)]
+
+    kept = rerank_module.drop_weak_passages(chunks, 0.1)
+
+    assert [c.chunk_id for c in kept] == ["a"]
+
+
+def test_a_zero_cutoff_keeps_every_passage() -> None:
+    chunks = [scored("a", 0.9), scored("b", 0.0)]
+
+    assert rerank_module.drop_weak_passages(chunks, 0.0) == chunks
+
+
+def test_passages_without_rerank_scores_are_left_alone() -> None:
+    chunks = [scored("a", None), scored("b", None), scored("c", None)]
+
+    assert rerank_module.drop_weak_passages(chunks, 0.5) == chunks
