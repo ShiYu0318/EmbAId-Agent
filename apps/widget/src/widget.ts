@@ -471,12 +471,6 @@ export class ChatWidget {
     switch (stage.name) {
       case "understand":
         return { label: this.t("stageUnderstand"), note: "", warn: false };
-      case "cache_hit":
-        return {
-          label: this.t("stageCacheHit"),
-          note: format(this.t(n("sources") === 1 ? "sourceCountOne" : "sourceCount"), { n: n("sources") }),
-          warn: false,
-        };
       case "search":
         return {
           label: this.t("stageSearch"),

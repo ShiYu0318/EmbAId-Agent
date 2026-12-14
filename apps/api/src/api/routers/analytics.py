@@ -52,8 +52,6 @@ class AnalyticsPayload(BaseModel):
     thumbs_up: int
     thumbs_down: int
     satisfaction_rate: float | None
-    cache_hits: int
-    cache_hit_rate: float
     average_confidence: float | None
     prompt_tokens: int
     completion_tokens: int
@@ -160,7 +158,6 @@ async def project_analytics(
     answers = [message for message in messages if message.role == "assistant"]
 
     refusals = sum(1 for message in answers if message.retrieval_trace.get("answered") is False)
-    cache_hits = sum(1 for message in answers if message.retrieval_trace.get("cache_hit") is True)
     thumbs_up = sum(1 for message in answers if message.feedback == "up")
     thumbs_down = sum(1 for message in answers if message.feedback == "down")
     rated = thumbs_up + thumbs_down
@@ -191,8 +188,6 @@ async def project_analytics(
         thumbs_up=thumbs_up,
         thumbs_down=thumbs_down,
         satisfaction_rate=_ratio(thumbs_up, rated) if rated else None,
-        cache_hits=cache_hits,
-        cache_hit_rate=_ratio(cache_hits, len(answers)),
         average_confidence=(round(sum(confidences) / len(confidences), 4) if confidences else None),
         prompt_tokens=sum(message.prompt_tokens for message in messages),
         completion_tokens=sum(message.completion_tokens for message in messages),

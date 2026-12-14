@@ -58,12 +58,14 @@
   sheet.replaceSync([
     ":host { all: initial !important; position: fixed !important; z-index: 2147483647 !important; right: 1rem !important; bottom: 1rem !important; }",
     "* { box-sizing: border-box; }",
-    "section { position: relative; width: min(23rem, calc(100vw - 2rem)); max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); overflow: auto; border: 1px solid #64748b; border-radius: 16px; padding: 1rem; color: #f8fafc; background: #172033; box-shadow: 0 12px 40px #0007; font: 14px/1.5 system-ui, sans-serif; color-scheme: dark; }",
+    "section { position: relative; display: flex; flex-direction: column; width: min(23rem, calc(100vw - 2rem)); max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); overflow: hidden; border: 1px solid #64748b; border-radius: 16px; color: #f8fafc; background: #172033; box-shadow: 0 12px 40px #0007; font: 14px/1.5 system-ui, sans-serif; color-scheme: dark; }",
+    "#content { flex: 1; min-height: 0; overflow: auto; padding: 1rem; }",
     "header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }",
     "h2, p { margin: 0; }",
     "h2 { font-size: 1.05rem; }",
     "#disclosure { margin: .65rem 0; color: #cbd5e1; overflow-wrap: anywhere; }",
     "#destination { border: none; padding: 0; color: #cbd5e1; text-align: start; text-decoration: underline dotted; }",
+    "#destination svg { width: 1em; height: 1em; margin-inline-end: .3em; vertical-align: -.125em; }",
     "#acknowledge { margin-top: .4rem; }",
     "#resize { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; padding: 0; border: none; border-radius: 13px 0 0 0; border-top: 2px solid #94a3b8; border-left: 2px solid #94a3b8; cursor: nwse-resize; touch-action: none; }",
     "#resize:hover, #resize:focus-visible { border-color: #a4c5ff; }",
@@ -85,6 +87,24 @@
     for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
     if (text) node.textContent = text;
     return node;
+  }
+
+  function lockIcon() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    const attributes = {
+      viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2",
+      "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false",
+    };
+    for (const [name, value] of Object.entries(attributes)) svg.setAttribute(name, value);
+    const body = document.createElementNS(ns, "rect");
+    for (const [name, value] of Object.entries({ x: "5", y: "11", width: "14", height: "10", rx: "2" })) {
+      body.setAttribute(name, value);
+    }
+    const shackle = document.createElementNS(ns, "path");
+    shackle.setAttribute("d", "M8 11V7a4 4 0 0 1 8 0v4");
+    svg.append(body, shackle);
+    return svg;
   }
 
   const panel = element("section", { "aria-labelledby": "title" });
@@ -115,7 +135,10 @@
   const answer = element("p", { id: "answer" });
   const source = element("a", { target: "_blank", rel: "noreferrer" }, "Source page");
   result.append(answer, source);
-  panel.append(resize, header, disclosure, form, status, result);
+  // Only the content scrolls, so the resize handle stays pinned to the panel frame.
+  const content = element("div", { id: "content" });
+  content.append(header, disclosure, form, status, result);
+  panel.append(resize, content);
   shadow.append(panel);
   let endpoint;
 
@@ -278,7 +301,7 @@
     if (endpoint) {
       notice.textContent = "Send shares your question and this page’s readable text and URL with " +
         endpoint + " and the project’s model provider.";
-      destination.textContent = "🔒 Sends to " + new URL(endpoint).origin;
+      destination.replaceChildren(lockIcon(), "Sends to " + new URL(endpoint).origin);
       if (reply.acknowledged) collapseNotice();
       else acknowledge.hidden = false;
       send.disabled = false;

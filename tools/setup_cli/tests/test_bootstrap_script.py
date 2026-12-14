@@ -61,6 +61,10 @@ def _process_group_exists(process_group_id: int) -> bool:
         os.killpg(process_group_id, 0)
     except ProcessLookupError:
         return False
+    except PermissionError:
+        # macOS answers EPERM while the group holds only exiting (zombie) members. The test
+        # owns every process in the group, so no live member is left to signal.
+        return False
     return True
 
 
@@ -154,7 +158,7 @@ def _terminate_test_group_once(process: subprocess.Popen) -> None:
     if group_exists:
         try:
             os.killpg(process_group_id, signal.SIGTERM)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
         except OSError as error:
             cleanup_errors.append(type(error).__name__)
@@ -174,7 +178,7 @@ def _terminate_test_group_once(process: subprocess.Popen) -> None:
         if group_exists:
             try:
                 os.killpg(process_group_id, signal.SIGKILL)
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 pass
             except OSError as error:
                 cleanup_errors.append(type(error).__name__)
@@ -209,7 +213,7 @@ def _terminate_test_group_once(process: subprocess.Popen) -> None:
     if group_exists:
         try:
             os.killpg(process_group_id, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
         except OSError as error:
             cleanup_errors.append(type(error).__name__)

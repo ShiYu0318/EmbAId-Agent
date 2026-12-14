@@ -2,6 +2,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
+from typing import Any, cast
 
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
@@ -25,6 +26,7 @@ from .router import RouteDecision, route_by_model, route_by_rules
 from .text import message_text, normalize
 from .timing import elapsed_ms
 from .types import ChatTurn, Citation, RetrievalTrace, RetrievedChunk
+from .usage import TokenUsage, UsageCountingModel
 
 MAX_NORMALIZED_CHARS = 500
 # Hard ceiling on retrieval rounds per question, whatever MAX_RETRIEVAL_ROUNDS says.
@@ -78,8 +80,10 @@ class PreparedAnswer:
     answer: str | None = None
     # None when no retrieval ran (a direct reply to small talk)
     confidence: float | None = 0.0
-    # Token usage reported by the chat model while streaming the answer; zero when no model
-    # call was made (cache hit or refusal) or the provider reported none.
+    # Token usage the chat model reported for this reply: the helper calls made while
+    # preparing it (routing check, query rewrite, reformulated searches), which a refusal
+    # may also have made, plus the streamed answer. Zero when no model call was made or the
+    # provider reported none.
     prompt_tokens: int = 0
     completion_tokens: int = 0
 
@@ -123,16 +127,23 @@ async def _retry_rounds(
     chunks: list[RetrievedChunk],
     confidence: float,
     max_rounds: int,
+    question_scores: dict[str, float] | None = None,
 ) -> tuple[list[RetrievedChunk], float]:
     """Retrieve again with reformulated queries while the evidence stays below the threshold.
 
     The code decides whether another round runs; the model only writes the query. Every
-    round's candidates are pooled and reranked twice: against the visitor's question and
+    round's candidates are pooled and scored twice: against the visitor's question and
     against the reformulated query. A passage counts with the better of the two scores only
     if it is still relevant to the question (QUESTION_RELEVANCE_FLOOR); otherwise only its
     score against the question counts.
+
+    A passage's score against the question never changes, so it is reranked once and kept in
+    ``question_scores`` (chunk id -> rerank score, seeded with round 1's): each round reranks
+    only the new candidates against the question, and only the passages above the floor, the
+    ones that may use it, against the reformulated query.
     """
     settings = get_settings()
+    question_scores = {} if question_scores is None else question_scores
     tried = [rewritten]
     round_number = 1
     while confidence < project.confidence_threshold and round_number < max_rounds:
@@ -173,28 +184,52 @@ async def _retry_rounds(
             key=lambda chunk: chunk.score,
             reverse=True,
         )
-        by_question = await rerank(
-            rewritten,
-            [replace(chunk) for chunk in merged],
-            round_trace,
-            model_name=settings.rerank_model,
-            enabled=settings.rerank_enabled,
-        )
-        query_trace = RetrievalTrace(original_query=trace.original_query)
-        by_query = await rerank(
-            query,
-            [replace(chunk) for chunk in merged],
-            query_trace,
-            model_name=settings.rerank_model,
-            enabled=settings.rerank_enabled,
-        )
-        if "rerank" in query_trace.timings_ms:
-            round_trace.timings_ms["rerank_query"] = query_trace.timings_ms["rerank"]
-        query_scores = {chunk.chunk_id: chunk.score for chunk in by_query}
-        question_confidence = max((chunk.score for chunk in by_question), default=0.0)
-        query_confidence = max(query_scores.values(), default=0.0)
+        unscored = [chunk for chunk in merged if chunk.chunk_id not in question_scores]
+        if unscored:
+            for chunk in await rerank(
+                rewritten,
+                [replace(chunk) for chunk in unscored],
+                round_trace,
+                model_name=settings.rerank_model,
+                enabled=settings.rerank_enabled,
+            ):
+                if chunk.rerank_score is not None:
+                    question_scores[chunk.chunk_id] = chunk.rerank_score
+        # Passages the reranker could not score keep their fused score, as rerank() leaves
+        # them when it is off or unavailable.
+        for chunk in merged:
+            if chunk.chunk_id in question_scores:
+                chunk.score = chunk.rerank_score = question_scores[chunk.chunk_id]
+        by_question = sorted(merged, key=lambda chunk: chunk.score, reverse=True)
+        if question_scores:
+            round_trace.reranked_hits = [
+                {
+                    "chunk_id": chunk.chunk_id,
+                    "document_id": chunk.document_id,
+                    "rerank_score": chunk.rerank_score,
+                }
+                for chunk in by_question
+            ]
 
         floor = project.confidence_threshold * QUESTION_RELEVANCE_FLOOR
+        eligible = [replace(chunk) for chunk in by_question if chunk.score >= floor]
+        query_scores: dict[str, float] = {}
+        if eligible:
+            query_trace = RetrievalTrace(original_query=trace.original_query)
+            by_query = await rerank(
+                query,
+                eligible,
+                query_trace,
+                model_name=settings.rerank_model,
+                enabled=settings.rerank_enabled,
+            )
+            if "rerank" in query_trace.timings_ms:
+                round_trace.timings_ms["rerank_query"] = query_trace.timings_ms["rerank"]
+            query_scores = {chunk.chunk_id: chunk.score for chunk in by_query}
+        question_confidence = max((chunk.score for chunk in by_question), default=0.0)
+        # Best score against the reformulated query among the passages allowed to use it.
+        query_confidence = max(query_scores.values(), default=0.0)
+
         for chunk in by_question:
             query_score = query_scores.get(chunk.chunk_id, 0.0)
             if chunk.score >= floor and query_score > chunk.score:
@@ -266,7 +301,9 @@ async def _route_while_searching(
         fused = await search_task
     finally:
         # Cancel whatever still runs (a direct route, an error, or the request going away)
-        # and collect every outcome so no task leaks or logs an unretrieved exception.
+        # and collect every outcome so no task leaks or logs an unretrieved exception. A
+        # rewrite the model already answered has counted its tokens (runtime.chat_model
+        # counts usage); one cancelled mid-call reports none.
         for task in (rewrite_task, search_task):
             task.cancel()
         await asyncio.gather(rewrite_task, search_task, return_exceptions=True)
@@ -300,6 +337,20 @@ async def prepare(
         chat_model=f"{project.chat_provider}/{project.chat_model}",
         embedding_model=f"{project.embedding_provider}/{project.embedding_model}",
     )
+    # Count the tokens of every model call made before the answer is generated.
+    usage = TokenUsage()
+    runtime = replace(
+        runtime, chat_model=cast(BaseChatModel, UsageCountingModel(runtime.chat_model, usage))
+    )
+
+    def prepared(**fields: Any) -> PreparedAnswer:
+        return PreparedAnswer(
+            trace=trace,
+            locale=resolved_locale,
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+            **fields,
+        )
 
     await stage("understand")
 
@@ -324,9 +375,7 @@ async def prepare(
         trace.route_method = decision.method
         if decision.route == "direct":
             await stage("direct", intent=decision.intent)
-            return PreparedAnswer(
-                trace=trace,
-                locale=resolved_locale,
+            return prepared(
                 messages=build_direct_messages(project, question, history, resolved_locale),
                 confidence=None,
             )
@@ -356,6 +405,10 @@ async def prepare(
         model_name=settings.rerank_model,
         enabled=settings.rerank_enabled,
     )
+    # Scores against the question, reused by the retry rounds instead of reranking again.
+    question_scores = {
+        chunk.chunk_id: chunk.rerank_score for chunk in chunks if chunk.rerank_score is not None
+    }
     chunks = drop_weak_passages(chunks[: settings.retrieval_top_k], settings.rerank_min_score)
 
     confidence = max((chunk.score for chunk in chunks), default=0.0)
@@ -385,6 +438,7 @@ async def prepare(
             chunks=chunks,
             confidence=confidence,
             max_rounds=max_rounds,
+            question_scores=question_scores,
         )
         trace.confidence_score = confidence
 
@@ -397,18 +451,14 @@ async def prepare(
         trace.answered = False
         trace.refusal_reason = "low_confidence"
         await flag_question(session, project, question)
-        return PreparedAnswer(
-            trace=trace,
-            locale=resolved_locale,
+        return prepared(
             chunks=chunks,
             answer=refusal_text(resolved_locale),
             confidence=confidence,
         )
 
     await stage("compose", sources=len(chunks), confidence=round(confidence, 2))
-    return PreparedAnswer(
-        trace=trace,
-        locale=resolved_locale,
+    return prepared(
         chunks=chunks,
         citations=build_citations(chunks),
         messages=build_messages(project, chunks, question, history, resolved_locale),
@@ -423,18 +473,19 @@ async def stream_answer(runtime: RagRuntime, prepared: PreparedAnswer) -> AsyncI
         return
 
     started = time.perf_counter()
+    # Usage of the calls made while preparing; the stream's own usage is added on top.
+    base_prompt, base_completion = prepared.prompt_tokens, prepared.completion_tokens
+    stream_prompt = stream_completion = 0
     async for chunk in runtime.chat_model.astream(prepared.messages):
         usage = getattr(chunk, "usage_metadata", None)
         if usage:
             # Most providers report usage once, on one chunk, but some send running totals on
             # several (Gemini's OpenAI-compatible endpoint), so keep the largest value seen
             # instead of adding them up.
-            prepared.prompt_tokens = max(
-                prepared.prompt_tokens, int(usage.get("input_tokens") or 0)
-            )
-            prepared.completion_tokens = max(
-                prepared.completion_tokens, int(usage.get("output_tokens") or 0)
-            )
+            stream_prompt = max(stream_prompt, int(usage.get("input_tokens") or 0))
+            stream_completion = max(stream_completion, int(usage.get("output_tokens") or 0))
+            prepared.prompt_tokens = base_prompt + stream_prompt
+            prepared.completion_tokens = base_completion + stream_completion
         text = message_text(chunk.content)
         if text:
             yield text

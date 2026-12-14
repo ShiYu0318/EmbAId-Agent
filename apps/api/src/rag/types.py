@@ -42,8 +42,6 @@ class RetrievalTrace:
     # None when routing is off; otherwise "direct" (no retrieval) or "retrieve"
     route: str | None = None
     route_method: str | None = None
-    cache_hit: bool = False
-    cache_similarity: float | None = None
     vector_hits: list[dict[str, Any]] = field(default_factory=list)
     lexical_hits: list[dict[str, Any]] = field(default_factory=list)
     fused_hits: list[dict[str, Any]] = field(default_factory=list)
@@ -66,8 +64,6 @@ class RetrievalTrace:
             "rewritten_query": self.rewritten_query,
             "route": self.route,
             "route_method": self.route_method,
-            "cache_hit": self.cache_hit,
-            "cache_similarity": self.cache_similarity,
             "vector_hits": self.vector_hits,
             "lexical_hits": self.lexical_hits,
             "fused_hits": self.fused_hits,
@@ -80,18 +76,6 @@ class RetrievalTrace:
             "models": {"chat": self.chat_model, "embedding": self.embedding_model},
             "rounds": [dict(item) for item in self.rounds],
         }
-
-
-@dataclass(slots=True)
-class RetrievalResult:
-    chunks: list[RetrievedChunk]
-    trace: RetrievalTrace
-    cached_answer: str | None = None
-    cached_citations: list[Citation] = field(default_factory=list)
-
-    @property
-    def confidence(self) -> float:
-        return max((chunk.score for chunk in self.chunks), default=0.0)
 
 
 @dataclass(slots=True)

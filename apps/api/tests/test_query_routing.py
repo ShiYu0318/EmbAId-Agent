@@ -1,6 +1,7 @@
 """Routing small talk past retrieval, end to end through POST /v1/chat."""
 
 import asyncio
+import time
 from typing import Any
 
 import pytest
@@ -11,7 +12,11 @@ from sqlalchemy import func, select
 from src.config import get_settings
 from src.db.models import FlaggedQuestion, Message
 from src.db.session import session_scope
-from tests.fakes import FakeChatModel, FakeEmbeddings, FakeSearchBackend
+from src.rag.pipeline import RagRuntime, _route_while_searching
+from src.rag.router import MODEL_CHECK_PROMPT
+from src.rag.types import ChatTurn, RetrievalTrace
+from src.rag.usage import TokenUsage, UsageCountingModel
+from tests.fakes import FakeChatModel, FakeEmbeddings, FakeSearchBackend, reply_with_usage
 from tests.test_chat import _project_with_key, _seed_chunk, backend, parse_sse  # noqa: F401
 
 
@@ -334,4 +339,99 @@ async def test_search_errors_during_a_direct_route_are_discarded(
 
     assert [status["stage"] for status in events["status"]] == ["understand", "direct"]
     assert "error" not in events
+    assert _leftover_search_tasks() == []
+
+
+class BilledRoutingCheckModel(FakeChatModel):
+    """Answers the routing check with a verdict and reports the check's token usage."""
+
+    def __init__(self, verdict: str, reply: str) -> None:
+        super().__init__(reply=reply, usage=(120, 30))
+        self.verdict = verdict
+
+    async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessageChunk:
+        self.prompts.append(messages)
+        return reply_with_usage(self.verdict, (10, 1))
+
+
+@pytest.mark.parametrize("verdict", ["DIRECT", "RETRIEVE"])
+async def test_tokens_include_the_routing_check(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    embeddings: FakeEmbeddings,
+    monkeypatch: pytest.MonkeyPatch,
+    routing: None,
+    verdict: str,
+) -> None:
+    model = BilledRoutingCheckModel(verdict, reply="Refunds are free within thirty days.")
+    _use(monkeypatch, model, embeddings)
+    project_id, key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+
+    events = await _ask(authed_client, key, "meh")
+
+    expected_route = "direct" if verdict == "DIRECT" else "retrieve"
+    assert events["trace"][0]["route"] == expected_route
+    async with session_scope() as session:
+        stored = (
+            await session.execute(select(Message).where(Message.role == "assistant"))
+        ).scalar_one()
+    # The routing check (10 + 1) plus the streamed reply (120 + 30).
+    assert (stored.prompt_tokens, stored.completion_tokens) == (130, 31)
+
+
+class RacingRewriteModel:
+    """The routing check says DIRECT; the concurrent rewrite finishes first or never."""
+
+    def __init__(self, rewrite_finishes: bool) -> None:
+        self.rewrite_finishes = rewrite_finishes
+        self.rewritten = asyncio.Event()
+
+    async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessageChunk:
+        if messages[0].content == MODEL_CHECK_PROMPT:
+            if self.rewrite_finishes:
+                await asyncio.wait_for(self.rewritten.wait(), timeout=2)
+            return reply_with_usage("DIRECT", (10, 1))
+        if not self.rewrite_finishes:
+            await asyncio.Event().wait()  # still running when the route is decided
+        self.rewritten.set()
+        return reply_with_usage("And what does shipping cost?", (50, 8))
+
+
+class HangingRetriever:
+    async def find(self, query: str, trace: RetrievalTrace) -> list[Any]:
+        await asyncio.Event().wait()
+        return []
+
+
+@pytest.mark.parametrize(
+    ("rewrite_finishes", "expected"),
+    [(True, (60, 9)), (False, (10, 1))],
+    ids=["rewrite-completed", "rewrite-cancelled"],
+)
+async def test_direct_route_counts_only_a_rewrite_that_completed(
+    rewrite_finishes: bool, expected: tuple[int, int]
+) -> None:
+    usage = TokenUsage()
+    model = UsageCountingModel(RacingRewriteModel(rewrite_finishes), usage)
+    history = [
+        ChatTurn(role="user", content="How much is the kit?"),
+        ChatTurn(role="assistant", content="It is 30 dollars."),
+    ]
+
+    async def stage(name: str, **detail: Any) -> None:
+        pass
+
+    decision, searched = await _route_while_searching(
+        RagRuntime(search=None, embeddings=None, chat_model=model),  # type: ignore[arg-type]
+        HangingRetriever(),  # type: ignore[arg-type]
+        "and shipping?",
+        history,
+        RetrievalTrace(original_query="and shipping?"),
+        stage,
+        time.perf_counter(),
+    )
+
+    assert (decision.route, searched) == ("direct", None)
+    assert (usage.prompt_tokens, usage.completion_tokens) == expected
     assert _leftover_search_tasks() == []

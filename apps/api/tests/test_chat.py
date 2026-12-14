@@ -484,15 +484,7 @@ async def test_similar_followup_runs_retrieval_and_generation_again(
     authed_client: AsyncClient,
     backend: FakeSearchBackend,
     stub_providers: FakeChatModel,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from unittest.mock import AsyncMock
-
-    from sqlalchemy import func, select
-
-    from src.db.models import SemanticCacheEntry
-    from src.db.session import session_scope
-
     project_id, raw_key = await _project_with_key(authed_client)
     await _seed_chunk(backend, authed_client, project_id)
     headers = {"X-API-Key": raw_key}
@@ -502,18 +494,6 @@ async def test_similar_followup_runs_retrieval_and_generation_again(
         "/v1/chat", json={"message": "How long do I have to return an item?"}, headers=headers
     )
     conversation_id = dict(parse_sse(first.text))["conversation"]["conversation_id"]
-
-    async with session_scope() as session:
-        row = SemanticCacheEntry(
-            project_id=project_id,
-            question="How long do I have to return an item?",
-            answer="STALE ANSWER",
-            citations={"items": []},
-        )
-        session.add(row)
-        await session.flush()
-        lookup = AsyncMock(return_value=(row.id, 1.0))
-        monkeypatch.setattr(backend, "cache_lookup", lookup, raising=False)
 
     stub_providers.reply = "Check the exchange policy."
     second = await authed_client.post(
@@ -527,8 +507,6 @@ async def test_similar_followup_runs_retrieval_and_generation_again(
     events = parse_sse(second.text)
     assert "".join(data["text"] for name, data in events if name == "token") == stub_providers.reply
     trace = dict(events)["trace"]
-    assert trace["cache_hit"] is False
-    lookup.assert_not_awaited()
     assert trace["rewritten_query"] == "How long do I have to exchange an item?"
     prompt = stub_providers.prompts[-1]
     assert [turn.type for turn in prompt[1:-1]] == ["human", "ai"]
@@ -536,8 +514,6 @@ async def test_similar_followup_runs_retrieval_and_generation_again(
         "</user_question>\n\n"
         "Answer only the latest question. Include only facts needed to answer it."
     )
-    async with session_scope() as session:
-        assert await session.scalar(select(func.count()).select_from(SemanticCacheEntry)) == 1
 
 
 async def test_chat_uses_latest_question_language_and_honors_explicit_override(
