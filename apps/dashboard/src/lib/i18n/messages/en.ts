@@ -316,6 +316,7 @@ const en: LocaleMessages = {
     statusReady: "Ready",
     stepFetch: "Fetch",
     stepParse: "Parse",
+    stepOcr: "OCR",
     stepEmbed: "Embed",
     stepStore: "Store",
     failedStep: "Failed step: {step}",

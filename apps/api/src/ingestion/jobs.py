@@ -188,6 +188,7 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
                 )
                 text = loaded.text
                 if ocr_enabled and loaded.scanned_pages:
+                    await enter("ocr")
                     text = await _ocr_scanned_pages(ctx, project, data, loaded)
             elif document.url:
                 page = await fetch_page(
@@ -268,8 +269,10 @@ async def _ocr_scanned_pages(
         )
     model = runtime.ocr_model(ctx, project)
     recognized = await ocr_pages(model, data, scanned)
-    pages = merge_pages(loaded.page_texts, recognized)
-    return join_pages(pages)
+    text = join_pages(merge_pages(loaded.page_texts, recognized))
+    if not text.strip():
+        raise CrawlFailure(status.OCR_EMPTY)
+    return text
 
 
 async def _index_document(

@@ -1,3 +1,4 @@
+import asyncio
 import struct
 import threading
 import time
@@ -11,12 +12,13 @@ from httpx import AsyncClient
 from langchain_core.messages import AIMessage
 
 from src.config import get_settings
-from src.ingestion import ocr, runtime
+from src.ingestion import ocr, runtime, status
 from src.ingestion.loaders import load_document
 from src.ingestion.ocr import (
     OcrUnavailableError,
     encode_grayscale_png,
     merge_pages,
+    ocr_pages,
     render_scale,
     transcribe_page,
 )
@@ -103,6 +105,76 @@ async def test_a_page_is_sent_to_the_model_as_a_png_image() -> None:
 async def test_a_model_without_image_support_explains_the_failure() -> None:
     with pytest.raises(OcrUnavailableError, match="supports images"):
         await transcribe_page(TextOnlyModel(), b"png")
+
+
+class SlowVisionModel:
+    """Echoes the page image back as its transcription; earlier pages answer more slowly."""
+
+    def __init__(self, pages: int, fail_on: bytes | None = None) -> None:
+        self.pages = pages
+        self.fail_on = fail_on
+        self.active = 0
+        self.peak = 0
+        self.finished: list[bytes] = []
+
+    async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessage:
+        import base64
+
+        image = base64.b64decode(messages[0].content[1]["base64"])
+        self.active += 1
+        self.peak = max(self.peak, self.active)
+        try:
+            if image == self.fail_on:
+                raise ValueError("this model does not accept images")
+            page = int(image.decode().removeprefix("png-"))
+            await asyncio.sleep(0.01 * (self.pages - page))
+            self.finished.append(image)
+            return AIMessage(content=[{"type": "text", "text": f"text of {image.decode()}"}])
+        finally:
+            self.active -= 1
+
+
+async def test_pages_are_transcribed_concurrently_within_the_bound_and_keep_their_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rendered: list[int] = []
+
+    def fake_render(data: bytes, index: int) -> bytes:
+        rendered.append(index)
+        return f"png-{index}".encode()
+
+    monkeypatch.setattr(ocr, "render_page", fake_render)
+    model = SlowVisionModel(pages=8)
+
+    recognized = await ocr_pages(model, b"pdf", [0, 2, 3, 5, 6, 7], concurrency=3)
+
+    assert list(recognized.items()) == [(i, f"text of png-{i}") for i in (0, 2, 3, 5, 6, 7)]
+    assert model.peak == 3
+    assert sorted(rendered) == [0, 2, 3, 5, 6, 7]
+
+
+async def test_a_failing_page_cancels_the_pages_still_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ocr, "render_page", lambda data, index: f"png-{index}".encode())
+    model = SlowVisionModel(pages=10, fail_on=b"png-1")
+
+    with pytest.raises(OcrUnavailableError):
+        await ocr_pages(model, b"pdf", list(range(10)), concurrency=2)
+
+    await asyncio.sleep(0.15)
+    assert model.active == 0
+    assert model.finished == []
+
+
+def test_an_ocr_timeout_suggests_lowering_the_page_limit() -> None:
+    assert status.failure_message("ocr", TimeoutError()) == status.OCR_TIMEOUT
+    assert "OCR_MAX_PAGES" in status.OCR_TIMEOUT
+    assert status.failure_message("parse", TimeoutError()) != status.OCR_TIMEOUT
+
+
+def test_the_empty_text_message_no_longer_points_at_ocr() -> None:
+    assert "OCR" not in status.EMPTY
 
 
 def test_ocr_text_replaces_only_the_scanned_pages_in_order() -> None:
@@ -248,3 +320,36 @@ async def test_ocr_respects_the_page_limit(
     assert body["status"] == "failed"
     assert "OCR_MAX_PAGES" in body["error"]
     assert model.calls == []
+
+
+async def test_ocr_that_reads_nothing_fails_with_an_ocr_message(
+    authed_client: AsyncClient, ocr_env: tuple[FakeVisionModel, FakeSearchBackend]
+) -> None:
+    model, _ = ocr_env
+    model.reply = "   "
+
+    body = await _upload(authed_client, build_pdf([]))
+
+    assert body["status"] == "failed"
+    assert body["error"] == status.OCR_EMPTY
+    assert body["failed_step"] == "ocr"
+
+
+async def test_an_ocr_timeout_fails_at_the_ocr_step(
+    authed_client: AsyncClient,
+    ocr_env: tuple[FakeVisionModel, FakeSearchBackend],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class HangingModel:
+        async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessage:
+            await asyncio.sleep(30)
+            return AIMessage(content="late")
+
+    runtime.set_overrides(ocr_model=HangingModel())
+    monkeypatch.setattr(status, "JOB_TIMEOUT_SECONDS", 0.5)
+
+    body = await _upload(authed_client, build_pdf([]))
+
+    assert body["status"] == "failed"
+    assert body["error"] == status.OCR_TIMEOUT
+    assert body["failed_step"] == "ocr"
