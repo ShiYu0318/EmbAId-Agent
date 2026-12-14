@@ -935,6 +935,11 @@ the new size when the API restarts.
 
 Switching between SQLite and Postgres does not migrate data; re-upload or re-crawl your sources.
 
+The API and the worker apply database schema migrations (Alembic, in `apps/api/src/db/migrations`)
+on startup, so upgrading needs no manual step. A database created before versioned migrations is
+adopted in place. To add a schema change, edit the models and run
+`uv run alembic revision --autogenerate -m "..."` from `apps/api`.
+
 ### Retrieval tuning
 
 Retrieval defaults are tuned as the project evolves, so they are not repeated here: the current
