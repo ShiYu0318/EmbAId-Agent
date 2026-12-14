@@ -30,6 +30,8 @@ export interface RetrievalTrace {
   answered: boolean;
   refusal_reason: string | null;
   timings_ms: Record<string, number>;
+  /** "provider/model" used for this answer; absent in traces stored before it was recorded. */
+  models?: { chat: string | null; embedding: string | null };
   /** One entry per retrieval round when adaptive retrieval is on (round 1 included). */
   rounds?: Array<{
     round: number;
