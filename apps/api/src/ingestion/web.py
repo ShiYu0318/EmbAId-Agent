@@ -268,17 +268,24 @@ async def fetch_page(
     url: str,
     fetcher: PageFetcher | None = None,
     allow_render: bool = True,
+    on_step: Callable[[str], Awaitable[None]] | None = None,
 ) -> FetchedPage:
     active = fetcher or HttpPageFetcher()
     html = await active.fetch(url)
     if html is None:
         raise FetchError(f"could not fetch {url}")
 
-    page = extract_readable(html, url)
+    if on_step is not None:
+        await on_step("parse")
+    page = await asyncio.to_thread(extract_readable, html, url)
     if allow_render and len(page.text) < MIN_STATIC_TEXT_CHARS:
+        if on_step is not None:
+            await on_step("fetch")
         rendered = await render_with_playwright(url)
+        if on_step is not None:
+            await on_step("parse")
         if rendered:
-            candidate = extract_readable(rendered, url)
+            candidate = await asyncio.to_thread(extract_readable, rendered, url)
             if len(candidate.text) > len(page.text):
                 return candidate
     return page
@@ -333,6 +340,7 @@ async def crawl_site(
     respect_robots: bool = True,
     allow_render: bool = True,
     on_progress: Callable[[int, int, str | None], Awaitable[None]] | None = None,
+    on_step: Callable[[str], Awaitable[None]] | None = None,
 ) -> list[FetchedPage]:
     if max_pages <= 0:
         return []
@@ -352,6 +360,8 @@ async def crawl_site(
 
     while queue and len(pages) < max_pages:
         url = queue.pop(0)
+        if on_step is not None:
+            await on_step("fetch")
         if not robots.allows(url):
             if url == start:
                 raise RobotsDeniedError()
@@ -365,7 +375,9 @@ async def crawl_site(
             await asyncio.sleep(polite_delay)
 
         try:
-            page = await fetch_page(url, fetcher=active, allow_render=allow_render)
+            page = await fetch_page(
+                url, fetcher=active, allow_render=allow_render, on_step=on_step
+            )
         except FetchError as exc:
             if url == start:
                 if isinstance(exc, CrawlFailure):

@@ -154,6 +154,8 @@ export interface CrawlProgress {
   documents_failed: number;
 }
 
+export type IngestionStep = "fetch" | "parse" | "embed" | "store";
+
 export interface Source {
   id: string;
   project_id: string;
@@ -163,6 +165,8 @@ export interface Source {
   status: string;
   last_run_at: string | null;
   last_error: string | null;
+  current_step?: IngestionStep | null;
+  failed_step?: IngestionStep | null;
   created_at: string;
   progress?: CrawlProgress | null;
 }
@@ -174,6 +178,8 @@ export interface SourceCreateBody {
 }
 
 export interface DocumentSummary {
+  current_step?: IngestionStep | null;
+  failed_step?: IngestionStep | null;
   id: string;
   project_id: string;
   source_id: string | null;

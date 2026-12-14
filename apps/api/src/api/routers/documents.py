@@ -1,4 +1,5 @@
 import math
+import re
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Query, Response, status
@@ -120,6 +121,8 @@ class DocumentPayload(BaseModel):
     url: str | None
     status: str
     error: str | None
+    current_step: str | None = None
+    failed_step: str | None = None
     enabled: bool
     chunk_count: int
     token_count: int
@@ -165,6 +168,10 @@ async def _chunk_stats(session: AsyncSession, document_id: str) -> tuple[int, in
 def _document_payload(
     document: Document, chunk_count: int, char_count: int, cutoff: datetime, tags: list[str]
 ) -> DocumentPayload:
+    error = document.error
+    # Older workers persisted raw exception strings, which can contain provider credentials.
+    if error and document.ingestion_step is None and re.match(r"^[A-Za-z_]\w*:", error):
+        error = "A previous ingestion attempt failed. Retry ingestion for updated details."
     return DocumentPayload(
         id=document.id,
         project_id=document.project_id,
@@ -172,7 +179,9 @@ def _document_payload(
         title=document.title,
         url=document.url,
         status=document.status,
-        error=document.error,
+        error=error,
+        current_step=document.ingestion_step if document.status == "processing" else None,
+        failed_step=document.ingestion_step if document.status == "failed" else None,
         enabled=document.enabled,
         chunk_count=chunk_count,
         token_count=_estimate_tokens(char_count),

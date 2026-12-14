@@ -2,6 +2,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from sqlalchemy import inspect
+from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -11,7 +13,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import StaticPool
 
 from ..config import get_settings
-from .models import Base
+from .models import Base, Document, IngestionSource
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -67,7 +69,24 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
 async def create_all() -> None:
     engine = get_engine()
     async with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            # API and worker can start concurrently against the same database.
+            await conn.exec_driver_sql("SELECT pg_advisory_xact_lock(703290)")
+        elif conn.dialect.name == "sqlite":
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_upgrade_ingestion_columns)
+
+
+def _upgrade_ingestion_columns(conn: Connection) -> None:
+    inspector = inspect(conn)
+    # create_all only creates missing tables. Existing rows start with nullable tracking.
+    for table in (Document.__table__, IngestionSource.__table__):
+        existing = {column["name"] for column in inspector.get_columns(table.name)}
+        for name in ("ingestion_step", "ingestion_deadline"):
+            if name not in existing:
+                column_type = table.c[name].type.compile(dialect=conn.dialect)
+                conn.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {name} {column_type}")
 
 
 async def dispose_engine() -> None:

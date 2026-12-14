@@ -1,6 +1,9 @@
 from typing import Any
 
+from arq import cron
+
 from ..db.session import create_all, dispose_engine
+from ..ingestion.status import recover_stale_jobs
 from ..search.factory import prepare_search_backend
 from .queue import redis_settings
 
@@ -25,9 +28,13 @@ def _job_functions() -> list[Any]:
     ]
 
 
+async def recover_ingestion(ctx: dict[str, Any]) -> None:
+    await recover_stale_jobs()
+
+
 class WorkerSettings:
     functions = _job_functions()
-    cron_jobs: list[Any] = []
+    cron_jobs = [cron(recover_ingestion, second={0, 30}, run_at_startup=True)]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = redis_settings()

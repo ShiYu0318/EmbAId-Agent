@@ -40,6 +40,10 @@ class DocumentParseError(ValueError):
     pass
 
 
+class ScannedPdfError(DocumentParseError):
+    """A PDF with no text layer on any page, while OCR is off."""
+
+
 @dataclass(slots=True)
 class LoadedDocument:
     title: str
@@ -94,7 +98,7 @@ def load_document(
         page_texts = tuple(pages)
         scanned_pages = tuple(index for index, page in enumerate(pages) if not page.strip())
         if pages and len(scanned_pages) == len(pages) and not allow_scanned:
-            raise DocumentParseError(
+            raise ScannedPdfError(
                 f"none of the {len(pages)} page(s) has a text layer; this looks like a scanned "
                 "PDF, which needs OCR (set OCR_ENABLED=true with a vision-capable model)"
             )

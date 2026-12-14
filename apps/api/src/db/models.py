@@ -112,6 +112,10 @@ class IngestionSource(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     last_error: Mapped[str | None] = mapped_column(Text, default=None)
+    ingestion_step: Mapped[str | None] = mapped_column(String(5), default=None)
+    ingestion_deadline: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
     created_at: Mapped[datetime] = _now_column()
 
 
@@ -158,6 +162,10 @@ class Document(Base):
     content_hash: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
     status: Mapped[str] = mapped_column(String(20), default="pending")
     error: Mapped[str | None] = mapped_column(Text, default=None)
+    ingestion_step: Mapped[str | None] = mapped_column(String(5), default=None)
+    ingestion_deadline: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = _now_column()

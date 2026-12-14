@@ -94,6 +94,7 @@ async def test_robots_denial_is_saved_and_returned_by_api(
     assert created.status_code == 201
     source = (await authed_client.get(f"/v1/projects/{project_id}/sources")).json()[0]
     assert source["status"] == "failed"
+    assert source["failed_step"] == "fetch"
     assert "robots.txt" in source["last_error"]
     assert "disallowed" in source["last_error"]
     assert fetcher.requested_urls == ["https://example.test/robots.txt"]
@@ -369,3 +370,37 @@ async def test_crawl_fetch_failure_keeps_existing_document_and_index(
     docs = (await authed_client.get(f"{base}/documents")).json()
     assert len(docs) == 1
     assert docs[0]["status"] == "ready"
+
+
+async def test_recovery_finishes_legacy_processing_crawl(
+    authed_client: AsyncClient,
+    ingestion_env: FakeSearchBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.db.models import IngestionSource
+    from src.db.session import session_scope
+    from src.ingestion import crawl_progress, status
+
+    async def queued(*args, **kwargs):
+        return "queued"
+
+    monkeypatch.setattr(jobs, "dispatch_source", queued)
+    project_id = await _project(authed_client)
+    created = await authed_client.post(
+        f"/v1/projects/{project_id}/sources",
+        json={"type": "url_crawl", "config": {"url": "https://example.test/"}},
+    )
+    source_id = created.json()["id"]
+    async with session_scope() as session:
+        assert await crawl_progress.start(session, source_id)
+        source = await session.get(IngestionSource, source_id)
+        assert source is not None
+        source.ingestion_deadline = None
+        source.ingestion_step = None
+
+    await status.recover_stale_jobs()
+    detail = (await authed_client.get(f"/v1/sources/{source_id}")).json()
+    assert detail["status"] == "failed"
+    assert detail["failed_step"] is None
+    assert detail["last_error"] == status.EXPIRED
+    assert detail["progress"]["phase"] == "finished"

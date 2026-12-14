@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -10,6 +10,7 @@ from .api.deps import CurrentUser
 from .api.middleware import RateLimitMiddleware, SecurityHeadersMiddleware, SplitCORSMiddleware
 from .config import get_settings
 from .db.session import create_all, dispose_engine
+from .ingestion.status import recover_periodically
 from .providers.checks import check_embedding_dimensions, embedding_check
 from .providers.registry import provider_status
 from .search.factory import prepare_search_backend
@@ -36,9 +37,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await prepare_search_backend()
     # Runs in the background so a slow or missing model provider never delays startup.
     check = asyncio.create_task(check_embedding_dimensions())
-    yield
-    check.cancel()
-    await dispose_engine()
+    recovery = asyncio.create_task(recover_periodically())
+    try:
+        yield
+    finally:
+        for task in (check, recovery):
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        await dispose_engine()
 
 
 def verify_production_config() -> None:

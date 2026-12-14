@@ -1,11 +1,16 @@
+import asyncio
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from zipfile import ZipFile
 
 import pytest
 from httpx import AsyncClient
 
-from src.ingestion import runtime
+from src.db.models import Document
+from src.db.session import session_scope
+from src.ingestion import runtime, status
+from src.providers.registry import ProviderNotConfiguredError
 from src.search.factory import set_search_backend
 from tests.fakes import FakeEmbeddings, FakeSearchBackend
 
@@ -285,3 +290,111 @@ async def test_documents_are_scoped_to_owner(
 
     response = await client.get(f"/v1/documents/{document_id}", headers=headers)
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("step", "expected"),
+    [
+        ("fetch", "Could not read the source"),
+        ("parse", "Could not extract text"),
+        ("embed", "Check the API key"),
+        ("store", "Check the database and vector store"),
+    ],
+)
+async def test_upload_failure_is_persisted_and_serialized(
+    authed_client: AsyncClient,
+    ingestion_env: FakeSearchBackend,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    expected: str,
+) -> None:
+    class RejectedRequest(RuntimeError):
+        status_code = 401
+
+    async def fail(*args, **kwargs):
+        raise RejectedRequest("private-provider-token")
+
+    if step == "fetch":
+        monkeypatch.setattr(runtime.storage({}), "get", fail)
+    elif step == "embed":
+        monkeypatch.setattr(runtime.embeddings({}, None), "aembed_documents", fail)
+    elif step == "store":
+        monkeypatch.setattr(ingestion_env, "upsert", fail)
+
+    project_id = await _project(authed_client)
+    upload = await authed_client.post(
+        f"/v1/projects/{project_id}/documents/upload",
+        files={"file": ("broken.pdf", b"%PDF-1.4\ninvalid", "application/pdf")}
+        if step == "parse"
+        else {"file": ("guide.txt", b"Readable source", "text/plain")},
+    )
+    assert upload.status_code == 201
+    document_id = upload.json()["document_id"]
+    detail = (await authed_client.get(f"/v1/documents/{document_id}")).json()
+    assert detail["status"] == "failed"
+    assert detail["current_step"] is None
+    assert detail["failed_step"] == step
+    assert expected in detail["error"]
+    assert "private-provider-token" not in detail["error"]
+    assert detail["chunk_count"] == 0
+
+
+async def test_upload_timeout_and_orphan_recovery(
+    authed_client: AsyncClient,
+    ingestion_env: FakeSearchBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = await _project(authed_client)
+    entered = asyncio.Event()
+
+    async def hang(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(runtime.storage({}), "get", hang)
+    monkeypatch.setattr(status, "JOB_TIMEOUT_SECONDS", 0.2)
+    upload = await authed_client.post(
+        f"/v1/projects/{project_id}/documents/upload",
+        files={"file": ("guide.txt", b"Readable source", "text/plain")},
+    )
+    assert entered.is_set()
+    document_id = upload.json()["document_id"]
+    detail = (await authed_client.get(f"/v1/documents/{document_id}")).json()
+    assert detail["failed_step"] == "fetch"
+    assert "timed out" in detail["error"]
+
+    async with session_scope() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.status = "processing"
+        document.ingestion_step = "embed"
+        document.ingestion_deadline = datetime.now(UTC) - timedelta(minutes=1)
+    await status.recover_stale_jobs()
+    detail = (await authed_client.get(f"/v1/documents/{document_id}")).json()
+    assert detail["status"] == "failed"
+    assert detail["failed_step"] == "embed"
+    assert detail["error"] == status.EXPIRED
+
+    async with session_scope() as session:
+        document = await session.get(Document, document_id)
+        assert document is not None
+        document.ingestion_step = None
+        document.error = "RuntimeError: private-provider-token"
+    detail = (await authed_client.get(f"/v1/documents/{document_id}")).json()
+    assert detail["failed_step"] is None
+    assert "Retry ingestion" in detail["error"]
+    assert "private-provider-token" not in detail["error"]
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected"),
+    [
+        (ProviderNotConfiguredError("secret-value"), "provider is not configured"),
+        (TimeoutError("secret-value"), "timed out"),
+        (ConnectionError("secret-value"), "network connection"),
+    ],
+)
+def test_embedding_errors_share_only_safe_guidance(exc: Exception, expected: str) -> None:
+    message = status.failure_message("embed", exc)
+    assert expected in message
+    assert "secret-value" not in message
