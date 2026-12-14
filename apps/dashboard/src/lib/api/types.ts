@@ -329,8 +329,6 @@ export interface RetrievalTrace {
   /** Absent in traces stored before routing existed; null when routing is off. */
   route?: "direct" | "retrieve" | null;
   route_method?: "rule" | "model" | "default" | null;
-  cache_hit: boolean;
-  cache_similarity: number | null;
   vector_hits: VectorHit[];
   lexical_hits: VectorHit[];
   fused_hits: FusedHit[];
@@ -397,8 +395,6 @@ export interface Analytics {
   thumbs_up: number;
   thumbs_down: number;
   satisfaction_rate: number | null;
-  cache_hits: number;
-  cache_hit_rate: number;
   average_confidence: number | null;
   prompt_tokens: number;
   completion_tokens: number;

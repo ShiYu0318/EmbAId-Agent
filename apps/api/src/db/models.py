@@ -271,22 +271,6 @@ class FlaggedQuestion(Base):
     updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
 
 
-class SemanticCacheEntry(Base):
-    """Legacy records retained for upgrades and project deletion."""
-
-    __tablename__ = "semantic_cache"
-
-    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=ids.cache_entry_id)
-    project_id: Mapped[str] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), index=True
-    )
-    question: Mapped[str] = mapped_column(Text)
-    answer: Mapped[str] = mapped_column(Text)
-    citations: Mapped[dict[str, Any]] = mapped_column(default=dict)
-    hit_count: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = _now_column()
-
-
 class WebhookEndpoint(Base):
     __tablename__ = "webhook_endpoints"
 

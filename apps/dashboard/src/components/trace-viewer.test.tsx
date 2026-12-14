@@ -8,8 +8,6 @@ import type { RetrievalTrace } from "@/lib/api/types";
 const baseTrace: RetrievalTrace = {
   original_query: "退貨政策是什麼",
   rewritten_query: "貴公司的退貨政策內容",
-  cache_hit: false,
-  cache_similarity: null,
   vector_hits: [{ chunk_id: "chunk_a", document_id: "doc_a", score: 0.82, rank: 0 }],
   lexical_hits: [{ chunk_id: "chunk_b", document_id: "doc_b", score: 0.4, rank: 0 }],
   fused_hits: [

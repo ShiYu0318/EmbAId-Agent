@@ -45,7 +45,7 @@ async def _seed_answer(project_id: str, *, answered: bool = True) -> str:
             role="assistant",
             content="這是回答。",
             confidence_score=0.82,
-            retrieval_trace={"original_query": "問題", "answered": answered, "cache_hit": False},
+            retrieval_trace={"original_query": "問題", "answered": answered},
         )
         session.add(message)
         await session.flush()
