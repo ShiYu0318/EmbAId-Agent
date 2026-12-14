@@ -9,8 +9,9 @@ from langchain_core.messages import AIMessageChunk
 from sqlalchemy import func, select
 
 from src.config import get_settings
-from src.db.models import Document, DocumentChunk, FlaggedQuestion
+from src.db.models import Document, DocumentChunk, FlaggedQuestion, Project
 from src.db.session import session_scope
+from src.rag.pipeline import RagRuntime, _retry_rounds
 from src.rag.rewrite import reformulate_query
 from src.rag.types import RetrievalTrace, RetrievedChunk
 from src.search.base import SearchHit
@@ -300,7 +301,9 @@ async def test_retry_stops_when_there_is_no_new_query(
 
     events = await _ask(authed_client, key)
 
-    assert _stages(events) == ["understand", "search", "rerank", "abstain"]
+    # The retry stage is reported before the model is asked for a query.
+    assert _stages(events) == ["understand", "search", "rerank", "retry", "abstain"]
+    assert events["status"][3]["round"] == 2
     assert len(events["trace"][0]["rounds"]) == 1
     assert model.invocations == 1
     assert await _flag_count(project_id) == 1
@@ -373,3 +376,39 @@ async def test_reformulate_query_shows_the_tried_queries_as_untrusted_data() -> 
     assert "untrusted" in system.content
     assert f"<question>\n{QUESTION}\n</question>" in human.content
     assert "- kite festival" in human.content
+
+
+async def test_retry_stage_is_reported_before_the_query_is_reformulated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    async def stage(name: str, **detail: Any) -> None:
+        events.append((name, detail))
+
+    async def fake_reformulate(chat_model: Any, question: str, tried: list[str]) -> str | None:
+        events.append(("reformulate", {"seen_stages": len(events)}))
+        return None
+
+    monkeypatch.setattr("src.rag.pipeline.reformulate_query", fake_reformulate)
+    project = Project(name="p", confidence_threshold=0.35)
+    trace = RetrievalTrace(original_query=QUESTION)
+
+    chunks, confidence = await _retry_rounds(
+        RagRuntime(search=None, embeddings=None, chat_model=None),  # type: ignore[arg-type]
+        project,
+        None,  # type: ignore[arg-type]
+        trace,
+        stage,
+        rewritten=QUESTION,
+        pool={},
+        chunks=[],
+        confidence=0.1,
+        max_rounds=2,
+    )
+
+    assert [name for name, _ in events] == ["retry", "reformulate"]
+    assert events[0][1] == {"round": 2, "confidence": 0.1, "threshold": 0.35}
+    assert (chunks, confidence) == ([], 0.1)
+    assert "reformulate" in trace.timings_ms
+    assert "retry" not in trace.timings_ms  # no round ran

@@ -135,6 +135,14 @@ async def _retry_rounds(
     tried = [rewritten]
     round_number = 1
     while confidence < project.confidence_threshold and round_number < max_rounds:
+        # Report the round before the model writes its query, the slowest step of the
+        # round; the query itself follows with the "search" stage.
+        await stage(
+            "retry",
+            round=round_number + 1,
+            confidence=round(confidence, 2),
+            threshold=project.confidence_threshold,
+        )
         started = time.perf_counter()
         query = await reformulate_query(runtime.chat_model, rewritten, tried)
         trace.timings_ms["reformulate"] = trace.timings_ms.get("reformulate", 0.0) + elapsed_ms(
@@ -146,12 +154,6 @@ async def _retry_rounds(
         tried.append(query)
 
         started = time.perf_counter()
-        await stage(
-            "retry",
-            round=round_number,
-            confidence=round(confidence, 2),
-            threshold=project.confidence_threshold,
-        )
         await stage("search", query=query, round=round_number)
         # A fresh trace per round keeps round 1's hits and timings intact.
         round_trace = RetrievalTrace(original_query=trace.original_query)
