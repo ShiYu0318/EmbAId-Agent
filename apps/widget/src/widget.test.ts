@@ -221,3 +221,20 @@ describe("completed network replies", () => {
     expect(suggestions(root)).toEqual([]);
   });
 });
+
+describe("thinking steps", () => {
+  it("labels a direct reply to small talk without the not-enough-evidence warning", async () => {
+    const { widget, root } = await mount(async (_text, _id, handlers) => {
+      handlers.onStatus?.("understand", {});
+      handlers.onStatus?.("direct", { intent: "greeting" });
+      handlers.onToken?.("Hi! What can I help you with?");
+      handlers.onDone?.(done);
+    });
+
+    await widget.ask("Hello");
+
+    const steps = Array.from(root.querySelectorAll(".step"), (step) => step.textContent);
+    expect(steps).toEqual(["Understanding your question", "Small talk, no search needed"]);
+    expect(root.querySelector(".thought")?.getAttribute("data-state")).toBe("done");
+  });
+});

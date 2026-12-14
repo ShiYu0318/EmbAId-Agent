@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from .text import message_text
 from .types import ChatTurn
 
 logger = logging.getLogger(__name__)
@@ -44,19 +45,6 @@ def _render_history(history: Sequence[ChatTurn]) -> str:
     return "\n".join(lines)
 
 
-def _response_text(content: object) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = [
-            block.get("text", "")
-            for block in content
-            if isinstance(block, dict) and block.get("type") == "text"
-        ]
-        return "".join(str(part) for part in parts)
-    return ""
-
-
 async def rewrite_query(
     chat_model: BaseChatModel,
     question: str,
@@ -77,7 +65,7 @@ async def rewrite_query(
         logger.warning("query rewrite failed, using original question: %s", exc)
         return question
 
-    rewritten = _response_text(response.content).strip()
+    rewritten = message_text(response.content).strip()
     if not rewritten or len(rewritten) > MAX_REWRITTEN_CHARS:
         return question
     if any(rewritten.casefold() == turn.content.strip().casefold() for turn in history):

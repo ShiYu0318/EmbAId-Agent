@@ -126,7 +126,14 @@ async def _load_history(session: AsyncSession, conversation_id: str) -> list[Cha
     )
     rows = list(result.scalars().all())
     rows.reverse()
-    return [ChatTurn(role=row.role, content=row.content) for row in rows]
+    return [
+        ChatTurn(
+            role=row.role,
+            content=row.content,
+            route=(row.retrieval_trace or {}).get("route") if row.role == "assistant" else None,
+        )
+        for row in rows
+    ]
 
 
 @router.post("/chat")
@@ -271,7 +278,10 @@ async def chat(
             "done",
             {
                 "answered": prepared.trace.answered,
-                "confidence": round(prepared.confidence, 2),
+                # None for a direct reply to small talk, which ran no retrieval
+                "confidence": (
+                    round(prepared.confidence, 2) if prepared.confidence is not None else None
+                ),
                 # a low-confidence refusal is logged as a knowledge gap (pipeline.flag_question)
                 "flagged": prepared.trace.refusal_reason == "low_confidence",
             },

@@ -66,6 +66,24 @@ describe("TraceViewer", () => {
     expect(screen.getByText("低於門檻")).toBeInTheDocument();
   });
 
+  it("marks a direct reply to small talk that skipped retrieval", () => {
+    renderTrace({
+      ...baseTrace,
+      route: "direct",
+      route_method: "rule",
+      vector_hits: [],
+      lexical_hits: [],
+      fused_hits: [],
+      reranked_hits: [],
+      confidence_score: null,
+      timings_ms: { route: 0.2 },
+    });
+    expect(screen.getByText("已回答")).toBeInTheDocument();
+    expect(screen.getByText("閒聊，未查詢知識庫")).toBeInTheDocument();
+    expect(screen.getByText("路由方式: rule")).toBeInTheDocument();
+    expect(screen.queryByText("高於門檻")).not.toBeInTheDocument();
+  });
+
   it("renders per-stage timings", () => {
     renderTrace(baseTrace);
     expect(screen.getByText("embed")).toBeInTheDocument();

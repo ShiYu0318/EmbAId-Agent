@@ -241,6 +241,7 @@ sequenceDiagram
 | Stage | Emitted when | Detail fields |
 | --- | --- | --- |
 | `understand` | The agent starts working on the question | — |
+| `direct` | Routing is on and the message is small talk; the agent replies without retrieval | `intent` |
 | `search` | The rewritten query goes to hybrid retrieval | `query` |
 | `rerank` | Fused candidates are being reordered | `candidates` |
 | `compose` | Evidence cleared the gate; the answer is being written | `sources`, `confidence` |
@@ -251,6 +252,16 @@ spinner that ticks to a check mark, the panel folds into "thought for 2.4 s" onc
 and the visitor can unfold it again. Because the steps come from the server rather than a canned
 animation, what the visitor sees is exactly what the agent did. The same stages appear in the
 dashboard playground and the built-in test bot.
+
+**Routing small talk (opt-in).** With `QUERY_ROUTING_ENABLED=true`, greetings, thanks, goodbyes and
+short reactions skip retrieval: `understand` is followed by `direct`, the model writes a one- or
+two-sentence reply from the persona alone, no sources are attached, `done` reports
+`confidence: null`, and nothing is logged as a knowledge gap. Phrase rules in English, Chinese and
+Japanese (greetings, thanks, goodbyes and common reactions such as "wow" or "哈哈") decide for free;
+a short message the rules don't recognise gets one tiny model check (`QUERY_ROUTING_MODEL_CHECK`).
+Every uncertain case — longer messages, anything with a question, digits or a link, replies to a
+question asked in a searched answer (such as a clarifying question), and model errors or timeouts —
+retrieves as usual. The trace records the decision in `route` and `route_method`.
 
 The loop is deliberately bounded today: one rewrite, one retrieval round, one decision. Multi-round
 retrieval and tool use are on the [roadmap](#roadmap-agentic-retrieval); the event protocol is already
@@ -918,6 +929,8 @@ values live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `RETRIEVAL_CANDIDATES` | Candidates pulled from each backend before fusion. Higher recall, higher cost. |
 | `RETRIEVAL_TOP_K` | Passages passed to the model after reranking. |
 | `CONFIDENCE_THRESHOLD` | Global default for the refusal gate; overridable per project. |
+| `QUERY_ROUTING_ENABLED` | Answer small talk (greetings, thanks, reactions) without retrieval or a knowledge-gap entry. Off by default; see [the agent loop](#the-agent-loop). |
+| `QUERY_ROUTING_MODEL_CHECK` | With routing on, ask the chat model about short messages the phrase rules don't recognise (one small call each). `false` keeps routing to the free rules only. |
 | `RERANK_ENABLED` | Cross-encoder reranking. Requires the `rerank` extra; skipped without it. |
 | `RERANK_MODEL` | Cross-encoder used for reranking (multilingual by default). |
 | `RERANK_MIN_SCORE` | `0` keeps every retrieved passage. Above `0`, reranked passages scoring below it are left out of the prompt and the citations, so an answer drawn from one page cites that page instead of the whole top-k. The best passage is always kept, so the confidence gate still decides whether to answer. Has no effect without reranking. |

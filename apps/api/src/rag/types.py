@@ -39,6 +39,9 @@ class Citation:
 class RetrievalTrace:
     original_query: str
     rewritten_query: str | None = None
+    # None when routing is off; otherwise "direct" (no retrieval) or "retrieve"
+    route: str | None = None
+    route_method: str | None = None
     cache_hit: bool = False
     cache_similarity: float | None = None
     vector_hits: list[dict[str, Any]] = field(default_factory=list)
@@ -59,6 +62,8 @@ class RetrievalTrace:
         return {
             "original_query": self.original_query,
             "rewritten_query": self.rewritten_query,
+            "route": self.route,
+            "route_method": self.route_method,
             "cache_hit": self.cache_hit,
             "cache_similarity": self.cache_similarity,
             "vector_hits": self.vector_hits,
@@ -90,3 +95,6 @@ class RetrievalResult:
 class ChatTurn:
     role: str
     content: str
+    # For assistant turns: how the reply was produced ("direct" or "retrieve"), from its
+    # stored trace. None for user turns and for replies stored before routing existed.
+    route: str | None = None

@@ -305,6 +305,9 @@ export interface RerankedHit {
 export interface RetrievalTrace {
   original_query: string;
   rewritten_query: string | null;
+  /** Absent in traces stored before routing existed; null when routing is off. */
+  route?: "direct" | "retrieve" | null;
+  route_method?: "rule" | "model" | "default" | null;
   cache_hit: boolean;
   cache_similarity: number | null;
   vector_hits: VectorHit[];

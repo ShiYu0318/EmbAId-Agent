@@ -11,11 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import get_settings
 from ..db.models import FlaggedQuestion, Project
 from ..search.base import SearchBackend
-from .prompt import build_citations, build_messages, resolve_reply_locale
+from .prompt import (
+    build_citations,
+    build_direct_messages,
+    build_messages,
+    resolve_reply_locale,
+)
 from .rerank import drop_weak_passages, rerank
 from .retriever import Retriever
 from .rewrite import rewrite_query
-from .text import normalize
+from .router import route_message
+from .text import message_text, normalize
 from .timing import elapsed_ms
 from .types import ChatTurn, Citation, RetrievalTrace, RetrievedChunk
 
@@ -61,7 +67,8 @@ class PreparedAnswer:
     citations: list[Citation] = field(default_factory=list)
     messages: list[BaseMessage] | None = None
     answer: str | None = None
-    confidence: float = 0.0
+    # None when no retrieval ran (a direct reply to small talk)
+    confidence: float | None = 0.0
     # Token usage reported by the chat model while streaming the answer; zero when no model
     # call was made (cache hit or refusal) or the provider reported none.
     prompt_tokens: int = 0
@@ -120,6 +127,27 @@ async def prepare(
     )
 
     await stage("understand")
+
+    if settings.query_routing_enabled:
+        started = time.perf_counter()
+        decision = await route_message(
+            runtime.chat_model,
+            question,
+            history,
+            model_check=settings.query_routing_model_check,
+        )
+        trace.timings_ms["route"] = elapsed_ms(started)
+        trace.route = decision.route
+        trace.route_method = decision.method
+        if decision.route == "direct":
+            await stage("direct", intent=decision.intent)
+            return PreparedAnswer(
+                trace=trace,
+                locale=resolved_locale,
+                messages=build_direct_messages(project, question, history, resolved_locale),
+                confidence=None,
+            )
+
     started = time.perf_counter()
     rewritten = await rewrite_query(runtime.chat_model, question, history)
     trace.timings_ms["rewrite"] = elapsed_ms(started)
@@ -176,20 +204,6 @@ async def prepare(
     )
 
 
-def _message_text(content: object) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, str):
-                parts.append(block)
-            elif isinstance(block, dict) and block.get("type") == "text":
-                parts.append(str(block.get("text", "")))
-        return "".join(parts)
-    return ""
-
-
 async def stream_answer(runtime: RagRuntime, prepared: PreparedAnswer) -> AsyncIterator[str]:
     if prepared.messages is None:
         if prepared.answer:
@@ -209,7 +223,7 @@ async def stream_answer(runtime: RagRuntime, prepared: PreparedAnswer) -> AsyncI
             prepared.completion_tokens = max(
                 prepared.completion_tokens, int(usage.get("output_tokens") or 0)
             )
-        text = _message_text(chunk.content)
+        text = message_text(chunk.content)
         if text:
             yield text
     prepared.trace.timings_ms["generate"] = elapsed_ms(started)

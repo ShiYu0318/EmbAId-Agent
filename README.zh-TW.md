@@ -216,6 +216,7 @@ sequenceDiagram
 | 階段 | 何時送出 | 附帶欄位 |
 | --- | --- | --- |
 | `understand` | Agent 開始處理問題 | — |
+| `direct` | 已開啟路由且訊息是閒聊，Agent 不檢索直接回覆 | `intent` |
 | `search` | 改寫後的查詢送入混合檢索 | `query` |
 | `rerank` | 融合後的候選段落正在重新排序 | `candidates` |
 | `compose` | 證據通過門檻，正在撰寫回答 | `sources`、`confidence` |
@@ -224,6 +225,13 @@ sequenceDiagram
 Widget 會把這些事件轉成即時的「思考中」面板：每個階段以一個步驟呈現，轉圈的圖示會在完成後變成勾勾；
 回答開始時面板會收合成「已思考 2.4 秒」，訪客也可以再展開。因為步驟來自伺服器，而不是預錄的動畫，
 訪客看到的就是 Agent 實際做的事。儀表板的對話測試與內建測試機器人也會顯示相同的步驟。
+
+**閒聊路由（選用）。** 設定 `QUERY_ROUTING_ENABLED=true` 後，打招呼、道謝、道別與簡短的感嘆會略過檢索：
+`understand` 之後接著 `direct`，模型只依人設寫一兩句回覆，不附來源，`done` 回報 `confidence: null`，
+也不會記錄成知識缺口。英文、中文與日文的固定詞句規則（打招呼、道謝、道別，以及「wow」「哈哈」等常見感嘆）
+免費判斷；規則認不出的短訊息，會再請模型做一次很小的檢查（`QUERY_ROUTING_MODEL_CHECK`）。所有不確定的
+情況，包括較長的訊息、含有提問、數字或連結的訊息、回答檢索型回覆中提問（例如澄清問題）的訊息，以及模型錯誤或
+逾時，都照常檢索。Trace 會在 `route` 與 `route_method` 記錄這個決定。
 
 目前的推理迴圈刻意保持有界：一次改寫、一輪檢索、一次決策。多輪檢索與工具調用在
 [研發路線](#研發路線agentic-檢索)上；事件協定已經為此設計好，用戶端會渲染任何送達的階段。
@@ -779,6 +787,8 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `RETRIEVAL_CANDIDATES` | 融合前從每個後端取回的候選數。越高召回越好，成本也越高。 |
 | `RETRIEVAL_TOP_K` | 重排序後交給模型的段落數。 |
 | `CONFIDENCE_THRESHOLD` | 拒答門檻的全域預設值，可在每個專案覆寫。 |
+| `QUERY_ROUTING_ENABLED` | 閒聊（打招呼、道謝、感嘆）不檢索也不記錄知識缺口，直接回覆。預設關閉，詳見[Agent 推理流程](#agent-推理流程)。 |
+| `QUERY_ROUTING_MODEL_CHECK` | 開啟路由時，對規則認不出的短訊息詢問聊天模型（每則一次小呼叫）。設為 `false` 則只用免費的規則。 |
 | `RERANK_ENABLED` | Cross-encoder 重排序。需要 `rerank` 選用功能，沒有安裝時會略過。 |
 | `RERANK_MODEL` | 重排序使用的 Cross-encoder（預設為多語模型）。 |
 | `RERANK_MIN_SCORE` | `0` 保留所有檢索到的段落。大於 `0` 時，重排序分數低於它的段落不會放進提示與引用，所以只用到一頁的答案只會引用那一頁，而不是整個 top-k。分數最高的段落一定保留，信心門檻仍照常決定要不要回答。沒有重排序時不起作用。 |

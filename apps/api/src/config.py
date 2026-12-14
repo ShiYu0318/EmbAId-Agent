@@ -90,6 +90,10 @@ class Settings(BaseSettings):
     retrieval_candidates: int = 30
     retrieval_top_k: int = 6
     confidence_threshold: float = 0.35
+    # Skip retrieval for greetings, thanks and other small talk. The model check asks the
+    # chat model about short messages the phrase rules don't recognise.
+    query_routing_enabled: bool = False
+    query_routing_model_check: bool = True
     contextual_embedding_enabled: bool = True
     # OCR for PDF pages without a text layer: a vision-capable chat model transcribes them.
     # Empty provider and model reuse the project's chat model. Needs the 'ocr' extra.

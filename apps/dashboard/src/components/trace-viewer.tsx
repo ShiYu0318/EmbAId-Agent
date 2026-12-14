@@ -143,12 +143,20 @@ export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
             <span>
               {t("trace.threshold")}: <Score value={trace.confidence_threshold} />
             </span>
+            {trace.route === "direct" ? (
+              <Badge tone="accent">{t("trace.routedDirect")}</Badge>
+            ) : null}
             {trace.confidence_score !== null && trace.confidence_threshold !== null ? (
               <Badge tone={aboveThreshold ? "success" : "warning"}>
                 {aboveThreshold ? t("trace.aboveThreshold") : t("trace.belowThreshold")}
               </Badge>
             ) : null}
           </div>
+          {trace.route && trace.route_method ? (
+            <p className="muted">
+              {t("trace.routeMethod")}: {trace.route_method}
+            </p>
+          ) : null}
           {trace.refusal_reason ? (
             <p className="muted">
               {t("trace.refusalReason")}: {trace.refusal_reason}

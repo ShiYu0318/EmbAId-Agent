@@ -18,6 +18,9 @@ export interface RetrievalHit {
 export interface RetrievalTrace {
   original_query: string;
   rewritten_query: string | null;
+  /** Null when routing is off; "direct" means small talk answered without retrieval. */
+  route?: "direct" | "retrieve" | null;
+  route_method?: "rule" | "model" | "default" | null;
   cache_hit: boolean;
   cache_similarity: number | null;
   vector_hits: RetrievalHit[];

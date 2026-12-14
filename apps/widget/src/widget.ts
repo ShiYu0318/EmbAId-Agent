@@ -487,6 +487,8 @@ export class ChatWidget {
         return { label: format(this.t(n("candidates") === 1 ? "stageRerankOne" : "stageRerank"), { n: n("candidates") }), note: "", warn: false };
       case "compose":
         return { label: format(this.t(n("sources") === 1 ? "stageComposeOne" : "stageCompose"), { n: n("sources") }), note: "", warn: false };
+      case "direct":
+        return { label: this.t("stageDirect"), note: "", warn: false };
       case "abstain":
         return {
           label: this.t("stageAbstain"),
