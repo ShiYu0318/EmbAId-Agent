@@ -64,6 +64,7 @@
     "h2 { font-size: 1.05rem; }",
     "#disclosure { margin: .65rem 0; color: #cbd5e1; overflow-wrap: anywhere; }",
     "#destination { border: none; padding: 0; color: #cbd5e1; text-align: start; text-decoration: underline dotted; }",
+    "#destination svg { width: 1em; height: 1em; margin-inline-end: .3em; vertical-align: -.125em; }",
     "#acknowledge { margin-top: .4rem; }",
     "#resize { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; padding: 0; border: none; border-radius: 13px 0 0 0; border-top: 2px solid #94a3b8; border-left: 2px solid #94a3b8; cursor: nwse-resize; touch-action: none; }",
     "#resize:hover, #resize:focus-visible { border-color: #a4c5ff; }",
@@ -85,6 +86,24 @@
     for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
     if (text) node.textContent = text;
     return node;
+  }
+
+  function lockIcon() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    const attributes = {
+      viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2",
+      "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false",
+    };
+    for (const [name, value] of Object.entries(attributes)) svg.setAttribute(name, value);
+    const body = document.createElementNS(ns, "rect");
+    for (const [name, value] of Object.entries({ x: "5", y: "11", width: "14", height: "10", rx: "2" })) {
+      body.setAttribute(name, value);
+    }
+    const shackle = document.createElementNS(ns, "path");
+    shackle.setAttribute("d", "M8 11V7a4 4 0 0 1 8 0v4");
+    svg.append(body, shackle);
+    return svg;
   }
 
   const panel = element("section", { "aria-labelledby": "title" });
@@ -278,7 +297,7 @@
     if (endpoint) {
       notice.textContent = "Send shares your question and this page’s readable text and URL with " +
         endpoint + " and the project’s model provider.";
-      destination.textContent = "🔒 Sends to " + new URL(endpoint).origin;
+      destination.replaceChildren(lockIcon(), "Sends to " + new URL(endpoint).origin);
       if (reply.acknowledged) collapseNotice();
       else acknowledge.hidden = false;
       send.disabled = false;
