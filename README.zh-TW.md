@@ -786,6 +786,10 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 
 在 SQLite 和 Postgres 之間切換不會搬移資料，要重新上傳檔案或重新爬取網站。
 
+API 與 worker 啟動時會自動套用資料庫 schema migration（Alembic，位於 `apps/api/src/db/migrations`），
+升級不需要手動步驟；在引入版本化 migration 之前建立的資料庫也會直接沿用。要修改 schema，先改 model，
+再到 `apps/api` 執行 `uv run alembic revision --autogenerate -m "..."`。
+
 ### 檢索調校
 
 檢索相關的預設值會隨專案演進而調整，因此不在這裡重複列出，目前的數值請見 `apps/api/src/config.py` 與

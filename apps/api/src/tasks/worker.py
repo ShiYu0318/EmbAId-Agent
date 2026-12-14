@@ -2,14 +2,14 @@ from typing import Any
 
 from arq import cron
 
-from ..db.session import create_all, dispose_engine
+from ..db.session import dispose_engine, migrate
 from ..ingestion.status import recover_stale_jobs
 from ..search.factory import prepare_search_backend
 from .queue import redis_settings
 
 
 async def startup(ctx: dict[str, Any]) -> None:
-    await create_all()
+    await migrate()
     await prepare_search_backend()
 
 

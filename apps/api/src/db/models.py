@@ -166,6 +166,8 @@ class Document(Base):
     ingestion_deadline: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None
     )
+    # Opaque token of the job that claimed this document; the deadline only marks expiry.
+    ingestion_lease: Mapped[str | None] = mapped_column(String(32), default=None)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = _now_column()

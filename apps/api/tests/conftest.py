@@ -38,7 +38,7 @@ async def app() -> AsyncIterator[FastAPI]:
 
     await session_module.dispose_engine()
     application = create_app()
-    await session_module.create_all()
+    await session_module.migrate()
     yield application
     await session_module.dispose_engine()
 
