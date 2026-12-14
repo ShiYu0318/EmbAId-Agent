@@ -679,7 +679,7 @@ def _python_tool_check(
             message_params={"tool": "Python"},
         )
     discovered = _find_python(environment)
-    if discovered is not None:
+    if discovered is not None and not _is_windows_store_alias(discovered):
         shim_state = _apple_python_shim_state(discovered, environment)
         if shim_state == "missing":
             return CheckResult(
