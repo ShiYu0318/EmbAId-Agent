@@ -419,6 +419,7 @@ const en: LocaleMessages = {
     notAvailable: "This conversation is unavailable in the selected project.",
     noMessages: "This conversation has no messages.",
     emptyMessage: "No message content",
+    totalTokens: "{count} tokens used in this conversation",
     searchPlaceholder: "Search titles or message content…",
     channel: "Channel",
     channelAll: "All channels",
@@ -446,6 +447,9 @@ const en: LocaleMessages = {
     noFeedback: "No feedback",
     confidence: "Confidence {value}",
     tokens: "{prompt} in / {completion} out tokens",
+    answeredBy: "Answered by {model}",
+    duration: "Took {seconds} s",
+    refusedNoModel: "Fixed refusal reply, no model called",
     total: "{count} conversations",
   },
   knowledgeGaps: {

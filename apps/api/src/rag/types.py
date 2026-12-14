@@ -50,6 +50,10 @@ class RetrievalTrace:
     answered: bool = True
     refusal_reason: str | None = None
     timings_ms: dict[str, float] = field(default_factory=dict)
+    # "provider/model" the project used for this answer, so history stays readable after the
+    # project switches models.
+    chat_model: str | None = None
+    embedding_model: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -66,6 +70,7 @@ class RetrievalTrace:
             "answered": self.answered,
             "refusal_reason": self.refusal_reason,
             "timings_ms": dict(self.timings_ms),
+            "models": {"chat": self.chat_model, "embedding": self.embedding_model},
         }
 
 

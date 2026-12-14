@@ -234,6 +234,11 @@ export interface ConversationMessage {
   feedback: FeedbackValue | null;
   prompt_tokens: number;
   completion_tokens: number;
+  /** "provider/model" that wrote the answer; absent for refusals and older messages. */
+  chat_model?: string | null;
+  refused?: boolean;
+  /** Sum of the pipeline's stage timings for this answer. */
+  duration_ms?: number | null;
   created_at: string;
 }
 

@@ -416,6 +416,7 @@ const zhTW = {
     notAvailable: "目前專案無法查看這筆對話。",
     noMessages: "這筆對話沒有訊息。",
     emptyMessage: "沒有訊息內容",
+    totalTokens: "這段對話共使用 {count} 個 Token",
     searchPlaceholder: "搜尋標題或訊息內容…",
     channel: "來源管道",
     channelAll: "所有管道",
@@ -443,6 +444,9 @@ const zhTW = {
     noFeedback: "無回饋",
     confidence: "信心 {value}",
     tokens: "{prompt} 輸入 / {completion} 輸出 Token",
+    answeredBy: "由 {model} 回答",
+    duration: "耗時 {seconds} 秒",
+    refusedNoModel: "固定拒答回覆，未呼叫模型",
     total: "共 {count} 段對話",
   },
   knowledgeGaps: {

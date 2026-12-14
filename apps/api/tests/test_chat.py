@@ -774,3 +774,41 @@ async def test_running_usage_totals_are_not_added_up(
 
     assert stored is not None
     assert (stored.prompt_tokens, stored.completion_tokens) == (120, 30)
+
+
+async def _assistant_in_history(client: AsyncClient, raw_key: str, question: str) -> dict:
+    response = await client.post(
+        "/v1/chat", json={"message": question}, headers={"X-API-Key": raw_key}
+    )
+    conversation_id = dict(parse_sse(response.text))["conversation"]["conversation_id"]
+    detail = await client.get(f"/v1/conversations/{conversation_id}")
+    return next(item for item in detail.json()["messages"] if item["role"] == "assistant")
+
+
+async def test_conversation_history_shows_which_model_answered(
+    authed_client: AsyncClient, backend: FakeSearchBackend, stub_providers: FakeChatModel
+) -> None:
+    project_id, raw_key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+    project = (await authed_client.get(f"/v1/projects/{project_id}")).json()
+
+    assistant = await _assistant_in_history(authed_client, raw_key, "退貨要幾天？")
+
+    assert assistant["chat_model"] == f"{project['chat_provider']}/{project['chat_model']}"
+    assert assistant["refused"] is False
+    # The stage timings (rewrite, retrieval, generate ...) add up to the answer's duration.
+    assert assistant["duration_ms"] is not None
+    assert assistant["duration_ms"] >= 0
+
+
+async def test_a_refusal_is_marked_as_not_written_by_a_model(
+    authed_client: AsyncClient, backend: FakeSearchBackend, stub_providers: FakeChatModel
+) -> None:
+    _, raw_key = await _project_with_key(authed_client)
+    backend.vector_results = []
+    backend.lexical_results = []
+
+    assistant = await _assistant_in_history(authed_client, raw_key, "知識庫查不到的問題")
+
+    assert assistant["chat_model"] is None
+    assert assistant["refused"] is True

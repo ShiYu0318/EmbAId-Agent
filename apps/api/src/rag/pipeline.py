@@ -115,6 +115,8 @@ async def prepare(
     trace = RetrievalTrace(
         original_query=question,
         confidence_threshold=project.confidence_threshold,
+        chat_model=f"{project.chat_provider}/{project.chat_model}",
+        embedding_model=f"{project.embedding_provider}/{project.embedding_model}",
     )
 
     await stage("understand")

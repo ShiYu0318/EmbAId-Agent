@@ -35,9 +35,14 @@
   gap: 0.35rem 0.75rem;
 }
 
-.metadata time {
+.metadata time,
+.usage {
   color: var(--text-muted);
   font-size: 0.875rem;
+}
+
+.title + .usage {
+  margin: -0.5rem 0 1rem;
 }
 
 .content {
