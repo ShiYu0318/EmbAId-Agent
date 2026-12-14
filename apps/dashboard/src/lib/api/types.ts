@@ -131,16 +131,19 @@ export interface ApiKeyCreated extends ApiKey {
   key: string;
 }
 
+export type AllowedOriginType = "website" | "app";
+type AllowedOriginInput = string | { type: AllowedOriginType; value: string };
+
 export interface ApiKeyCreateBody {
   type: ApiKeyType;
   name: string;
-  allowed_origins?: string[];
+  allowed_origins?: AllowedOriginInput[];
   rate_limit_per_minute?: number;
 }
 
 export interface ApiKeyUpdateBody {
   name?: string;
-  allowed_origins?: string[];
+  allowed_origins?: AllowedOriginInput[];
   rate_limit_per_minute?: number;
 }
 

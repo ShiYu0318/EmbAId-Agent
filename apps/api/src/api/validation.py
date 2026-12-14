@@ -3,6 +3,7 @@ from urllib.parse import urlsplit
 
 HEX_COLOR = re.compile(r"^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 APP_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
+NATIVE_APP_ID = re.compile(r"[A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z][A-Za-z0-9_-]*)+")
 MAX_SYSTEM_PROMPT_CHARS = 8000
 
 
@@ -50,9 +51,28 @@ def allowed_origin(value: str) -> str:
     if ":" in host:
         host = f"[{host}]"
     default_port = 443 if scheme == "https" else 80
-    suffix = f":{port}" if port and port != default_port else ""
+    suffix = f":{port}" if port is not None and port != default_port else ""
     return f"{scheme}://{host}{suffix}"
 
 
 def allowed_origins(values: list[str]) -> list[str]:
     return list(dict.fromkeys(allowed_origin(value) for value in values))
+
+
+def website_origin(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned.lower().startswith(("http://", "https://")):
+        raise ValueError(f"{value!r} must be a website origin such as https://example.com")
+    if re.search(r"[\s\x00-\x1f\x7f\\?#@%]", cleaned):
+        raise ValueError(f"{value!r} must not include whitespace, a query, fragment or credentials")
+    origin = allowed_origin(cleaned)
+    if re.search(r'[<>"^`{}|]', origin):
+        raise ValueError(f"{value!r} is not a valid website origin")
+    return origin
+
+
+def native_app_id(value: str) -> str:
+    cleaned = value.strip()
+    if len(cleaned) > 200 or not NATIVE_APP_ID.fullmatch(cleaned):
+        raise ValueError(f"{value!r} must be a native app ID such as com.example.app")
+    return cleaned
