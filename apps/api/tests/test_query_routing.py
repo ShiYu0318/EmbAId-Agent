@@ -1,5 +1,6 @@
 """Routing small talk past retrieval, end to end through POST /v1/chat."""
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -183,3 +184,154 @@ async def test_reaction_after_a_greeting_reply_is_not_sent_to_retrieval(
     assert second["trace"][0]["route_method"] == "model"
     assert embeddings.calls == []
     assert await _flag_count(project_id) == 0
+
+
+class GatedEmbeddings(FakeEmbeddings):
+    """Signals when the search has started; optionally never finishes until cancelled."""
+
+    def __init__(self, block: bool = False) -> None:
+        super().__init__()
+        self.started = asyncio.Event()
+        self.block = block
+        self.cancelled = False
+
+    async def aembed_query(self, text: str) -> list[float]:
+        vector = self.embed_query(text)
+        self.started.set()
+        if self.block:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+        return vector
+
+
+class SlowRoutingCheckModel(FakeChatModel):
+    """Answers the routing check only once the concurrent search has started."""
+
+    def __init__(self, embeddings: GatedEmbeddings, verdict: str | Exception) -> None:
+        super().__init__(reply="Refunds are free within thirty days.")
+        self.embeddings = embeddings
+        self.verdict = verdict
+
+    async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessageChunk:
+        self.prompts.append(messages)
+        await asyncio.wait_for(self.embeddings.started.wait(), timeout=2)
+        if isinstance(self.verdict, Exception):
+            raise self.verdict
+        return AIMessageChunk(content=self.verdict)
+
+
+def _use(monkeypatch: pytest.MonkeyPatch, model: FakeChatModel, embeddings: FakeEmbeddings) -> None:
+    monkeypatch.setattr("src.api.routers.chat.build_chat_model", lambda *a, **k: model)
+    monkeypatch.setattr("src.api.routers.chat.build_embeddings", lambda *a, **k: embeddings)
+
+
+def _leftover_search_tasks() -> list[asyncio.Task[Any]]:
+    return [
+        task
+        for task in asyncio.all_tasks()
+        if not task.done() and "_route_while_searching" in task.get_coro().__qualname__
+    ]
+
+
+async def test_direct_model_route_cancels_the_concurrent_search(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    routing: None,
+) -> None:
+    embeddings = GatedEmbeddings(block=True)
+    model = SlowRoutingCheckModel(embeddings, "DIRECT")
+    _use(monkeypatch, model, embeddings)
+    project_id, key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+
+    events = await _ask(authed_client, key, "meh")
+
+    # The search ran while the model decided, but the visitor never sees it.
+    assert embeddings.calls == ["meh"]
+    assert embeddings.cancelled is True
+    assert [status["stage"] for status in events["status"]] == ["understand", "direct"]
+    trace = events["trace"][0]
+    assert (trace["route"], trace["route_method"]) == ("direct", "model")
+    assert trace["vector_hits"] == [] and trace["fused_hits"] == []
+    assert trace["rewritten_query"] is None
+    assert set(trace["timings_ms"]) >= {"route"}
+    assert not {"rewrite", "embed", "search", "load"} & set(trace["timings_ms"])
+    assert events["citations"][0]["items"] == []
+    assert await _flag_count(project_id) == 0
+    assert _leftover_search_tasks() == []
+
+
+async def test_retrieve_model_route_reuses_the_concurrent_search(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    routing: None,
+) -> None:
+    embeddings = GatedEmbeddings()
+    model = SlowRoutingCheckModel(embeddings, "RETRIEVE")
+    _use(monkeypatch, model, embeddings)
+    project_id, key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+
+    events = await _ask(authed_client, key, "refund policy")
+
+    assert embeddings.calls == ["refund policy"]  # searched once, while routing
+    stages = [status["stage"] for status in events["status"]]
+    assert stages == ["understand", "search", "rerank", "compose"]
+    assert events["status"][1]["query"] == "refund policy"
+    trace = events["trace"][0]
+    assert (trace["route"], trace["route_method"]) == ("retrieve", "model")
+    assert trace["rewritten_query"] == "refund policy"
+    assert trace["vector_hits"] and trace["fused_hits"]
+    assert {"route", "rewrite", "embed", "search", "fuse", "load"} <= set(trace["timings_ms"])
+    assert events["citations"][0]["items"]
+    assert _leftover_search_tasks() == []
+
+
+async def test_failed_model_check_keeps_the_concurrent_search(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    routing: None,
+) -> None:
+    embeddings = GatedEmbeddings()
+    model = SlowRoutingCheckModel(embeddings, RuntimeError("model unavailable"))
+    _use(monkeypatch, model, embeddings)
+    project_id, key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+
+    events = await _ask(authed_client, key, "pricing")
+
+    assert embeddings.calls == ["pricing"]
+    stages = [status["stage"] for status in events["status"]]
+    assert stages == ["understand", "search", "rerank", "compose"]
+    assert events["trace"][0]["route"] == "retrieve"
+    assert events["citations"][0]["items"]
+    assert _leftover_search_tasks() == []
+
+
+async def test_search_errors_during_a_direct_route_are_discarded(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    routing: None,
+) -> None:
+    embeddings = GatedEmbeddings()
+    model = SlowRoutingCheckModel(embeddings, "DIRECT")
+    _use(monkeypatch, model, embeddings)
+
+    async def broken_search(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("search backend down")
+
+    monkeypatch.setattr(backend, "vector_search", broken_search)
+    _, key = await _project_with_key(authed_client)
+
+    events = await _ask(authed_client, key, "meh")
+
+    assert [status["stage"] for status in events["status"]] == ["understand", "direct"]
+    assert "error" not in events
+    assert _leftover_search_tasks() == []
