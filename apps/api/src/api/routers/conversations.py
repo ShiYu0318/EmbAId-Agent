@@ -63,8 +63,10 @@ class MessagePayload(BaseModel):
 def _chat_model(trace: dict[str, Any] | None) -> str | None:
     """The chat model that wrote the answer, from the retrieval trace.
 
-    None for refusals (the reply is a fixed template, no model is called) and for messages
-    stored before the model was recorded.
+    None for refusals, whose reply is a fixed template the model did not write (the model
+    may still have been called before the refusal, to route or rewrite the question; those
+    calls are in the message's token counts), and for messages stored before the model was
+    recorded.
     """
     if not trace or trace.get("answered") is False:
         return None

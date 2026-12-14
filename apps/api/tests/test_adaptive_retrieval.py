@@ -15,7 +15,7 @@ from src.rag.pipeline import RagRuntime, _retry_rounds
 from src.rag.rewrite import reformulate_query
 from src.rag.types import RetrievalTrace, RetrievedChunk
 from src.search.base import SearchHit
-from tests.fakes import FakeChatModel, FakeEmbeddings, FakeSearchBackend
+from tests.fakes import FakeChatModel, FakeEmbeddings, FakeSearchBackend, reply_with_usage
 from tests.test_chat import _project_with_key, backend, parse_sse  # noqa: F401
 
 QUESTION = "What did Sukayo get after the storm?"
@@ -26,17 +26,21 @@ STRONG = "Captain Hana gave Sukayo a small brass whistle that had belonged to he
 class ReformulatingChatModel(FakeChatModel):
     """Streams a normal answer; answers reformulation requests from a list of queries."""
 
-    def __init__(self, queries: list[str] | Exception) -> None:
+    def __init__(
+        self, queries: list[str] | Exception, invoke_usage: tuple[int, int] | None = None
+    ) -> None:
         super().__init__(reply="Captain Hana gave him a brass whistle.")
         self.queries = queries
         self.invocations = 0
+        # (input, output) tokens reported by every reformulation call
+        self.invoke_usage = invoke_usage
 
     async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessageChunk:
         self.invocations += 1
         if isinstance(self.queries, Exception):
             raise self.queries
         index = min(self.invocations - 1, len(self.queries) - 1)
-        return AIMessageChunk(content=self.queries[index])
+        return reply_with_usage(self.queries[index], self.invoke_usage)
 
 
 class Scenario:
@@ -412,3 +416,46 @@ async def test_retry_stage_is_reported_before_the_query_is_reformulated(
     assert (chunks, confidence) == ([], 0.1)
     assert "reformulate" in trace.timings_ms
     assert "retry" not in trace.timings_ms  # no round ran
+
+
+async def _stored_reply(authed_client: AsyncClient, events: dict[str, list[dict]]) -> dict:
+    conversation_id = events["conversation"][0]["conversation_id"]
+    detail = await authed_client.get(f"/v1/conversations/{conversation_id}")
+    return next(item for item in detail.json()["messages"] if item["role"] == "assistant")
+
+
+async def test_refusal_after_retries_records_the_reformulation_tokens(
+    authed_client: AsyncClient, scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _settings(monkeypatch, ADAPTIVE_RETRIEVAL_ENABLED="true", MAX_RETRIEVAL_ROUNDS="3")
+    model = ReformulatingChatModel(["kite festival", "lantern bay"], invoke_usage=(40, 5))
+    _use_model(monkeypatch, model)
+    _, key = await _seed(authed_client, scenario)
+    scenario.finds_strong_passage_when("never-matches")
+
+    events = await _ask(authed_client, key)
+
+    assert _stages(events)[-1] == "abstain"
+    assert model.invocations == 2
+    reply = await _stored_reply(authed_client, events)
+    assert reply["refused"] is True
+    # The refusal text is a template, but two reformulation calls were made and billed.
+    assert (reply["prompt_tokens"], reply["completion_tokens"]) == (80, 10)
+    assert reply["chat_model"] is None
+
+
+async def test_answer_tokens_include_the_reformulation_calls(
+    authed_client: AsyncClient, scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _settings(monkeypatch, ADAPTIVE_RETRIEVAL_ENABLED="true")
+    model = ReformulatingChatModel(["brass whistle"], invoke_usage=(40, 5))
+    model.usage = (120, 30)  # the streamed answer
+    _use_model(monkeypatch, model)
+    _, key = await _seed(authed_client, scenario)
+    scenario.finds_strong_passage_when("whistle")
+
+    events = await _ask(authed_client, key)
+
+    assert _stages(events)[-1] == "compose"
+    reply = await _stored_reply(authed_client, events)
+    assert (reply["prompt_tokens"], reply["completion_tokens"]) == (160, 35)

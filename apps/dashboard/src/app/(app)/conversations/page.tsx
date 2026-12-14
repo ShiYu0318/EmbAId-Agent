@@ -182,7 +182,7 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
                     </span>
                   )}
                   {message.role === "assistant" && message.refused && (
-                    <span className={styles.usage}>{t("conversations.refusedNoModel")}</span>
+                    <span className={styles.usage}>{t("conversations.refusedReply")}</span>
                   )}
                 </div>
                 <p className={styles.content}>{message.content || t("conversations.emptyMessage")}</p>

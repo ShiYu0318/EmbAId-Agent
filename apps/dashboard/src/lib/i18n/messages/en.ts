@@ -465,7 +465,7 @@ const en: LocaleMessages = {
     tokens: "{prompt} in / {completion} out tokens",
     answeredBy: "Answered by {model}",
     duration: "Took {seconds} s",
-    refusedNoModel: "Fixed refusal reply, no model called",
+    refusedReply: "Fixed refusal reply",
     total: "{count} conversations",
   },
   knowledgeGaps: {
