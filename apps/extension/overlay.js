@@ -58,7 +58,8 @@
   sheet.replaceSync([
     ":host { all: initial !important; position: fixed !important; z-index: 2147483647 !important; right: 1rem !important; bottom: 1rem !important; }",
     "* { box-sizing: border-box; }",
-    "section { position: relative; width: min(23rem, calc(100vw - 2rem)); max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); overflow: auto; border: 1px solid #64748b; border-radius: 16px; padding: 1rem; color: #f8fafc; background: #172033; box-shadow: 0 12px 40px #0007; font: 14px/1.5 system-ui, sans-serif; color-scheme: dark; }",
+    "section { position: relative; display: flex; flex-direction: column; width: min(23rem, calc(100vw - 2rem)); max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); overflow: hidden; border: 1px solid #64748b; border-radius: 16px; color: #f8fafc; background: #172033; box-shadow: 0 12px 40px #0007; font: 14px/1.5 system-ui, sans-serif; color-scheme: dark; }",
+    "#content { flex: 1; min-height: 0; overflow: auto; padding: 1rem; }",
     "header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }",
     "h2, p { margin: 0; }",
     "h2 { font-size: 1.05rem; }",
@@ -134,7 +135,10 @@
   const answer = element("p", { id: "answer" });
   const source = element("a", { target: "_blank", rel: "noreferrer" }, "Source page");
   result.append(answer, source);
-  panel.append(resize, header, disclosure, form, status, result);
+  // Only the content scrolls, so the resize handle stays pinned to the panel frame.
+  const content = element("div", { id: "content" });
+  content.append(header, disclosure, form, status, result);
+  panel.append(resize, content);
   shadow.append(panel);
   let endpoint;
 
