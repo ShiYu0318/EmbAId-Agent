@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from .api.deps import CurrentUser
 from .api.middleware import RateLimitMiddleware, SecurityHeadersMiddleware, SplitCORSMiddleware
 from .config import get_settings
-from .db.session import create_all, dispose_engine
+from .db.session import dispose_engine, migrate
 from .ingestion.status import recover_periodically
 from .providers.checks import check_embedding_dimensions, embedding_check
 from .providers.registry import provider_status
@@ -33,7 +33,7 @@ def widget_bundle() -> Path | None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    await create_all()
+    await migrate()
     await prepare_search_backend()
     # Runs in the background so a slow or missing model provider never delays startup.
     check = asyncio.create_task(check_embedding_dimensions())
