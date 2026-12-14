@@ -157,7 +157,7 @@ export interface CrawlProgress {
   documents_failed: number;
 }
 
-export type IngestionStep = "fetch" | "parse" | "embed" | "store";
+export type IngestionStep = "fetch" | "parse" | "ocr" | "embed" | "store";
 
 export interface Source {
   id: string;

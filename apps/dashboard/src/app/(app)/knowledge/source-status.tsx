@@ -11,6 +11,7 @@ import styles from "./source-status.module.css";
 const stepLabels = {
   fetch: "knowledge.stepFetch",
   parse: "knowledge.stepParse",
+  ocr: "knowledge.stepOcr",
   embed: "knowledge.stepEmbed",
   store: "knowledge.stepStore",
 } as const;

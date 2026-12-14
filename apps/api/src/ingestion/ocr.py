@@ -1,9 +1,9 @@
 """OCR for PDF pages without a text layer, using a vision-capable chat model.
 
 Scanned pages are rendered to grayscale PNG with pypdfium2 (the optional ``ocr`` extra) and
-transcribed by the configured chat model. Pages are handled one at a time: render, transcribe,
-release, so only a single page image is held in memory. The PNG is encoded with the standard
-library, so no image library is needed.
+transcribed by the configured chat model. Each page is rendered, transcribed, and released as one
+unit, and at most ``MAX_CONCURRENCY`` units run at once, so no more than that many page images are
+held in memory. The PNG is encoded with the standard library, so no image library is needed.
 
 PDFium is not thread-safe, so every call into it goes through one process-wide lock, even for
 different documents rendered from different threads.
@@ -19,8 +19,9 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage
 
-from .contextual import message_text
+from ..rag.text import message_text
 
+MAX_CONCURRENCY = 4  # matches contextual.MAX_CONCURRENCY; also caps page images held in memory
 RENDER_SCALE = 2.0  # 144 DPI: legible for scanned text without oversized images
 MAX_RENDER_SIDE = 2000  # pixels; caps oversized pages such as posters or large scans
 
@@ -113,17 +114,37 @@ async def transcribe_page(model: Any, image: bytes) -> str:
             f"the OCR model could not read a page image ({type(exc).__name__}: {exc}); "
             "check that the model supports images"
         ) from exc
-    return message_text(response)
+    return message_text(response.content).strip()
 
 
-async def ocr_pages(model: Any, data: bytes, page_indexes: Sequence[int]) -> dict[int, str]:
-    """OCR the given pages one at a time, so only one page image is alive at once."""
-    recognized: dict[int, str] = {}
-    for index in page_indexes:
-        image = await asyncio.to_thread(render_page, data, index)
-        recognized[index] = await transcribe_page(model, image)
-        del image
-    return recognized
+async def ocr_pages(
+    model: Any,
+    data: bytes,
+    page_indexes: Sequence[int],
+    concurrency: int = MAX_CONCURRENCY,
+) -> dict[int, str]:
+    """OCR the given pages with at most ``concurrency`` pages in flight.
+
+    Rendering stays serialized behind the PDFium lock; only the model calls overlap. A page's
+    image lives only while it holds a slot, which bounds memory. The first failure cancels the
+    remaining pages.
+    """
+    semaphore = asyncio.Semaphore(max(1, concurrency))
+
+    async def recognize(index: int) -> str:
+        async with semaphore:
+            image = await asyncio.to_thread(render_page, data, index)
+            return await transcribe_page(model, image)
+
+    tasks = [asyncio.ensure_future(recognize(index)) for index in page_indexes]
+    try:
+        texts = await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    return dict(zip(page_indexes, texts, strict=True))
 
 
 def merge_pages(page_texts: Sequence[str], recognized: dict[int, str]) -> list[str]:

@@ -19,11 +19,18 @@ RECOVERY_GRACE_SECONDS = 60
 RECOVERY_INTERVAL_SECONDS = 30
 INTERRUPTED = "Ingestion was interrupted before it finished. Retry ingestion."
 EXPIRED = "Ingestion timed out or the worker stopped responding. Retry ingestion."
-EMPTY = "No readable text was found. For scanned PDFs, run OCR and upload the file again."
+EMPTY = "No readable text was found."
 SCANNED = "This PDF has no text layer. Set OCR_ENABLED=true with a vision-capable model to read it."
 OCR_FAILED = (
     "OCR could not read the scanned pages. Check the ocr extra, that the OCR model accepts "
     "images, and OCR_MAX_PAGES."
+)
+OCR_EMPTY = (
+    "OCR found no readable text on the scanned pages. Check the scan quality and the OCR model."
+)
+OCR_TIMEOUT = (
+    "OCR timed out before every scanned page was read. Lower OCR_MAX_PAGES or split the PDF, "
+    "then retry."
 )
 STORE_ERROR = "Could not save the indexed content. Check the database and vector store."
 
@@ -40,6 +47,8 @@ def failure_message(step: str, exc: Exception) -> str:
     if isinstance(exc, OcrUnavailableError):
         return OCR_FAILED
     if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        if step == "ocr":
+            return OCR_TIMEOUT
         return "This ingestion step timed out. Check service connectivity and retry."
     if step == "embed":
         response = getattr(exc, "response", None)

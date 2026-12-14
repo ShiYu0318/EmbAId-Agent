@@ -294,6 +294,7 @@ const zhTW = {
     statusReady: "就緒",
     stepFetch: "擷取",
     stepParse: "解析",
+    stepOcr: "文字辨識（OCR）",
     stepEmbed: "產生嵌入向量",
     stepStore: "儲存",
     failedStep: "失敗步驟：{step}",
