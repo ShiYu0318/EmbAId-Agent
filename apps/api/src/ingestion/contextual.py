@@ -1,6 +1,8 @@
 import asyncio
 from typing import Any, Protocol
 
+from ..rag.text import message_text
+
 MAX_DOCUMENT_CHARS = 8000
 MAX_CONCURRENCY = 4
 
@@ -20,20 +22,6 @@ situating context only, no preamble."""
 
 class ChatModel(Protocol):
     async def ainvoke(self, input: Any, **kwargs: Any) -> Any: ...
-
-
-def message_text(response: Any) -> str:
-    content = getattr(response, "content", response)
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts = [
-            block.get("text", "")
-            for block in content
-            if isinstance(block, dict) and block.get("type") == "text"
-        ]
-        return "".join(parts).strip()
-    return str(content).strip()
 
 
 def combine(context: str, chunk: str) -> str:
@@ -62,7 +50,7 @@ async def contextualize(
                 response = await model.ainvoke(PROMPT.format(document=summary, chunk=chunk))
             except Exception:
                 return None
-        context = message_text(response)
+        context = message_text(response.content).strip()
         return combine(context, chunk) if context else None
 
     results = await asyncio.gather(*(describe(chunk) for chunk in chunks), return_exceptions=True)

@@ -19,7 +19,7 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage
 
-from .contextual import message_text
+from ..rag.text import message_text
 
 RENDER_SCALE = 2.0  # 144 DPI: legible for scanned text without oversized images
 MAX_RENDER_SIDE = 2000  # pixels; caps oversized pages such as posters or large scans
@@ -113,7 +113,7 @@ async def transcribe_page(model: Any, image: bytes) -> str:
             f"the OCR model could not read a page image ({type(exc).__name__}: {exc}); "
             "check that the model supports images"
         ) from exc
-    return message_text(response)
+    return message_text(response.content).strip()
 
 
 async def ocr_pages(model: Any, data: bytes, page_indexes: Sequence[int]) -> dict[int, str]:
