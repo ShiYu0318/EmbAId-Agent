@@ -640,7 +640,7 @@ class ExecutionContextTests(unittest.TestCase):
             "setup_cli.deployments.local.shutil.which",
             side_effect=("python3", None),
         ) as which:
-            self.assertEqual(_find_python(), os.path.abspath("python3"))
+            self.assertEqual(_find_python(is_windows=False), os.path.abspath("python3"))
         which.assert_called_once_with("python3", path=None)
 
         relative_path = "synthetic-tools"
@@ -648,7 +648,7 @@ class ExecutionContextTests(unittest.TestCase):
             "setup_cli.deployments.local.shutil.which",
             side_effect=("synthetic-tools/python3", None),
         ) as which:
-            selected = _find_python({"PATH": relative_path})
+            selected = _find_python({"PATH": relative_path}, is_windows=False)
         self.assertEqual(selected, os.path.abspath("synthetic-tools/python3"))
         which.assert_called_once_with("python3", path=os.path.abspath(relative_path))
 
