@@ -33,6 +33,18 @@ class FakeEmbeddings(Embeddings):
         return self.embed_query(text)
 
 
+def reply_with_usage(content: str, usage: tuple[int, int] | None) -> AIMessageChunk:
+    """A non-streamed reply that reports (input, output) token usage, like real providers."""
+    message = AIMessageChunk(content=content)
+    if usage is not None:
+        message.usage_metadata = {
+            "input_tokens": usage[0],
+            "output_tokens": usage[1],
+            "total_tokens": usage[0] + usage[1],
+        }
+    return message
+
+
 class FakeChatModel:
     def __init__(
         self,

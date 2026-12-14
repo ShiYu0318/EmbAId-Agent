@@ -438,7 +438,7 @@ const zhTW = {
     tokens: "{prompt} 輸入 / {completion} 輸出 Token",
     answeredBy: "由 {model} 回答",
     duration: "耗時 {seconds} 秒",
-    refusedNoModel: "固定拒答回覆，未呼叫模型",
+    refusedReply: "固定拒答回覆",
     total: "共 {count} 段對話",
   },
   knowledgeGaps: {

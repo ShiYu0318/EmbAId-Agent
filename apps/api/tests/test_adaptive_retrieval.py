@@ -15,7 +15,7 @@ from src.rag.pipeline import RagRuntime, _retry_rounds
 from src.rag.rewrite import reformulate_query
 from src.rag.types import RetrievalTrace, RetrievedChunk
 from src.search.base import SearchHit
-from tests.fakes import FakeChatModel, FakeEmbeddings, FakeSearchBackend
+from tests.fakes import FakeChatModel, FakeEmbeddings, FakeSearchBackend, reply_with_usage
 from tests.test_chat import _project_with_key, backend, parse_sse  # noqa: F401
 
 QUESTION = "What did Sukayo get after the storm?"
@@ -26,17 +26,21 @@ STRONG = "Captain Hana gave Sukayo a small brass whistle that had belonged to he
 class ReformulatingChatModel(FakeChatModel):
     """Streams a normal answer; answers reformulation requests from a list of queries."""
 
-    def __init__(self, queries: list[str] | Exception) -> None:
+    def __init__(
+        self, queries: list[str] | Exception, invoke_usage: tuple[int, int] | None = None
+    ) -> None:
         super().__init__(reply="Captain Hana gave him a brass whistle.")
         self.queries = queries
         self.invocations = 0
+        # (input, output) tokens reported by every reformulation call
+        self.invoke_usage = invoke_usage
 
     async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessageChunk:
         self.invocations += 1
         if isinstance(self.queries, Exception):
             raise self.queries
         index = min(self.invocations - 1, len(self.queries) - 1)
-        return AIMessageChunk(content=self.queries[index])
+        return reply_with_usage(self.queries[index], self.invoke_usage)
 
 
 class Scenario:
@@ -44,6 +48,8 @@ class Scenario:
         self.backend = search
         self.ids: dict[str, tuple[str, str]] = {}
         self.rerank_queries: list[str] = []
+        # (query, passages) for every rerank call, to check which pairs were scored.
+        self.rerank_calls: list[tuple[str, list[str]]] = []
         # Rerank score for (query, passage); by default only the whistle passage is relevant.
         self.score: Callable[[str, str], float] = lambda query, content: (
             0.9 if "whistle" in content else 0.1
@@ -77,6 +83,7 @@ async def scenario(
         enabled: bool = True,
     ) -> list[RetrievedChunk]:
         setup.rerank_queries.append(query)
+        setup.rerank_calls.append((query, [chunk.content for chunk in chunks]))
         for chunk in chunks:
             chunk.score = chunk.rerank_score = setup.score(query, chunk.content)
         ranked = sorted(chunks, key=lambda chunk: chunk.score, reverse=True)
@@ -242,7 +249,9 @@ async def test_reformulated_query_cannot_pass_a_passage_unrelated_to_the_questio
 
     assert _stages(events)[-1] == "abstain"
     second = events["trace"][0]["rounds"][1]
-    assert second["query_confidence"] == pytest.approx(0.95)
+    # Below the floor, the passage is not even scored against the drifting query.
+    assert scenario.rerank_queries == [QUESTION]
+    assert second["query_confidence"] == 0.0
     assert second["confidence"] == pytest.approx(0.05)
     assert await _flag_count(project_id) == 1
 
@@ -412,3 +421,132 @@ async def test_retry_stage_is_reported_before_the_query_is_reformulated(
     assert (chunks, confidence) == ([], 0.1)
     assert "reformulate" in trace.timings_ms
     assert "retry" not in trace.timings_ms  # no round ran
+
+
+async def test_retry_rounds_rerank_only_new_and_eligible_passages(
+    authed_client: AsyncClient, scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Question scores are reused; only passages above the floor meet the new query."""
+    _settings(monkeypatch, ADAPTIVE_RETRIEVAL_ENABLED="true", MAX_RETRIEVAL_ROUNDS="3")
+    model = ReformulatingChatModel(["kite festival", "brass whistle"])
+    _use_model(monkeypatch, model)
+    _, key = await _seed(authed_client, scenario)
+    scenario.finds_strong_passage_when("whistle")
+    # The kite passage stays above the question floor (0.175) but below the threshold.
+    scenario.score = lambda query, content: 0.9 if "whistle" in content else 0.2
+
+    events = await _ask(authed_client, key)
+
+    assert scenario.rerank_calls == [
+        (QUESTION, [WEAK]),  # round 1
+        ("kite festival", [WEAK]),  # round 2: nothing new, the kite passage is eligible
+        (QUESTION, [STRONG]),  # round 3: only the new passage against the question
+        ("brass whistle", [STRONG, WEAK]),  # and both eligible passages against the query
+    ]
+    trace = events["trace"][0]
+    assert [entry["new_candidates"] for entry in trace["rounds"]] == [1, 0, 1]
+    assert [entry["confidence"] for entry in trace["rounds"]] == pytest.approx([0.2, 0.2, 0.9])
+    # The trace still ranks the whole pool by its score against the question.
+    assert [hit["chunk_id"] for hit in trace["reranked_hits"]] == [
+        scenario.ids["strong"][0],
+        scenario.ids["weak"][0],
+    ]
+    assert [hit["rerank_score"] for hit in trace["reranked_hits"]] == pytest.approx([0.9, 0.2])
+    assert _stages(events)[-1] == "compose"
+
+
+def _cited(events: dict[str, list[dict]]) -> list[str]:
+    return [item["chunk_id"] for item in events["citations"][0]["items"]]
+
+
+@pytest.mark.parametrize("min_score", ["0", "0.3"])
+async def test_min_score_drops_weak_passages_in_the_first_round(
+    authed_client: AsyncClient,
+    scenario: Scenario,
+    monkeypatch: pytest.MonkeyPatch,
+    min_score: str,
+) -> None:
+    _settings(monkeypatch, RERANK_MIN_SCORE=min_score)
+    model = ReformulatingChatModel(["unused"])
+    _use_model(monkeypatch, model)
+    _, key = await _seed(authed_client, scenario)
+    scenario.backend.lexical_for = lambda query: [scenario.hit("weak"), scenario.hit("strong", 2)]
+
+    events = await _ask(authed_client, key)
+
+    assert _stages(events)[-1] == "compose"
+    prompt = "\n".join(str(message.content) for message in model.prompts[-1])
+    assert STRONG in prompt
+    assert scenario.ids["strong"][0] in _cited(events)
+    kept = min_score == "0"
+    assert (WEAK in prompt) is kept
+    assert (scenario.ids["weak"][0] in _cited(events)) is kept
+
+
+@pytest.mark.parametrize("min_score", ["0", "0.3"])
+async def test_min_score_drops_weak_passages_in_a_retry_round(
+    authed_client: AsyncClient,
+    scenario: Scenario,
+    monkeypatch: pytest.MonkeyPatch,
+    min_score: str,
+) -> None:
+    _settings(monkeypatch, ADAPTIVE_RETRIEVAL_ENABLED="true", RERANK_MIN_SCORE=min_score)
+    model = ReformulatingChatModel(["brass whistle"])
+    _use_model(monkeypatch, model)
+    _, key = await _seed(authed_client, scenario)
+    scenario.finds_strong_passage_when("whistle")
+
+    events = await _ask(authed_client, key)
+
+    # Round 1 found only the kite passage; round 2 pooled the whistle passage with it.
+    assert [entry["pool"] for entry in events["trace"][0]["rounds"]] == [1, 2]
+    assert _stages(events)[-1] == "compose"
+    prompt = "\n".join(str(message.content) for message in model.prompts[-1])
+    assert STRONG in prompt
+    assert scenario.ids["strong"][0] in _cited(events)
+    kept = min_score == "0"
+    assert (WEAK in prompt) is kept
+    assert (scenario.ids["weak"][0] in _cited(events)) is kept
+
+
+async def _stored_reply(authed_client: AsyncClient, events: dict[str, list[dict]]) -> dict:
+    conversation_id = events["conversation"][0]["conversation_id"]
+    detail = await authed_client.get(f"/v1/conversations/{conversation_id}")
+    return next(item for item in detail.json()["messages"] if item["role"] == "assistant")
+
+
+async def test_refusal_after_retries_records_the_reformulation_tokens(
+    authed_client: AsyncClient, scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _settings(monkeypatch, ADAPTIVE_RETRIEVAL_ENABLED="true", MAX_RETRIEVAL_ROUNDS="3")
+    model = ReformulatingChatModel(["kite festival", "lantern bay"], invoke_usage=(40, 5))
+    _use_model(monkeypatch, model)
+    _, key = await _seed(authed_client, scenario)
+    scenario.finds_strong_passage_when("never-matches")
+
+    events = await _ask(authed_client, key)
+
+    assert _stages(events)[-1] == "abstain"
+    assert model.invocations == 2
+    reply = await _stored_reply(authed_client, events)
+    assert reply["refused"] is True
+    # The refusal text is a template, but two reformulation calls were made and billed.
+    assert (reply["prompt_tokens"], reply["completion_tokens"]) == (80, 10)
+    assert reply["chat_model"] is None
+
+
+async def test_answer_tokens_include_the_reformulation_calls(
+    authed_client: AsyncClient, scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _settings(monkeypatch, ADAPTIVE_RETRIEVAL_ENABLED="true")
+    model = ReformulatingChatModel(["brass whistle"], invoke_usage=(40, 5))
+    model.usage = (120, 30)  # the streamed answer
+    _use_model(monkeypatch, model)
+    _, key = await _seed(authed_client, scenario)
+    scenario.finds_strong_passage_when("whistle")
+
+    events = await _ask(authed_client, key)
+
+    assert _stages(events)[-1] == "compose"
+    reply = await _stored_reply(authed_client, events)
+    assert (reply["prompt_tokens"], reply["completion_tokens"]) == (160, 35)
