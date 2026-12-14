@@ -70,10 +70,11 @@ you control. When a visitor asks something, the agent works through the question
 evidence is strong enough — and only then writes a grounded answer, streamed token by token and
 linked back to the passages it came from.
 
-The current implementation follows a predefined retrieval pipeline for every new question.
-A score threshold determines whether to generate an answer or decline. Model-selected
-tools, clarification, and repeated retrieval are planned; see the
-[roadmap](#roadmap-agentic-retrieval).
+The current implementation follows a predefined, bounded retrieval pipeline for every new
+question. A score threshold determines whether to generate an answer or decline. When enabled,
+small talk skips retrieval, and weak evidence triggers a few more rounds with a reformulated query,
+capped by code. Model-selected tools, clarification, and judging outdated or conflicting evidence
+are planned; see the [roadmap](#roadmap-agentic-retrieval).
 
 Pipeline progress is reported as it happens, such as "searching the knowledge base" or "comparing
 candidate passages." These are execution events, not the model's private reasoning. Operators can
@@ -121,8 +122,8 @@ runner, so a full instance starts with one command and no Docker.
 | --- | --- |
 | ![Landing page hero](.github/assets/screenshots/landing-hero.png) | ![Landing page introduction](.github/assets/screenshots/landing-intro.png) |
 | **Landing page.** A WebGL particle field morphs through ten shapes that tell the product story. | **One script tag.** The intro section, with the embed snippet and the RAG pipeline stages. |
-| ![Dashboard overview](.github/assets/screenshots/dashboard-overview.png) | ![Playground with reasoning steps](.github/assets/screenshots/dashboard-playground.png) |
-| **Dashboard overview.** Launch progress, suggested next steps, and KPIs with trends. | **Playground.** Test answers before going live and unfold the agent's reasoning steps. |
+| ![Dashboard overview](.github/assets/screenshots/dashboard-overview.png) | ![Test bot with reasoning steps](.github/assets/screenshots/dashboard-playground.png) |
+| **Dashboard overview.** Launch progress, suggested next steps, and KPIs with trends. | **Test bot.** Try answers from the dashboard's corner bot before going live and unfold the agent's reasoning steps. |
 | ![Embed settings with install verification](.github/assets/screenshots/dashboard-embed.png) | ![The agent declining a question it has no evidence for and logging a knowledge gap](.github/assets/screenshots/widget-demo.png) |
 | **Embed settings.** Keys, allowed sites, the snippet, and automatic install verification. | **On your site.** The agent shows its reasoning, answers from your documents, and cites them. |
 
@@ -199,7 +200,7 @@ flowchart TB
 | Component | Responsibility |
 | --- | --- |
 | **API** (`apps/api`) | The only writer of durable state. Owns auth, tenancy, ingestion orchestration, retrieval, and answer generation. |
-| **Dashboard** (`apps/dashboard`) | Operator console: launch checklist, knowledge base, playground with reasoning steps, widget studio, embed settings with install verification, conversations, analytics, knowledge gaps, ⌘K command palette. Talks to the API with a JWT. |
+| **Dashboard** (`apps/dashboard`) | Operator console: launch checklist, knowledge base, floating test bot with reasoning steps, widget studio, embed settings with install verification, conversations, analytics, knowledge gaps, ⌘K command palette. Talks to the API with a JWT. |
 | **Widget** (`apps/widget`) | The embedded agent visitors see on your site: presence states, live reasoning steps, paced streaming, citation chips. Reads its configuration from the API at boot using a publishable key. |
 | **SDK** (`packages/sdk-js`) | Typed client for both the chat surface and the management surface, with streaming helpers. |
 | **Landing** (`apps/landing`) | Static marketing site with a WebGL particle hero, a scripted reasoning demo, and the real widget embedded as a live demo. |
@@ -252,7 +253,7 @@ The widget turns these events into a live "thinking" panel: each stage appears a
 spinner that ticks to a check mark, the panel folds into "thought for 2.4 s" once the answer starts,
 and the visitor can unfold it again. Because the steps come from the server rather than a canned
 animation, what the visitor sees is exactly what the agent did. The same stages appear in the
-dashboard playground and the built-in test bot.
+dashboard's built-in test bot.
 
 **Routing small talk (opt-in).** With `QUERY_ROUTING_ENABLED=true`, greetings, thanks, goodbyes and
 short reactions skip retrieval: `understand` is followed by `direct`, the model writes a one- or
@@ -516,10 +517,16 @@ vectors, so a crawl can be cleanly undone in one action.
 - Website crawling with same-origin BFS, `robots.txt` compliance, readable-content extraction, and
   an optional headless-browser fallback for JavaScript-rendered pages
 - Sitemap expansion with nested sitemap support
+- Optional OCR for scanned PDFs through a vision-capable model, up to 4 pages in parallel with a
+  page cap
 - Notion and Google Docs connectors
 - Recursive chunking tuned for mixed CJK and Latin text
 - Optional per-chunk contextual embedding
 - Background jobs via Redis and arq, with an inline runner when no queue is configured
+- Step-by-step ingestion tracking (fetch, parse, OCR, embed, store) that reports which step failed
+  and why
+- An opaque lease token gives each document a single worker; timed-out jobs are recovered
+- Versioned schema migrations with Alembic, applied when the API and worker start
 - Re-index a single source or an entire project
 - Cascading deletes across documents, chunks, and vectors
 
@@ -530,7 +537,12 @@ vectors, so a crawl can be cleanly undone in one action.
 - Conversation memory: follow-up questions are rewritten against recent turns before retrieval
 - Hybrid dense plus lexical retrieval, executed in parallel
 - Reciprocal rank fusion with normalized scores
-- Optional cross-encoder reranking
+- Optional cross-encoder reranking, with a minimum score (`RERANK_MIN_SCORE`) that drops weak
+  passages
+- Optional query routing: small talk is answered without retrieval, and when the rules cannot
+  decide, the model check runs alongside the search
+- Optional adaptive retrieval: weak evidence triggers a reformulated query, up to 3 rounds, and each
+  round reranks only the new candidates
 - Trust weighting and staleness penalties applied before the confidence gate
 - Citations resolved back to document title and URL
 - Per-project confidence threshold with multilingual refusal
@@ -540,7 +552,7 @@ vectors, so a crawl can be cleanly undone in one action.
 
 - Organizations, users, and projects
 - Three API key types with distinct capabilities and prefixes
-- Per-key origin allowlists and rate limits
+- Per-key allowlists of website origins or native app IDs, and rate limits
 - Per-project model providers, thresholds, staleness windows, and system prompt
 - Persona templates that seed a project's prompt and widget configuration
 - Document-level enable and disable, excluded from retrieval when off
@@ -554,7 +566,10 @@ vectors, so a crawl can be cleanly undone in one action.
 - Suggested next steps on the overview, derived from gaps, drafts, refusal rate, stale documents
   and key safety
 - ⌘K command palette for pages, actions and projects
-- Retrieval trace persisted per message and viewable in the dashboard
+- Retrieval trace persisted per message and viewable in the dashboard, with per-stage timings,
+  each retrieval round, and the models used
+- Per-message token usage (including routing, rewrite and reformulation calls made before the
+  answer), answering model, and duration
 - Analytics with period-over-period deltas: conversation and message volume, answered vs refused
   per day, confidence distribution against the project threshold, conversation channels,
   satisfaction, stale documents, token usage — each chart with a data-table view
@@ -578,12 +593,21 @@ vectors, so a crawl can be cleanly undone in one action.
 - Streaming answers with inline citations and Markdown rendering
 - Light, dark, and automatic themes; multilingual UI
 
+### Other clients and tools
+
+- Chrome Page Chat extension: ask about the page you are on, with a resizable panel and a
+  first-use notice saying where the data is sent
+- Environment Doctor (`tools/setup_cli`): checks a local deployment on macOS Apple Silicon and
+  Windows 10/11; the guided setup wizard currently supports macOS
+
 ---
 
 ## Roadmap: agentic retrieval
 
-The current agent follows a fixed, bounded path. The next stage — in active research and **not yet
-shipped** — makes retrieval agentic and evidence-aware:
+The current agent follows a fixed, bounded path. The first step has shipped as optional query
+routing and adaptive retrieval: the agent skips retrieval for small talk and retries weak evidence
+with a new query, with the number of rounds capped by code. The next stage — in active research and
+**not yet shipped** — makes retrieval agentic and evidence-aware:
 
 - **Tool use.** The agent decides for itself whether to search again, read a whole document, or ask
   the visitor a clarifying question, starting with read-only tools and referral drafts before any
@@ -636,10 +660,10 @@ EmbAId-Agent/
 │   │   ├── src/
 │   │   │   ├── main.py          App factory, middleware, router registration
 │   │   │   ├── config.py        Environment-backed settings
-│   │   │   ├── db/              SQLAlchemy models, async session, id helpers
+│   │   │   ├── db/              SQLAlchemy models, async session, Alembic migrations, ids
 │   │   │   ├── search/          Backend protocol + sqlite_faiss, postgres, factory
-│   │   │   ├── rag/             pipeline, retriever, rerank, rewrite, prompt
-│   │   │   ├── ingestion/       loaders, web crawl, connectors, chunking, contextual, jobs
+│   │   │   ├── rag/             pipeline, router, retriever, rerank, rewrite, prompt, usage
+│   │   │   ├── ingestion/       loaders, web crawl, connectors, chunking, contextual, ocr, jobs
 │   │   │   ├── providers/       Chat and embedding provider registry
 │   │   │   ├── security/        argon2, JWT, API key hashing, HMAC signing
 │   │   │   ├── api/             routers/, services/, deps, errors, middleware
@@ -647,9 +671,12 @@ EmbAId-Agent/
 │   │   └── tests/               Offline suite with fakes for search, embeddings, chat
 │   ├── dashboard/               Next.js management console
 │   ├── widget/                  Embeddable Shadow DOM widget + demo page
+│   ├── extension/               Chrome Page Chat extension
 │   └── landing/                 Static marketing site: WebGL particle hero, live agent demo
 ├── packages/
 │   └── sdk-js/                  @embaid/sdk-js official TypeScript client
+├── tools/
+│   └── setup_cli/               Environment Doctor and setup wizard
 ├── docker/                      docker-compose.yml and Dockerfiles
 └── .github/                     CI workflows and README screenshots
 ```
