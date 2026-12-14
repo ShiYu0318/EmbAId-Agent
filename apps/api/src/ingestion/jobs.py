@@ -5,6 +5,7 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -110,9 +111,10 @@ async def ingest_document(
 
 
 async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -> dict[str, Any]:
-    lease = status.deadline()
+    # Opaque per-claim token: a stale job whose claim expired and was taken over cannot match.
+    lease = uuid4().hex
     step = "fetch"
-    owner = (Document.id == document_id, Document.ingestion_deadline == lease)
+    owner = (Document.id == document_id, Document.ingestion_lease == lease)
     async with session_scope() as session:
         previous_status = await session.scalar(
             select(Document.status).where(Document.id == document_id)
@@ -125,7 +127,13 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
         claimed = await session.scalar(
             update(Document)
             .where(Document.id == document_id, Document.status == previous_status)
-            .values(status="processing", error=None, ingestion_step=step, ingestion_deadline=lease)
+            .values(
+                status="processing",
+                error=None,
+                ingestion_step=step,
+                ingestion_deadline=status.deadline(),
+                ingestion_lease=lease,
+            )
             .returning(Document.id)
         )
         if claimed is None:
@@ -153,7 +161,7 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
             await session.execute(
                 update(Document)
                 .where(*owner)
-                .values(status="failed", error=error, ingestion_deadline=None)
+                .values(status="failed", error=error, ingestion_deadline=None, ingestion_lease=None)
             )
         return {"status": "failed", "document_id": document_id, "error": error, "failed_step": step}
 
@@ -233,6 +241,7 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
                 document.status = "ready"
                 document.ingestion_step = None
                 document.ingestion_deadline = None
+                document.ingestion_lease = None
                 document.last_verified_at = utcnow()
             return {
                 "status": "skipped" if unchanged else "ready",

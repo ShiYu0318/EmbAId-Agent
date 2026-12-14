@@ -144,8 +144,8 @@ describe("conversation operations", () => {
   const validTrace = {
     conversation_id: "convo-1",
     trace: {
-      original_query: "How long is delivery?", rewritten_query: null, cache_hit: false,
-      cache_similarity: null, vector_hits: [], lexical_hits: [], fused_hits: [], reranked_hits: [],
+      original_query: "How long is delivery?", rewritten_query: null,
+      vector_hits: [], lexical_hits: [], fused_hits: [], reranked_hits: [],
       confidence_score: null, confidence_threshold: null, answered: true,
       refusal_reason: null, timings_ms: {},
     },

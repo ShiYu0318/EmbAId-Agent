@@ -2,7 +2,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from sqlalchemy import inspect
+from alembic import command
+from alembic.config import Config
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -13,7 +14,8 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import StaticPool
 
 from ..config import get_settings
-from .models import Base, Document, IngestionSource
+
+MIGRATIONS_DIR = Path(__file__).with_name("migrations")
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -66,27 +68,27 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
             raise
 
 
-async def create_all() -> None:
-    engine = get_engine()
-    async with engine.begin() as conn:
+async def migrate(engine: AsyncEngine | None = None) -> None:
+    """Bring the database schema to the latest migration.
+
+    Databases created by ``create_all`` before versioned migrations have no
+    ``alembic_version`` table; the baseline revision adopts them in place.
+    """
+    async with (engine or get_engine()).begin() as conn:
         if conn.dialect.name == "postgresql":
             # API and worker can start concurrently against the same database.
             await conn.exec_driver_sql("SELECT pg_advisory_xact_lock(703290)")
         elif conn.dialect.name == "sqlite":
             await conn.exec_driver_sql("BEGIN IMMEDIATE")
-        await conn.run_sync(Base.metadata.create_all)
-        await conn.run_sync(_upgrade_ingestion_columns)
+        await conn.run_sync(_upgrade_to_head)
 
 
-def _upgrade_ingestion_columns(conn: Connection) -> None:
-    inspector = inspect(conn)
-    # create_all only creates missing tables. Existing rows start with nullable tracking.
-    for table in (Document.__table__, IngestionSource.__table__):
-        existing = {column["name"] for column in inspector.get_columns(table.name)}
-        for name in ("ingestion_step", "ingestion_deadline"):
-            if name not in existing:
-                column_type = table.c[name].type.compile(dialect=conn.dialect)
-                conn.exec_driver_sql(f"ALTER TABLE {table.name} ADD COLUMN {name} {column_type}")
+def _upgrade_to_head(conn: Connection) -> None:
+    config = Config()
+    config.set_main_option("script_location", str(MIGRATIONS_DIR))
+    # env.py runs on this connection, inside the transaction that holds the startup lock.
+    config.attributes["connection"] = conn
+    command.upgrade(config, "head")
 
 
 async def dispose_engine() -> None:

@@ -21,8 +21,6 @@ export interface RetrievalTrace {
   /** Null when routing is off; "direct" means small talk answered without retrieval. */
   route?: "direct" | "retrieve" | null;
   route_method?: "rule" | "model" | "default" | null;
-  cache_hit: boolean;
-  cache_similarity: number | null;
   vector_hits: RetrievalHit[];
   lexical_hits: RetrievalHit[];
   fused_hits: RetrievalHit[];
@@ -32,6 +30,8 @@ export interface RetrievalTrace {
   answered: boolean;
   refusal_reason: string | null;
   timings_ms: Record<string, number>;
+  /** "provider/model" used for this answer; absent in traces stored before it was recorded. */
+  models?: { chat: string | null; embedding: string | null };
   /** One entry per retrieval round when adaptive retrieval is on (round 1 included). */
   rounds?: Array<{
     round: number;
@@ -104,7 +104,7 @@ export interface DoneEvent {
   type: "done";
   /** False when the assistant declined to answer. */
   answered: boolean;
-  /** Evidence score of the answer; null when it was served from the semantic cache. */
+  /** Evidence score of the answer; null for a direct reply to small talk, which ran no retrieval. */
   confidence: number | null;
   /** True when the question was logged as a knowledge gap. */
   flagged: boolean;

@@ -166,6 +166,8 @@ class Document(Base):
     ingestion_deadline: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None
     )
+    # Opaque token of the job that claimed this document; the deadline only marks expiry.
+    ingestion_lease: Mapped[str | None] = mapped_column(String(32), default=None)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = _now_column()
@@ -269,22 +271,6 @@ class FlaggedQuestion(Base):
     status: Mapped[str] = mapped_column(String(20), default="open")
     created_at: Mapped[datetime] = _now_column()
     updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
-
-
-class SemanticCacheEntry(Base):
-    """Legacy records retained for upgrades and project deletion."""
-
-    __tablename__ = "semantic_cache"
-
-    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=ids.cache_entry_id)
-    project_id: Mapped[str] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), index=True
-    )
-    question: Mapped[str] = mapped_column(Text)
-    answer: Mapped[str] = mapped_column(Text)
-    citations: Mapped[dict[str, Any]] = mapped_column(default=dict)
-    hit_count: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = _now_column()
 
 
 class WebhookEndpoint(Base):

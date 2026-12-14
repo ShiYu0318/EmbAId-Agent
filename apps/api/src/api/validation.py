@@ -55,10 +55,6 @@ def allowed_origin(value: str) -> str:
     return f"{scheme}://{host}{suffix}"
 
 
-def allowed_origins(values: list[str]) -> list[str]:
-    return list(dict.fromkeys(allowed_origin(value) for value in values))
-
-
 def website_origin(value: str) -> str:
     cleaned = value.strip()
     if not cleaned.lower().startswith(("http://", "https://")):

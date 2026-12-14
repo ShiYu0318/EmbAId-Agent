@@ -246,3 +246,30 @@ async def test_verify_widget_key_accepts_only_active_publishable_key_for_owned_p
     response = await authed_client.post(path, headers=headers)
     assert response.status_code == 404
     assert response.json()["detail"]["code"] == "invalid_publishable_key"
+
+
+async def test_publishable_key_origin_check_accepts_allowed_native_app_id(
+    app: FastAPI, authed_client: AsyncClient
+) -> None:
+    path = _mount_key_probe(app)
+    project_id = await _create_project(authed_client)
+    created = await authed_client.post(
+        f"/v1/projects/{project_id}/api-keys",
+        json={
+            "type": "publishable",
+            "allowed_origins": [
+                {"type": "website", "value": "https://shop.example"},
+                {"type": "app", "value": "com.example.app"},
+            ],
+        },
+    )
+    assert created.status_code == 201
+    key = {"X-API-Key": created.json()["key"]}
+
+    allowed = await authed_client.get(path, headers={**key, "X-App-Id": "com.example.app"})
+    assert allowed.status_code == 200
+    assert allowed.json()["project_id"] == project_id
+
+    for headers in ({}, {"X-App-Id": "com.example.other"}, {"Origin": "https://evil.example"}):
+        response = await authed_client.get(path, headers={**key, **headers})
+        assert response.status_code == 403

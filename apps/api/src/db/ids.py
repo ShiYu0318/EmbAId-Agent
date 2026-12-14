@@ -52,10 +52,6 @@ def flagged_question_id() -> str:
     return generate_id("gap")
 
 
-def cache_entry_id() -> str:
-    return generate_id("cache")
-
-
 def webhook_id() -> str:
     return generate_id("wh")
 

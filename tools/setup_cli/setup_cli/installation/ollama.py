@@ -35,6 +35,7 @@ _PULL_IDLE_TIMEOUT = 120.0
 _PULL_DEADLINE = 6 * 60 * 60.0
 _PULL_CANCEL_POLL = 0.1
 _PULL_READER_JOIN = 2.0
+_PULL_READER_SHUTDOWN_GRACE = 0.5
 _PROGRESS_INTERVAL = 1.0
 _EMBED_TIMEOUT = 30.0
 
@@ -367,13 +368,16 @@ class OllamaHTTPClient:
                     owned_socket.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-            reader.join(timeout=_PULL_READER_JOIN)
+            reader.join(timeout=_PULL_READER_SHUTDOWN_GRACE)
             if reader.is_alive():
+                # Windows may not wake a blocked recv on shutdown, and close() is deferred
+                # while the response still holds a makefile reference to the socket, so
+                # close the underlying handle directly to abort the read.
                 try:
-                    owned_socket.close()
+                    socket.close(owned_socket.detach())
                 except OSError:
                     pass
-                reader.join(timeout=1.0)
+                reader.join(timeout=_PULL_READER_JOIN)
             reader_stopped = not reader.is_alive()
         if not reader_stopped:
             return "reader_cleanup_failed", False

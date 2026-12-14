@@ -9,7 +9,7 @@ from httpx import AsyncClient
 
 from src.db.models import Document
 from src.db.session import session_scope
-from src.ingestion import runtime, status
+from src.ingestion import jobs, runtime, status
 from src.providers.registry import ProviderNotConfiguredError
 from src.search.factory import set_search_backend
 from tests.fakes import FakeEmbeddings, FakeSearchBackend
@@ -384,6 +384,84 @@ async def test_upload_timeout_and_orphan_recovery(
     assert detail["failed_step"] is None
     assert "Retry ingestion" in detail["error"]
     assert "private-provider-token" not in detail["error"]
+
+
+async def test_stale_job_cannot_write_after_its_claim_is_taken_over(
+    authed_client: AsyncClient,
+    ingestion_env: FakeSearchBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id = await _project(authed_client)
+    upload = await authed_client.post(
+        f"/v1/projects/{project_id}/documents/upload",
+        files={"file": ("guide.txt", b"Readable source", "text/plain")},
+    )
+    document_id = upload.json()["document_id"]
+
+    storage = runtime.storage({})
+    read = storage.get
+    gates = [asyncio.Event(), asyncio.Event()]
+    entered = [asyncio.Event(), asyncio.Event()]
+    calls = 0
+
+    async def gated_get(key: str) -> bytes:
+        nonlocal calls
+        index = calls
+        calls += 1
+        entered[index].set()
+        await gates[index].wait()
+        return await read(key)
+
+    monkeypatch.setattr(storage, "get", gated_get)
+    # Both claims land on the same deadline, which a timestamp-based lease cannot tell apart.
+    same_tick = datetime.now(UTC) + timedelta(minutes=5)
+    monkeypatch.setattr(status, "deadline", lambda: same_tick)
+
+    stale = asyncio.create_task(jobs.ingest_document({}, document_id, True))
+    current: asyncio.Task[dict[str, object]] | None = None
+    try:
+        async with asyncio.timeout(10):
+            await entered[0].wait()
+            async with session_scope() as session:
+                document = await session.get(Document, document_id)
+                assert document is not None
+                stale_lease = document.ingestion_lease
+                document.ingestion_deadline = datetime.now(UTC) - timedelta(minutes=1)
+            await status.recover_stale_jobs()
+
+            current = asyncio.create_task(jobs.ingest_document({}, document_id, True))
+            await entered[1].wait()
+            async with session_scope() as session:
+                document = await session.get(Document, document_id)
+                assert document is not None
+                assert document.status == "processing"
+                assert document.ingestion_lease not in (None, stale_lease)
+                # SQLite returns naive datetimes; both claims still share the same deadline.
+                assert document.ingestion_deadline.replace(tzinfo=UTC) == same_tick
+
+            gates[0].set()
+            outcome = await stale
+            assert outcome["status"] == "failed"
+            async with session_scope() as session:
+                document = await session.get(Document, document_id)
+                assert document is not None
+                assert (document.status, document.ingestion_step, document.error) == (
+                    "processing",
+                    "fetch",
+                    None,
+                )
+
+            gates[1].set()
+            assert (await current)["status"] == "ready"
+            async with session_scope() as session:
+                document = await session.get(Document, document_id)
+                assert document is not None
+                assert document.status == "ready"
+                assert (document.ingestion_lease, document.ingestion_deadline) == (None, None)
+    finally:
+        for gate in gates:
+            gate.set()
+        await asyncio.gather(stale, *([current] if current else []), return_exceptions=True)
 
 
 @pytest.mark.parametrize(
