@@ -267,8 +267,10 @@ retrieves as usual. The trace records the decision in `route` and `route_method`
 **Adaptive retrieval (opt-in).** With `ADAPTIVE_RETRIEVAL_ENABLED=true`, a question whose best passage
 is below the confidence threshold gets another round instead of an immediate refusal. The chat model
 writes one different search query (or replies `NONE` when no query would help), the agent retrieves
-again, pools the new candidates with the earlier ones, and reranks the pool twice: against the
-visitor's question and against the reformulated query. A passage may count with its score for the
+again, pools the new candidates with the earlier ones, and scores the pool against the visitor's
+question and against the reformulated query. A passage's score against the question is computed once
+and reused, so each round reranks only its new candidates against the question, and only the passages
+still relevant to the question against the reformulated query. A passage may count with its score for the
 reformulated query (which rescues badly worded questions) only while it still scores at least half the
 threshold against the visitor's question, so a query that drifts off-topic cannot carry unrelated
 passages through the gate. The code, not the model,
@@ -948,7 +950,7 @@ values live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `QUERY_ROUTING_ENABLED` | Answer small talk (greetings, thanks, reactions) without retrieval or a knowledge-gap entry. Off by default; see [the agent loop](#the-agent-loop). |
 | `QUERY_ROUTING_MODEL_CHECK` | With routing on, ask the chat model about short messages the phrase rules don't recognise (one small call each). `false` keeps routing to the free rules only. |
 | `ADAPTIVE_RETRIEVAL_ENABLED` | When the first round is below the threshold, retrieve again with a model-reformulated query before declining. Off by default; see [the agent loop](#the-agent-loop). |
-| `MAX_RETRIEVAL_ROUNDS` | Retrieval rounds per question with adaptive retrieval on, counting the first (default 2, capped at 3). Each extra round costs one small model call, an embedding, a search and a rerank. |
+| `MAX_RETRIEVAL_ROUNDS` | Retrieval rounds per question with adaptive retrieval on, counting the first (default 2, capped at 3). Each extra round costs one small model call, an embedding, a search, a rerank of the round's new candidates against the question and a rerank of the passages still relevant to the question against the new query. |
 | `RERANK_ENABLED` | Cross-encoder reranking. Requires the `rerank` extra; skipped without it. |
 | `RERANK_MODEL` | Cross-encoder used for reranking (multilingual by default). |
 | `RERANK_MIN_SCORE` | `0` keeps every retrieved passage. Above `0`, reranked passages scoring below it are left out of the prompt and the citations, so an answer drawn from one page cites that page instead of the whole top-k. The best passage is always kept, so the confidence gate still decides whether to answer. Has no effect without reranking. |

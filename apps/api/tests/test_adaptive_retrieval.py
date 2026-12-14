@@ -48,6 +48,8 @@ class Scenario:
         self.backend = search
         self.ids: dict[str, tuple[str, str]] = {}
         self.rerank_queries: list[str] = []
+        # (query, passages) for every rerank call, to check which pairs were scored.
+        self.rerank_calls: list[tuple[str, list[str]]] = []
         # Rerank score for (query, passage); by default only the whistle passage is relevant.
         self.score: Callable[[str, str], float] = lambda query, content: (
             0.9 if "whistle" in content else 0.1
@@ -81,6 +83,7 @@ async def scenario(
         enabled: bool = True,
     ) -> list[RetrievedChunk]:
         setup.rerank_queries.append(query)
+        setup.rerank_calls.append((query, [chunk.content for chunk in chunks]))
         for chunk in chunks:
             chunk.score = chunk.rerank_score = setup.score(query, chunk.content)
         ranked = sorted(chunks, key=lambda chunk: chunk.score, reverse=True)
@@ -246,7 +249,9 @@ async def test_reformulated_query_cannot_pass_a_passage_unrelated_to_the_questio
 
     assert _stages(events)[-1] == "abstain"
     second = events["trace"][0]["rounds"][1]
-    assert second["query_confidence"] == pytest.approx(0.95)
+    # Below the floor, the passage is not even scored against the drifting query.
+    assert scenario.rerank_queries == [QUESTION]
+    assert second["query_confidence"] == 0.0
     assert second["confidence"] == pytest.approx(0.05)
     assert await _flag_count(project_id) == 1
 
@@ -416,6 +421,38 @@ async def test_retry_stage_is_reported_before_the_query_is_reformulated(
     assert (chunks, confidence) == ([], 0.1)
     assert "reformulate" in trace.timings_ms
     assert "retry" not in trace.timings_ms  # no round ran
+
+
+async def test_retry_rounds_rerank_only_new_and_eligible_passages(
+    authed_client: AsyncClient, scenario: Scenario, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Question scores are reused; only passages above the floor meet the new query."""
+    _settings(monkeypatch, ADAPTIVE_RETRIEVAL_ENABLED="true", MAX_RETRIEVAL_ROUNDS="3")
+    model = ReformulatingChatModel(["kite festival", "brass whistle"])
+    _use_model(monkeypatch, model)
+    _, key = await _seed(authed_client, scenario)
+    scenario.finds_strong_passage_when("whistle")
+    # The kite passage stays above the question floor (0.175) but below the threshold.
+    scenario.score = lambda query, content: 0.9 if "whistle" in content else 0.2
+
+    events = await _ask(authed_client, key)
+
+    assert scenario.rerank_calls == [
+        (QUESTION, [WEAK]),  # round 1
+        ("kite festival", [WEAK]),  # round 2: nothing new, the kite passage is eligible
+        (QUESTION, [STRONG]),  # round 3: only the new passage against the question
+        ("brass whistle", [STRONG, WEAK]),  # and both eligible passages against the query
+    ]
+    trace = events["trace"][0]
+    assert [entry["new_candidates"] for entry in trace["rounds"]] == [1, 0, 1]
+    assert [entry["confidence"] for entry in trace["rounds"]] == pytest.approx([0.2, 0.2, 0.9])
+    # The trace still ranks the whole pool by its score against the question.
+    assert [hit["chunk_id"] for hit in trace["reranked_hits"]] == [
+        scenario.ids["strong"][0],
+        scenario.ids["weak"][0],
+    ]
+    assert [hit["rerank_score"] for hit in trace["reranked_hits"]] == pytest.approx([0.9, 0.2])
+    assert _stages(events)[-1] == "compose"
 
 
 async def _stored_reply(authed_client: AsyncClient, events: dict[str, list[dict]]) -> dict:

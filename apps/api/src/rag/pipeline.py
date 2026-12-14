@@ -127,16 +127,23 @@ async def _retry_rounds(
     chunks: list[RetrievedChunk],
     confidence: float,
     max_rounds: int,
+    question_scores: dict[str, float] | None = None,
 ) -> tuple[list[RetrievedChunk], float]:
     """Retrieve again with reformulated queries while the evidence stays below the threshold.
 
     The code decides whether another round runs; the model only writes the query. Every
-    round's candidates are pooled and reranked twice: against the visitor's question and
+    round's candidates are pooled and scored twice: against the visitor's question and
     against the reformulated query. A passage counts with the better of the two scores only
     if it is still relevant to the question (QUESTION_RELEVANCE_FLOOR); otherwise only its
     score against the question counts.
+
+    A passage's score against the question never changes, so it is reranked once and kept in
+    ``question_scores`` (chunk id -> rerank score, seeded with round 1's): each round reranks
+    only the new candidates against the question, and only the passages above the floor, the
+    ones that may use it, against the reformulated query.
     """
     settings = get_settings()
+    question_scores = {} if question_scores is None else question_scores
     tried = [rewritten]
     round_number = 1
     while confidence < project.confidence_threshold and round_number < max_rounds:
@@ -177,28 +184,52 @@ async def _retry_rounds(
             key=lambda chunk: chunk.score,
             reverse=True,
         )
-        by_question = await rerank(
-            rewritten,
-            [replace(chunk) for chunk in merged],
-            round_trace,
-            model_name=settings.rerank_model,
-            enabled=settings.rerank_enabled,
-        )
-        query_trace = RetrievalTrace(original_query=trace.original_query)
-        by_query = await rerank(
-            query,
-            [replace(chunk) for chunk in merged],
-            query_trace,
-            model_name=settings.rerank_model,
-            enabled=settings.rerank_enabled,
-        )
-        if "rerank" in query_trace.timings_ms:
-            round_trace.timings_ms["rerank_query"] = query_trace.timings_ms["rerank"]
-        query_scores = {chunk.chunk_id: chunk.score for chunk in by_query}
-        question_confidence = max((chunk.score for chunk in by_question), default=0.0)
-        query_confidence = max(query_scores.values(), default=0.0)
+        unscored = [chunk for chunk in merged if chunk.chunk_id not in question_scores]
+        if unscored:
+            for chunk in await rerank(
+                rewritten,
+                [replace(chunk) for chunk in unscored],
+                round_trace,
+                model_name=settings.rerank_model,
+                enabled=settings.rerank_enabled,
+            ):
+                if chunk.rerank_score is not None:
+                    question_scores[chunk.chunk_id] = chunk.rerank_score
+        # Passages the reranker could not score keep their fused score, as rerank() leaves
+        # them when it is off or unavailable.
+        for chunk in merged:
+            if chunk.chunk_id in question_scores:
+                chunk.score = chunk.rerank_score = question_scores[chunk.chunk_id]
+        by_question = sorted(merged, key=lambda chunk: chunk.score, reverse=True)
+        if question_scores:
+            round_trace.reranked_hits = [
+                {
+                    "chunk_id": chunk.chunk_id,
+                    "document_id": chunk.document_id,
+                    "rerank_score": chunk.rerank_score,
+                }
+                for chunk in by_question
+            ]
 
         floor = project.confidence_threshold * QUESTION_RELEVANCE_FLOOR
+        eligible = [replace(chunk) for chunk in by_question if chunk.score >= floor]
+        query_scores: dict[str, float] = {}
+        if eligible:
+            query_trace = RetrievalTrace(original_query=trace.original_query)
+            by_query = await rerank(
+                query,
+                eligible,
+                query_trace,
+                model_name=settings.rerank_model,
+                enabled=settings.rerank_enabled,
+            )
+            if "rerank" in query_trace.timings_ms:
+                round_trace.timings_ms["rerank_query"] = query_trace.timings_ms["rerank"]
+            query_scores = {chunk.chunk_id: chunk.score for chunk in by_query}
+        question_confidence = max((chunk.score for chunk in by_question), default=0.0)
+        # Best score against the reformulated query among the passages allowed to use it.
+        query_confidence = max(query_scores.values(), default=0.0)
+
         for chunk in by_question:
             query_score = query_scores.get(chunk.chunk_id, 0.0)
             if chunk.score >= floor and query_score > chunk.score:
@@ -374,6 +405,10 @@ async def prepare(
         model_name=settings.rerank_model,
         enabled=settings.rerank_enabled,
     )
+    # Scores against the question, reused by the retry rounds instead of reranking again.
+    question_scores = {
+        chunk.chunk_id: chunk.rerank_score for chunk in chunks if chunk.rerank_score is not None
+    }
     chunks = drop_weak_passages(chunks[: settings.retrieval_top_k], settings.rerank_min_score)
 
     confidence = max((chunk.score for chunk in chunks), default=0.0)
@@ -403,6 +438,7 @@ async def prepare(
             chunks=chunks,
             confidence=confidence,
             max_rounds=max_rounds,
+            question_scores=question_scores,
         )
         trace.confidence_score = confidence
 
