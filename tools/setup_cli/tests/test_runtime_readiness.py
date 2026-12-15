@@ -310,6 +310,29 @@ class RuntimeReadinessTests(unittest.TestCase):
         self.assertEqual(states["ollama.chat_model"], RequirementState.ERROR)
         dimension.assert_not_called()
 
+    def test_configuration_and_chat_model_errors_skip_embedding_probe(self):
+        for check_id in ("config.provider", "ollama.chat_model"):
+            with self.subTest(check_id=check_id):
+                checks = _checks()
+                index = next(
+                    i for i, item in enumerate(checks) if item.check_id == check_id
+                )
+                checks[index] = replace(checks[index], status=Status.ERROR)
+                dimension = Mock(return_value=768)
+                report = self.evaluate(
+                    diagnostics=lambda *_args, selected_checks=checks, **_kwargs: (
+                        {
+                            "operating_system": "Darwin",
+                            "architecture": "arm64",
+                            "supported": True,
+                        },
+                        selected_checks,
+                    ),
+                    dimension_probe=dimension,
+                )
+                self.assertEqual(report.readiness, InstallationReadiness.ERROR)
+                dimension.assert_not_called()
+
     def test_tool_missing_is_not_ready_but_probe_failure_is_error_or_unverified(self):
         missing = self.evaluate(
             {"tool.node": Status.FAIL},

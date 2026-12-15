@@ -17,7 +17,7 @@ from setup_cli.installation.configuration import ConfigState, ConfigurationManag
 from setup_cli.installation.context import ExecutionContext
 from setup_cli.installation.macos import inspect_widget_artifact
 from setup_cli.installation.ollama import OllamaHTTPClient, OllamaResponse
-from setup_cli.installation.planner import CHECK_IDS
+from setup_cli.installation.planner import CHECK_IDS, ConfigurationFacts
 from setup_cli.providers.ollama import canonical_model_name
 from setup_cli.runtime.models import InstallationReadiness
 
@@ -61,6 +61,7 @@ class InstallationReadinessReport:
     requirements: tuple[RequirementResult, ...]
     doctor_checks: tuple[CheckResult, ...] = field(default=(), repr=False)
     execution_context: ExecutionContext | None = field(default=None, repr=False)
+    configuration_facts: ConfigurationFacts | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.readiness, InstallationReadiness):
@@ -84,6 +85,10 @@ class InstallationReadinessReport:
             self.execution_context, ExecutionContext
         ):
             raise TypeError("execution_context must be an ExecutionContext or None")
+        if self.configuration_facts is not None and not isinstance(
+            self.configuration_facts, ConfigurationFacts
+        ):
+            raise TypeError("configuration_facts must be ConfigurationFacts or None")
         if _aggregate(self.requirements) != self.readiness:
             raise ValueError("readiness must agree with the structured requirements")
 
@@ -241,6 +246,7 @@ def _make_report(
     states: dict[str, RequirementState],
     context: ExecutionContext | None,
     doctor_checks: tuple[CheckResult, ...] = (),
+    configuration_facts: ConfigurationFacts | None = None,
 ) -> InstallationReadinessReport:
     requirement_for_check = {value: key for key, value in DOCTOR_REQUIREMENTS.items()}
     results = tuple(
@@ -255,7 +261,7 @@ def _make_report(
         for requirement_id in sorted(REQUIRED_REQUIREMENT_IDS)
     )
     return InstallationReadinessReport(
-        _aggregate(results), results, doctor_checks, context
+        _aggregate(results), results, doctor_checks, context, configuration_facts
     )
 
 
@@ -525,6 +531,13 @@ def evaluate_installation_readiness(
             and states.get("ollama.models_available") == RequirementState.SATISFIED
             and states.get("ollama.embedding_model") == RequirementState.SATISFIED
             and states.get("ollama.installed") == RequirementState.SATISFIED
+            and states.get("ollama.service") != RequirementState.ERROR
+            and states.get("ollama.chat_model") != RequirementState.ERROR
+            and all(
+                value != RequirementState.ERROR
+                for key, value in states.items()
+                if key.startswith("configuration.")
+            )
             and states.get("ollama.embedding_dimension") != RequirementState.ERROR
         )
         if (
@@ -551,7 +564,8 @@ def evaluate_installation_readiness(
             except Exception:  # noqa: BLE001
                 states["ollama.embedding_dimension"] = RequirementState.ERROR
         else:
-            states["ollama.embedding_dimension"] = RequirementState.UNVERIFIED
+            if states.get("ollama.embedding_dimension") != RequirementState.ERROR:
+                states["ollama.embedding_dimension"] = RequirementState.UNVERIFIED
     else:
         for requirement_id in (
             "ollama.models_available",
@@ -562,4 +576,9 @@ def evaluate_installation_readiness(
             if states.get(requirement_id) != RequirementState.ERROR:
                 states[requirement_id] = RequirementState.UNVERIFIED
 
-    return _make_report(states, context, checks)
+    return _make_report(
+        states,
+        context,
+        checks,
+        facts if isinstance(facts, ConfigurationFacts) else None,
+    )

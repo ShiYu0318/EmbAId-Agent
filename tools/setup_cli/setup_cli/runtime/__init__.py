@@ -17,6 +17,17 @@ from setup_cli.runtime.models import (
     ServiceSpec,
     ServiceState,
 )
+from setup_cli.runtime.preflight import (
+    EndpointEvidence,
+    ExecutableState,
+    PortState,
+    PreflightBlocker,
+    RuntimePreflightMode,
+    RuntimePreflightResult,
+    RuntimeServicePlan,
+    evaluate_runtime_preflight,
+    revalidate_runtime_preflight,
+)
 from setup_cli.runtime.readiness import (
     DOCTOR_REQUIREMENTS,
     REQUIRED_REQUIREMENT_IDS,
@@ -35,16 +46,23 @@ from setup_cli.runtime.setup_integration import (
 __all__ = [
     "DOCTOR_REQUIREMENTS",
     "REQUIRED_REQUIREMENT_IDS",
+    "EndpointEvidence",
+    "ExecutableState",
     "InstallationReadiness",
     "InstallationReadinessReport",
+    "PortState",
+    "PreflightBlocker",
     "ProcessIdentityEvidence",
     "RequirementResult",
     "RequirementState",
     "RuntimeAdapter",
     "RuntimeExitCode",
+    "RuntimePreflightMode",
+    "RuntimePreflightResult",
     "RuntimeProgressEvent",
     "RuntimeProgressKind",
     "RuntimeResult",
+    "RuntimeServicePlan",
     "RuntimeSessionStatus",
     "ServiceHandle",
     "ServiceId",
@@ -58,4 +76,6 @@ __all__ = [
     "SetupIntegrationStatus",
     "enter_setup_wizard",
     "evaluate_installation_readiness",
+    "evaluate_runtime_preflight",
+    "revalidate_runtime_preflight",
 ]
