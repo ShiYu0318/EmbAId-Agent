@@ -17,6 +17,7 @@ POSIX_LINUX_BOOTSTRAP_AVAILABLE = (
 )
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = REPOSITORY_ROOT / "tools" / "setup_cli" / "setup.sh"
+BOOTSTRAP_SCRIPT = REPOSITORY_ROOT / "tools" / "setup_cli" / "bootstrap.sh"
 
 
 def _make_repo(root: Path) -> None:
@@ -51,6 +52,9 @@ def _make_repo(root: Path) -> None:
     (root / "tools/setup_cli/setup.sh").write_text(
         SCRIPT.read_text(encoding="utf-8"), encoding="utf-8"
     )
+    (root / "tools/setup_cli/bootstrap.sh").write_text(
+        BOOTSTRAP_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8"
+    )
 
 
 def _patch_linux_host(
@@ -82,24 +86,30 @@ def _patch_linux_host(
     proc_version_file = meta_dir / "proc-version"
     proc_version_file.write_text(proc_version, encoding="utf-8")
 
-    script = root / "tools/setup_cli/setup.sh"
+    script = root / "tools/setup_cli/bootstrap.sh"
     source = script.read_text(encoding="utf-8")
-    source = source.replace("/usr/bin/uname", shlex.quote(str(fake_uname)))
-    source = source.replace(
-        'LINUX_OS_RELEASE_PATH="/etc/os-release"',
-        f"LINUX_OS_RELEASE_PATH={shlex.quote(str(os_release_file))}",
+    substitutions = (
+        ("/usr/bin/uname", shlex.quote(str(fake_uname))),
+        (
+            'LINUX_OS_RELEASE_PATH="/etc/os-release"',
+            f"LINUX_OS_RELEASE_PATH={shlex.quote(str(os_release_file))}",
+        ),
+        (
+            'LINUX_PROC_VERSION_PATH="/proc/version"',
+            f"LINUX_PROC_VERSION_PATH={shlex.quote(str(proc_version_file))}",
+        ),
     )
-    source = source.replace(
-        'LINUX_PROC_VERSION_PATH="/proc/version"',
-        f"LINUX_PROC_VERSION_PATH={shlex.quote(str(proc_version_file))}",
-    )
+    for original, replacement in substitutions:
+        if original not in source:
+            raise AssertionError(f"Linux bootstrap fixture substitution missed: {original}")
+        source = source.replace(original, replacement)
     if isolate_path_dir is not None:
-        source = source.replace(
-            "for path_entry in /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
-            f"for path_entry in {shlex.quote(str(isolate_path_dir))}; do",
-        )
+        original = "for path_entry in /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do"
+        if original not in source:
+            raise AssertionError("Linux PATH fixture substitution missed")
+        source = source.replace(original, f"for path_entry in {shlex.quote(str(isolate_path_dir))}; do")
     script.write_text(source, encoding="utf-8")
-    return script
+    return root / "tools/setup_cli/setup.sh"
 
 
 @unittest.skipUnless(POSIX_LINUX_BOOTSTRAP_AVAILABLE, "Requires native Linux bash")
@@ -116,6 +126,27 @@ class LinuxBootstrapScriptTests(unittest.TestCase):
         self.assertIn("Debian 12/13", proc.stdout)
         self.assertIn("Ubuntu 22.04/24.04 LTS", proc.stdout)
         self.assertIn("sudo", proc.stdout)
+
+    def test_linux_launcher_is_rejected_without_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "repo"
+            _make_repo(root)
+            _patch_linux_host(root)
+            bootstrap = root / "tools/setup_cli/bootstrap.sh"
+            proc = subprocess.run(
+                ["/bin/bash", str(bootstrap), "launcher", "--lang", "en"],
+                cwd=base,
+                env={"PATH": "/usr/bin:/bin", "HOME": str(base)},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertIn("Interactive Launcher supports macOS Apple Silicon only", proc.stderr)
+            self.assertFalse((root / ".setup").exists())
+            self.assertNotIn("Downloading pinned uv", proc.stdout)
 
     def test_supported_linux_distros_pass_dry_run_preflight(self) -> None:
         for distro_id, version_id in (
@@ -377,13 +408,16 @@ class LinuxBootstrapScriptTests(unittest.TestCase):
             # Expose current host >=3.13 base python in fake_bin
             (fake_bin / "python3.13").symlink_to(base_py)
             script = _patch_linux_host(root, isolate_path_dir=fake_bin)
-            source = script.read_text(encoding="utf-8")
+            implementation = root / "tools/setup_cli/bootstrap.sh"
+            source = implementation.read_text(encoding="utf-8")
+            original_checksum = 'LINUX_UV_BOOTSTRAP_SHA256="f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"'
+            if original_checksum not in source or "/usr/bin/curl" not in source:
+                raise AssertionError("Linux checksum/download fixture substitution missed")
             source = source.replace(
-                'LINUX_UV_BOOTSTRAP_SHA256="f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"',
-                f'LINUX_UV_BOOTSTRAP_SHA256="{checksum}"',
+                original_checksum, f'LINUX_UV_BOOTSTRAP_SHA256="{checksum}"'
             )
             source = source.replace("/usr/bin/curl", shlex.quote(str(fake_curl)))
-            script.write_text(source, encoding="utf-8")
+            implementation.write_text(source, encoding="utf-8")
 
             master, slave = pty.openpty()
             try:
@@ -460,10 +494,12 @@ class LinuxBootstrapScriptTests(unittest.TestCase):
             base_py = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
             (fake_bin / "python3.13").symlink_to(base_py)
             script = _patch_linux_host(root, isolate_path_dir=fake_bin)
-            source = script.read_text(encoding="utf-8").replace(
-                "/usr/bin/curl", shlex.quote(str(fake_curl))
-            )
-            script.write_text(source, encoding="utf-8")
+            implementation = root / "tools/setup_cli/bootstrap.sh"
+            source = implementation.read_text(encoding="utf-8")
+            if "/usr/bin/curl" not in source:
+                raise AssertionError("Linux fake download substitution missed")
+            source = source.replace("/usr/bin/curl", shlex.quote(str(fake_curl)))
+            implementation.write_text(source, encoding="utf-8")
 
             master, slave = pty.openpty()
             try:

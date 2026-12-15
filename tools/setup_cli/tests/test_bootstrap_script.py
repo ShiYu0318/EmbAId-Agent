@@ -46,8 +46,10 @@ def macos_bootstrap_contract(test):
         "Bootstrap install integration relies on macOS ARM64 preflight and BSD stat identity semantics",
     )(test)
 
+
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = REPOSITORY_ROOT / "tools" / "setup_cli" / "setup.sh"
+BOOTSTRAP_SCRIPT = REPOSITORY_ROOT / "tools" / "setup_cli" / "bootstrap.sh"
 BASE_PYTHON = Path(getattr(sys, "_base_executable", sys.executable))
 
 
@@ -651,14 +653,16 @@ class BootstrapScriptTests(unittest.TestCase):
                 os.fstat(closed[0])
 
     def test_bash_syntax_is_valid(self):
-        result = subprocess.run(
-            ["/bin/bash", "-n", str(SCRIPT)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        for script in (SCRIPT, BOOTSTRAP_SCRIPT):
+            with self.subTest(script=script.name):
+                result = subprocess.run(
+                    ["/bin/bash", "-n", str(script)],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_help_is_safe_from_unrelated_working_directory(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap caller ") as temporary:
@@ -804,20 +808,227 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("--dry-run", result.stdout)
 
+    def test_public_setup_help_retains_existing_option_contract(self):
+        result = subprocess.run(
+            ["/bin/bash", str(SCRIPT), "--help"],
+            cwd=REPOSITORY_ROOT.parent,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for option in ("--lang", "--mode", "--dry-run", "--verbose", "--help"):
+            with self.subTest(option=option):
+                self.assertIn(option, result.stdout)
+
+    def test_public_setup_wrapper_anchors_repository_from_its_own_location(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap wrapper repo ") as temp:
+            base = Path(temp)
+            root = base / "repo space;$(touch PWNED) 非ASCII"
+            self._make_repository(root)
+            wrapper = root / "tools/setup_cli/setup.sh"
+            self._platform_script(root, "Darwin", "arm64")
+            wrapper.write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+            caller = base / "unrelated caller cwd"
+            caller.mkdir()
+            result = subprocess.run(
+                ["/bin/bash", str(wrapper), "--dry-run"],
+                cwd=caller,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 2, output)
+            self.assertTrue(
+                "Repository: Validated" in output
+                or "Repository: Structure checked" in output,
+                output,
+            )
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+            self.assertFalse(base.joinpath("PWNED").exists())
+
+    def test_internal_dispatch_rejects_unknown_targets_and_injection(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap target reject ") as temp:
+            cwd = Path(temp)
+            root = cwd / "repo"
+            self._make_repository(root)
+            bootstrap = root / "tools/setup_cli/bootstrap.sh"
+            marker = cwd / "injected-command-ran"
+            for args in (
+                [f"launcher; touch {shlex.quote(str(marker))}"],
+                ["--target", "setup_cli.launcher"],
+                ["python:os.system('touch marker')"],
+            ):
+                with self.subTest(args=args):
+                    result = subprocess.run(
+                        ["/bin/bash", str(bootstrap), *args],
+                        cwd=cwd,
+                        env={**os.environ, "EMBAID_BOOTSTRAP_TARGET": "launcher"},
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        result.returncode, 2, result.stdout + result.stderr
+                    )
+                    self.assertFalse(marker.exists())
+                    self.assertFalse((root / ".setup").exists())
+                    self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
+            public_result = subprocess.run(
+                [
+                    "/bin/bash",
+                    str(root / "tools/setup_cli/setup.sh"),
+                    "--target",
+                    "setup_cli.launcher",
+                ],
+                cwd=cwd,
+                env={**os.environ, "EMBAID_BOOTSTRAP_TARGET": "launcher"},
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(
+                public_result.returncode, 2, public_result.stdout + public_result.stderr
+            )
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+            self.assertFalse(marker.exists())
+
+    def test_public_wrapper_fails_closed_for_missing_or_symlink_bootstrap(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap wrapper trust ") as temp:
+            root = Path(temp) / "repo"
+            self._make_repository(root)
+            wrapper = root / "tools/setup_cli/setup.sh"
+            bootstrap = root / "tools/setup_cli/bootstrap.sh"
+            bootstrap.unlink()
+            for case in ("missing", "symlink"):
+                with self.subTest(case=case):
+                    if case == "symlink":
+                        bootstrap.symlink_to(root / "package.json")
+                    result = subprocess.run(
+                        ["/bin/bash", str(wrapper), "--help"],
+                        cwd=temp,
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    self.assertEqual(
+                        result.returncode, 1, result.stdout + result.stderr
+                    )
+                    self.assertIn(
+                        "Shared Bootstrap is missing or unsafe", result.stderr
+                    )
+                    self.assertFalse((root / ".setup").exists())
+                    self.assertFalse((root / "tools/setup_cli/.venv").exists())
+                    if case == "symlink":
+                        bootstrap.unlink()
+
+    def test_internal_target_help_is_target_specific_and_side_effect_free(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap target help ") as temp:
+            root = Path(temp) / "repo"
+            self._make_repository(root)
+            bootstrap = root / "tools/setup_cli/bootstrap.sh"
+            wizard = subprocess.run(
+                ["/bin/bash", str(bootstrap), "wizard", "--help"],
+                cwd=temp,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            launcher = subprocess.run(
+                ["/bin/bash", str(bootstrap), "launcher", "--help"],
+                cwd=temp,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            unknown = subprocess.run(
+                ["/bin/bash", str(bootstrap), "unknown", "--help"],
+                cwd=temp,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(wizard.returncode, 0, wizard.stdout + wizard.stderr)
+            self.assertIn("--mode quick|custom", wizard.stdout)
+            self.assertNotIn("--no-browser", wizard.stdout)
+            self.assertEqual(launcher.returncode, 0, launcher.stdout + launcher.stderr)
+            self.assertIn("--no-browser", launcher.stdout)
+            self.assertNotIn("--mode", launcher.stdout)
+            self.assertIn("does not provide a public Launcher command", launcher.stdout)
+            self.assertEqual(unknown.returncode, 2, unknown.stdout + unknown.stderr)
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
+    def test_missing_launcher_entry_fails_before_platform_or_mutation(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap launcher missing ") as temp:
+            root = Path(temp) / "repo"
+            self._make_repository(root)
+            result = subprocess.run(
+                ["/bin/bash", str(root / "tools/setup_cli/bootstrap.sh"), "launcher"],
+                cwd=temp,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 2, output)
+            self.assertIn("CLI entry is unavailable", output)
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
+    def test_linux_launcher_is_rejected_before_bootstrap_mutation(self):
+        with tempfile.TemporaryDirectory(prefix="bootstrap linux launcher ") as temp:
+            root = Path(temp) / "repo"
+            self._make_repository(root)
+            self._platform_script(root, "Linux", "x86_64")
+            result = subprocess.run(
+                [
+                    "/bin/bash",
+                    str(root / "tools/setup_cli/bootstrap.sh"),
+                    "launcher",
+                    "--lang",
+                    "en",
+                ],
+                cwd=temp,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 2, output)
+            self.assertIn("Interactive Launcher supports macOS Apple Silicon only", output)
+            self.assertNotIn("Downloading pinned uv", output)
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
     def test_help_output_failure_does_not_return_success(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap help output ") as temporary:
             root = Path(temporary) / "repo"
             self._make_repository(root)
-            source = (root / "tools/setup_cli/setup.sh").read_text(encoding="utf-8")
+            source = (root / "tools/setup_cli/bootstrap.sh").read_text(encoding="utf-8")
             failing_cat = root / "failing-cat"
             failing_cat.write_text("#!/bin/sh\nexit 23\n", encoding="utf-8")
             failing_cat.chmod(0o755)
-            script = root / "tools/setup_cli/setup.sh"
+            script = root / "tools/setup_cli/bootstrap.sh"
             script.write_text(
                 source.replace("/bin/cat", str(failing_cat)), encoding="utf-8"
             )
             result = subprocess.run(
-                ["/bin/bash", str(script), "--help"],
+                ["/bin/bash", str(script), "wizard", "--help"],
                 cwd=temporary,
                 capture_output=True,
                 text=True,
@@ -1066,6 +1277,99 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(self._tree_snapshot(root), before)
 
     @macos_bootstrap_contract
+    def test_target_source_change_during_authorization_blocks_preparation(self):
+        for change in ("remove", "symlink"):
+            with (
+                self.subTest(change=change),
+                tempfile.TemporaryDirectory(
+                    prefix="bootstrap target authorization "
+                ) as temporary,
+            ):
+                base, root, env, _ = self._authorization_prompt_fixture(Path(temporary))
+                target = root / "tools/setup_cli/setup_cli/wizard.py"
+                process, master = _start_tty_process(
+                    root / "tools/setup_cli/setup.sh", ["--mode", "quick"], env
+                )
+                output = bytearray()
+                deadline = time.monotonic() + 20
+
+                def wait_for(
+                    prompt: str,
+                    *,
+                    output=output,
+                    deadline=deadline,
+                    master=master,
+                    process=process,
+                ) -> None:
+                    needle = prompt.encode()
+                    while needle not in output:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                f"Bootstrap prompt did not appear: {prompt}"
+                            )
+                        readable, _, _ = select.select(
+                            [master], [], [], min(0.1, remaining)
+                        )
+                        if readable:
+                            try:
+                                chunk = os.read(master, 4096)
+                            except (BlockingIOError, OSError):
+                                break
+                            if not chunk:
+                                break
+                            output.extend(chunk)
+                        if process.poll() is not None:
+                            break
+                    if needle not in output:
+                        raise AssertionError(
+                            f"Bootstrap exited before prompt {prompt}: "
+                            + output.decode(errors="replace")
+                        )
+
+                try:
+                    wait_for("Approve this Bootstrap plan?")
+                    os.write(master, b"y\n")
+                    wait_for("Synchronize the locked CLI dependencies")
+                    if change == "remove":
+                        target.unlink()
+                    else:
+                        target.unlink()
+                        target.symlink_to(target.with_name("doctor.py"))
+                    os.write(master, b"y\n")
+                    while process.poll() is None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                "Bootstrap did not stop after target source changed"
+                            )
+                        readable, _, _ = select.select(
+                            [master], [], [], min(0.1, remaining)
+                        )
+                        if readable:
+                            try:
+                                chunk = os.read(master, 4096)
+                            except (BlockingIOError, OSError):
+                                break
+                            if not chunk:
+                                break
+                            output.extend(chunk)
+                    returncode = process.wait(timeout=2)
+                finally:
+                    try:
+                        _cleanup_test_group_preserving_error(process)
+                    finally:
+                        _close_tty_master(master)
+
+                self.assertEqual(returncode, 2, output.decode(errors="replace"))
+                self.assertIn("changed during authorization", output.decode())
+                uv_calls = base / "repo-uv-calls.txt"
+                calls = uv_calls.read_text(encoding="utf-8")
+                self.assertNotIn("python install 3.13", calls)
+                self.assertNotIn("sync --project", calls)
+                self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
+    @macos_bootstrap_contract
     def test_cli_venv_symlink_to_api_venv_is_rejected(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap venv ") as temporary:
             root = Path(temporary) / "repo"
@@ -1262,7 +1566,8 @@ class BootstrapScriptTests(unittest.TestCase):
         self, script: Path, fake_bin: Path, runner_bin: Path
     ) -> Path:
         """Control the production fixed-path fallback without changing production."""
-        source = script.read_text(encoding="utf-8")
+        bootstrap = script.with_name("bootstrap.sh")
+        source = bootstrap.read_text(encoding="utf-8")
         fixed_paths = (
             "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin "
             "/usr/sbin /sbin; do"
@@ -1285,7 +1590,7 @@ class BootstrapScriptTests(unittest.TestCase):
         isolated_paths = f"for path_entry in {shlex.quote(str(runner_bin))}; do"
         source = source.replace(fixed_paths, isolated_paths)
         self.assertEqual(source.count(isolated_paths), 1, "fixture isolation failed")
-        script.write_text(source, encoding="utf-8")
+        bootstrap.write_text(source, encoding="utf-8")
         return decoy_marker
 
     @macos_bootstrap_contract
@@ -1320,7 +1625,7 @@ class BootstrapScriptTests(unittest.TestCase):
     def test_existing_cli_handoff_does_not_require_uv_or_import_from_cwd(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap ready cli ") as temporary:
             base = Path(temporary)
-            root = base / "repo"
+            root = base / "repo space;$(touch PWNED) 非ASCII"
             self._make_repository(root)
             self._platform_script(root, "Darwin", "arm64")
             self._fake_uv(root)
@@ -1355,6 +1660,12 @@ class BootstrapScriptTests(unittest.TestCase):
                 "if __name__ == '__main__':\n    raise SystemExit(23)\n",
                 encoding="utf-8",
             )
+            (root / "tools/setup_cli/setup_cli/launcher.py").write_text(
+                '"""Test Launcher stub."""\n', encoding="utf-8"
+            )
+            (site / "setup_cli/launcher.py").write_text(
+                '"""Test Launcher stub."""\n', encoding="utf-8"
+            )
             fake_bin = base / "fake-bin"
             fake_bin.mkdir()
             uv_log = base / "uv-should-not-run.txt"
@@ -1367,6 +1678,7 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             fake_uv.chmod(0o755)
             log = base / "handoff.txt"
+            launcher_log = base / "launcher-argv.txt"
             fake_python = venv_path / "bin/python"
             fake_python.unlink()
             fake_python.write_text(
@@ -1378,6 +1690,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 "  *'from setup_cli.installation.bootstrap'*) echo ready ;;\n"
                 "  *'from setup_cli.wizard_orchestrator'*) echo valid:synthetic ;;\n"
                 f'  *\'-m setup_cli.wizard\'*) printf \'%s\\nPATH=%s\\nBASE=%s\\nIDENTITY=%s\\n\' "$*" "$PATH" "$EMBAID_SETUP_API_BASE_PYTHON" "$EMBAID_SETUP_API_BASE_PYTHON_IDENTITY" > \'{log}\'; exit 23 ;;\n'
+                f"  *'-m setup_cli.launcher'*) printf '%s\\n' \"$@\" > '{launcher_log}'; exit 24 ;;\n"
                 "  *) exit 91 ;;\n"
                 "esac\n",
                 encoding="utf-8",
@@ -1400,6 +1713,7 @@ class BootstrapScriptTests(unittest.TestCase):
                     **os.environ,
                     "PATH": f"{fake_bin}:/usr/bin:/bin",
                     "PYTHONPATH": str(malicious_cwd),
+                    "EMBAID_BOOTSTRAP_TARGET": "launcher",
                 },
                 capture_output=True,
                 text=True,
@@ -1418,6 +1732,47 @@ class BootstrapScriptTests(unittest.TestCase):
             ]
             self.assertEqual(len(identity_lines), 2)
             self.assertFalse(uv_log.exists())
+
+            launcher_result = subprocess.run(
+                [
+                    "/bin/bash",
+                    str(root / "tools/setup_cli/bootstrap.sh"),
+                    "launcher",
+                    "--no-browser",
+                    "--lang",
+                    "zh-TW",
+                ],
+                cwd=malicious_cwd,
+                env={
+                    **os.environ,
+                    "PATH": f"{fake_bin}:/usr/bin:/bin",
+                    "PYTHONPATH": str(malicious_cwd),
+                },
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(
+                launcher_result.returncode,
+                24,
+                launcher_result.stdout + launcher_result.stderr,
+            )
+            self.assertEqual(
+                launcher_log.read_text(encoding="utf-8").splitlines(),
+                [
+                    "-I",
+                    "-B",
+                    "-m",
+                    "setup_cli.launcher",
+                    "--root",
+                    str(root.resolve()),
+                    "--no-browser",
+                    "--lang",
+                    "zh-TW",
+                ],
+            )
+            self.assertFalse(base.joinpath("PWNED").exists())
 
     @macos_bootstrap_contract
     def test_existing_cli_handoff_uses_verified_apple_runtime_and_identity(self):
@@ -1527,8 +1882,9 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             cli_python.chmod(0o755)
             script = root / "tools/setup_cli/setup.sh"
-            script.write_text(
-                script.read_text(encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(
+                script.with_name("bootstrap.sh")
+                .read_text(encoding="utf-8")
                 .replace(
                     'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
                     f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
@@ -1715,12 +2071,12 @@ class BootstrapScriptTests(unittest.TestCase):
             # API defaults with an absent user .env in a clean environment.
             (root / "apps/api/.env").unlink()
             script_path = root / "tools/setup_cli/setup.sh"
-            script = script_path.read_text(encoding="utf-8")
+            script = script_path.with_name("bootstrap.sh").read_text(encoding="utf-8")
             script = script.replace(
                 "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
                 "for path_entry in /usr/bin /bin /usr/sbin /sbin; do",
             )
-            script_path.write_text(script, encoding="utf-8")
+            script_path.with_name("bootstrap.sh").write_text(script, encoding="utf-8")
             clean_before = self._tree_snapshot(root)
             clean_environment = {
                 key: value
@@ -1865,7 +2221,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self._make_repository(root)
             self._platform_script(root, "Darwin", "arm64")
             script = root / "tools/setup_cli/setup.sh"
-            source = script.read_text(encoding="utf-8")
+            source = script.with_name("bootstrap.sh").read_text(encoding="utf-8")
             source = source.replace(
                 "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
                 "for path_entry in /usr/bin /bin /usr/sbin /sbin; do",
@@ -1873,7 +2229,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 "for name in python3.13 python3; do",
                 "for name in unavailable-python; do",
             )
-            script.write_text(source, encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(source, encoding="utf-8")
             uv = root / ".setup/bootstrap-uv/uv"
             uv.parent.mkdir(parents=True)
             started = base / "python-install-started"
@@ -1941,8 +2297,10 @@ class BootstrapScriptTests(unittest.TestCase):
             self._make_repository(root)
             self._platform_script(root, "Darwin", "arm64")
             script = root / "tools/setup_cli/setup.sh"
-            source = script.read_text(encoding="utf-8").replace(
-                "/usr/bin/curl", shlex.quote(str(base / "controlled-curl"))
+            source = (
+                script.with_name("bootstrap.sh")
+                .read_text(encoding="utf-8")
+                .replace("/usr/bin/curl", shlex.quote(str(base / "controlled-curl")))
             )
             started = base / "curl-started"
             stopped = base / "curl-stopped"
@@ -1982,7 +2340,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
                 "for path_entry in /usr/bin /bin /usr/sbin /sbin; do",
             )
-            script.write_text(source, encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(source, encoding="utf-8")
             home = base / "home"
             home.mkdir()
             result = self._run_tty_until_file(
@@ -2022,7 +2380,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self._make_repository(root)
             self._platform_script(root, "Darwin", "arm64")
             script = root / "tools/setup_cli/setup.sh"
-            source = script.read_text(encoding="utf-8")
+            source = script.with_name("bootstrap.sh").read_text(encoding="utf-8")
             source = source.replace(
                 "/usr/bin/curl", shlex.quote(str(base / "controlled-curl"))
             ).replace(
@@ -2045,7 +2403,7 @@ class BootstrapScriptTests(unittest.TestCase):
             fake_stat.chmod(0o700)
             self.assertIn("/usr/bin/stat", source)
             source = source.replace("/usr/bin/stat", shlex.quote(str(fake_stat)))
-            script.write_text(source, encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(source, encoding="utf-8")
             fake_bin = base / "fake-bin"
             fake_bin.mkdir()
             fake_python = base / "python3.13"
@@ -2099,7 +2457,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self._make_repository(root)
             self._platform_script(root, "Darwin", "arm64")
             script = root / "tools/setup_cli/setup.sh"
-            source = script.read_text(encoding="utf-8")
+            source = script.with_name("bootstrap.sh").read_text(encoding="utf-8")
             fake_curl = base / "controlled-curl"
             marker_name = "replacement-preserved"
             fake_curl.write_text(
@@ -2118,7 +2476,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
                 "for path_entry in /usr/bin /bin /usr/sbin /sbin; do",
             )
-            script.write_text(source, encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(source, encoding="utf-8")
             fake_bin = base / "fake-bin"
             fake_bin.mkdir()
             fake_python = base / "python3.13"
@@ -2305,7 +2663,7 @@ class BootstrapScriptTests(unittest.TestCase):
             xcode_select.chmod(0o755)
             self._fake_uv(root)
             script = root / "tools/setup_cli/setup.sh"
-            source = script.read_text(encoding="utf-8")
+            source = script.with_name("bootstrap.sh").read_text(encoding="utf-8")
             xcode_calls = base / "xcode-select-calls"
             source = source.replace(
                 'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
@@ -2314,7 +2672,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 'XCODE_SELECT_PATH="/usr/bin/xcode-select"',
                 f"XCODE_SELECT_PATH={shlex.quote(str(xcode_select))}",
             )
-            script.write_text(source, encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(source, encoding="utf-8")
             decoy_marker = self._isolate_python_fallback_fixture(
                 script, fake_bin, base / "runner-fixed-python-bin"
             )
@@ -2418,7 +2776,7 @@ class BootstrapScriptTests(unittest.TestCase):
             xcode_select.chmod(0o755)
             self._fake_uv(root)
             script = root / "tools/setup_cli/setup.sh"
-            source = script.read_text(encoding="utf-8")
+            source = script.with_name("bootstrap.sh").read_text(encoding="utf-8")
             source = source.replace(
                 'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
                 f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
@@ -2426,7 +2784,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 'XCODE_SELECT_PATH="/usr/bin/xcode-select"',
                 f"XCODE_SELECT_PATH={shlex.quote(str(xcode_select))}",
             )
-            script.write_text(source, encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(source, encoding="utf-8")
             decoy_marker = self._isolate_python_fallback_fixture(
                 script, fake_bin, base / "runner-fixed-python-bin"
             )
@@ -2510,8 +2868,9 @@ class BootstrapScriptTests(unittest.TestCase):
             xcode_select.chmod(0o755)
 
             script = root / "tools/setup_cli/setup.sh"
-            script.write_text(
-                script.read_text(encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(
+                script.with_name("bootstrap.sh")
+                .read_text(encoding="utf-8")
                 .replace(
                     'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
                     f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
@@ -2613,8 +2972,9 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             xcode_select.chmod(0o755)
             script = root / "tools/setup_cli/setup.sh"
-            script.write_text(
-                script.read_text(encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(
+                script.with_name("bootstrap.sh")
+                .read_text(encoding="utf-8")
                 .replace(
                     'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
                     f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
@@ -2805,8 +3165,9 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             xcode_select.chmod(0o755)
             script = root / "tools/setup_cli/setup.sh"
-            script.write_text(
-                script.read_text(encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(
+                script.with_name("bootstrap.sh")
+                .read_text(encoding="utf-8")
                 .replace(
                     'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
                     f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
@@ -2878,8 +3239,9 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             xcode_select.chmod(0o755)
             script = root / "tools/setup_cli/setup.sh"
-            script.write_text(
-                script.read_text(encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(
+                script.with_name("bootstrap.sh")
+                .read_text(encoding="utf-8")
                 .replace(
                     'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
                     f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
@@ -2972,8 +3334,9 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             xcode_select.chmod(0o755)
             script = root / "tools/setup_cli/setup.sh"
-            script.write_text(
-                script.read_text(encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(
+                script.with_name("bootstrap.sh")
+                .read_text(encoding="utf-8")
                 .replace(
                     'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
                     f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
@@ -3053,7 +3416,7 @@ class BootstrapScriptTests(unittest.TestCase):
             xcode_select.chmod(0o755)
             self._fake_uv(root)
             script = root / "tools/setup_cli/setup.sh"
-            source = script.read_text(encoding="utf-8")
+            source = script.with_name("bootstrap.sh").read_text(encoding="utf-8")
             source = source.replace(
                 'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
                 f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
@@ -3061,7 +3424,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 'XCODE_SELECT_PATH="/usr/bin/xcode-select"',
                 f"XCODE_SELECT_PATH={shlex.quote(str(xcode_select))}",
             )
-            script.write_text(source, encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(source, encoding="utf-8")
             decoy_marker = self._isolate_python_fallback_fixture(
                 script, fake_bin, base / "runner-fixed-python-bin"
             )
@@ -3119,7 +3482,7 @@ class BootstrapScriptTests(unittest.TestCase):
             xcode_select.chmod(0o755)
             self._fake_uv(root)
             script = root / "tools/setup_cli/setup.sh"
-            source = script.read_text(encoding="utf-8")
+            source = script.with_name("bootstrap.sh").read_text(encoding="utf-8")
             source = source.replace(
                 'APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"',
                 f"APPLE_PYTHON_SHIM_PATH={shlex.quote(str(shim))}",
@@ -3127,7 +3490,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 'XCODE_SELECT_PATH="/usr/bin/xcode-select"',
                 f"XCODE_SELECT_PATH={shlex.quote(str(xcode_select))}",
             )
-            script.write_text(source, encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(source, encoding="utf-8")
             decoy_marker = self._isolate_python_fallback_fixture(
                 script, fake_bin, base / "runner-fixed-python-bin"
             )
@@ -3178,8 +3541,10 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             fake_uv.chmod(0o755)
             script = root / "tools/setup_cli/setup.sh"
-            script.write_text(
-                script.read_text(encoding="utf-8").replace(
+            script.with_name("bootstrap.sh").write_text(
+                script.with_name("bootstrap.sh")
+                .read_text(encoding="utf-8")
+                .replace(
                     "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
                     "for path_entry in /usr/bin /bin /usr/sbin /sbin; do",
                 ),
@@ -3269,7 +3634,7 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
     def test_pinned_uv_checksum_matches_official_release_record(self):
-        source = SCRIPT.read_text(encoding="utf-8")
+        source = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
         self.assertIn('UV_BOOTSTRAP_VERSION="0.13.13"', source)
         self.assertIn('UV_ARCHIVE_NAME="uv-aarch64-apple-darwin.tar.gz"', source)
         self.assertIn(
@@ -3401,11 +3766,15 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             self._fake_uv(root)
             script = root / "tools/setup_cli/setup.sh"
-            source = script.read_text(encoding="utf-8").replace(
-                "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
-                f'for path_entry in "$ROOT/.setup/bootstrap-uv" {shlex.quote(str(api_venv / "bin"))} /usr/bin /bin; do',
+            source = (
+                script.with_name("bootstrap.sh")
+                .read_text(encoding="utf-8")
+                .replace(
+                    "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
+                    f'for path_entry in "$ROOT/.setup/bootstrap-uv" {shlex.quote(str(api_venv / "bin"))} /usr/bin /bin; do',
+                )
             )
-            script.write_text(source, encoding="utf-8")
+            script.with_name("bootstrap.sh").write_text(source, encoding="utf-8")
             result = subprocess.run(
                 ["/bin/bash", str(script), "--dry-run"],
                 cwd=base,
@@ -3699,12 +4068,12 @@ class BootstrapScriptTests(unittest.TestCase):
             uv.parent.mkdir(parents=True)
             self._write_managed_python_uv(uv, calls, install_fails=True)
             self._platform_script(root, "Darwin", "arm64")
-            source = (root / "tools/setup_cli/setup.sh").read_text(encoding="utf-8")
+            source = (root / "tools/setup_cli/bootstrap.sh").read_text(encoding="utf-8")
             source = source.replace(
                 "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
                 'for path_entry in "$ROOT/test-tools"; do',
             )
-            (root / "tools/setup_cli/setup.sh").write_text(source, encoding="utf-8")
+            (root / "tools/setup_cli/bootstrap.sh").write_text(source, encoding="utf-8")
             result = self._run_tty(
                 root / "tools/setup_cli/setup.sh",
                 [],
@@ -3734,12 +4103,12 @@ class BootstrapScriptTests(unittest.TestCase):
             self._write_fake_managed_python(fake_python, managed_path)
             self._write_managed_python_uv(uv, calls, fake_python=fake_python)
             self._platform_script(root, "Darwin", "arm64")
-            source = (root / "tools/setup_cli/setup.sh").read_text(encoding="utf-8")
+            source = (root / "tools/setup_cli/bootstrap.sh").read_text(encoding="utf-8")
             source = source.replace(
                 "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
                 'for path_entry in "$ROOT/test-tools"; do',
             )
-            (root / "tools/setup_cli/setup.sh").write_text(source, encoding="utf-8")
+            (root / "tools/setup_cli/bootstrap.sh").write_text(source, encoding="utf-8")
             result = self._run_tty(
                 root / "tools/setup_cli/setup.sh",
                 [],
@@ -3831,7 +4200,7 @@ class BootstrapScriptTests(unittest.TestCase):
         )
         fake_curl.chmod(0o755)
         script = root / "tools/setup_cli/setup.sh"
-        source = script.read_text(encoding="utf-8")
+        source = script.with_name("bootstrap.sh").read_text(encoding="utf-8")
         source = source.replace(
             'UV_BOOTSTRAP_SHA256="9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5"',
             f'UV_BOOTSTRAP_SHA256="{checksum}"',
@@ -3858,7 +4227,7 @@ class BootstrapScriptTests(unittest.TestCase):
             source = source.replace(original_search, isolated_search, 1)
         elif isolated_search not in source:
             raise AssertionError("Bootstrap executable search fixture was not isolated")
-        script.write_text(source, encoding="utf-8")
+        script.with_name("bootstrap.sh").write_text(source, encoding="utf-8")
 
     def _write_managed_python_uv(
         self,
@@ -4322,7 +4691,9 @@ class BootstrapScriptTests(unittest.TestCase):
             REPOSITORY_ROOT / "tools/setup_cli/setup_cli",
             root / "tools/setup_cli/setup_cli",
         )
-        shutil.copy2(SCRIPT, root / "tools/setup_cli/setup.sh")
+        fixture_setup = root / "tools/setup_cli/setup.sh"
+        shutil.copy2(SCRIPT, fixture_setup)
+        shutil.copy2(BOOTSTRAP_SCRIPT, root / "tools/setup_cli/bootstrap.sh")
         (root / "package.json").write_text(
             '{\n  "name": "embaid-agent",\n  "private": true,\n'
             '  "packageManager": "pnpm@10.33.0",\n'
@@ -4345,7 +4716,7 @@ class BootstrapScriptTests(unittest.TestCase):
 
     @staticmethod
     def _platform_script(root: Path, system: str, machine: str) -> None:
-        source = SCRIPT.read_text(encoding="utf-8")
+        source = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
         fake_uname = root / "fake-uname"
         if system:
             fake_uname.write_text(
@@ -4360,7 +4731,7 @@ class BootstrapScriptTests(unittest.TestCase):
         else:
             fake_uname.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         fake_uname.chmod(0o755)
-        script = root / "tools/setup_cli/setup.sh"
+        script = root / "tools/setup_cli/bootstrap.sh"
         script.write_text(
             source.replace("/usr/bin/uname", f"'{fake_uname}'"), encoding="utf-8"
         )
