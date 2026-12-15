@@ -1926,6 +1926,14 @@ def _widget_artifact_state(
         return False, None
 
 
+def inspect_widget_artifact(root: Path) -> tuple[bool, bool]:
+    """Return ``(safe_to_inspect, present_and_valid)`` for the built widget bundle."""
+    safe, identity = _widget_artifact_state(
+        root, root / "apps" / "widget" / "dist" / "widget.js"
+    )
+    return safe, identity is not None
+
+
 def _result(
     action: InstallAction,
     success: bool,
