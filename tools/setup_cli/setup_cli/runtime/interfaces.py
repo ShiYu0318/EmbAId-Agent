@@ -1,16 +1,20 @@
 """Injectable platform operations for runtime lifecycle orchestration."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from setup_cli.runtime.models import (
     ProcessIdentityEvidence,
     RuntimeProgressEvent,
     ServiceHandle,
     ServiceId,
-    ServiceSpec,
     ServiceState,
 )
+
+if TYPE_CHECKING:
+    from setup_cli.runtime.preflight import RuntimePreflightResult
 
 
 class RuntimeAdapter(Protocol):
@@ -20,7 +24,14 @@ class RuntimeAdapter(Protocol):
 
     def supports(self) -> bool: ...
 
-    def start(self, spec: ServiceSpec, session_id: str) -> ServiceHandle: ...
+    def start(
+        self,
+        preflight: RuntimePreflightResult,
+        service_id: ServiceId,
+        session_id: str,
+    ) -> ServiceHandle:
+        """Start only a service authorized by a freshly revalidated plan."""
+        ...
 
     def verify_ownership(
         self, handle: ServiceHandle

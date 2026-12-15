@@ -1,6 +1,14 @@
 """Public contracts for the platform-independent runtime core."""
 
 from setup_cli.runtime.interfaces import RuntimeAdapter
+from setup_cli.runtime.macos import (
+    CleanupFailure,
+    MacOSRuntimeAdapter,
+    ProcessStateEvidence,
+    RuntimeLifecycleError,
+    RuntimeProcessRegistry,
+    SessionCleanupReport,
+)
 from setup_cli.runtime.models import (
     InstallationReadiness,
     ProcessIdentityEvidence,
@@ -46,19 +54,24 @@ from setup_cli.runtime.setup_integration import (
 __all__ = [
     "DOCTOR_REQUIREMENTS",
     "REQUIRED_REQUIREMENT_IDS",
+    "CleanupFailure",
     "EndpointEvidence",
     "ExecutableState",
     "InstallationReadiness",
     "InstallationReadinessReport",
+    "MacOSRuntimeAdapter",
     "PortState",
     "PreflightBlocker",
     "ProcessIdentityEvidence",
+    "ProcessStateEvidence",
     "RequirementResult",
     "RequirementState",
     "RuntimeAdapter",
     "RuntimeExitCode",
+    "RuntimeLifecycleError",
     "RuntimePreflightMode",
     "RuntimePreflightResult",
+    "RuntimeProcessRegistry",
     "RuntimeProgressEvent",
     "RuntimeProgressKind",
     "RuntimeResult",
@@ -71,6 +84,7 @@ __all__ = [
     "ServiceResultStatus",
     "ServiceSpec",
     "ServiceState",
+    "SessionCleanupReport",
     "SetupAuthorization",
     "SetupIntegrationResult",
     "SetupIntegrationStatus",
