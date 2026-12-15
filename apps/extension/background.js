@@ -9,7 +9,19 @@ const HTTP_ERRORS = {
   413: "The selected page text is too large.",
   422: "The question or selected page text could not be read.",
   429: "The project has reached its request limit. Try again in a moment.",
+  502: "The model returned an empty answer. Try rephrasing the question.",
   503: "The project model could not answer. Check your model setup and try again.",
+  504: "The model took too long to answer. Try a faster chat model in the project settings.",
+};
+// Specific causes reported by the API in detail.code; HTTP_ERRORS is the fallback.
+const MODEL_ERRORS = {
+  model_timeout: "The model timed out (over 25 seconds). Choose a faster chat model in the project settings.",
+  provider_auth_failed: "The model provider rejected its API key. Check the provider key in the API’s .env file.",
+  provider_rate_limited: "The model provider’s quota or rate limit was reached. Check your provider plan’s quota.",
+  model_not_found: "The model provider does not recognize the chat model. Check the model name in the project settings.",
+  provider_unreachable: "The API could not reach the model provider. Check the network connection.",
+  provider_not_configured: "The project’s chat model provider is not configured. Set it in the project settings.",
+  empty_answer: "The model returned no answer. Try asking in a different way.",
 };
 
 chrome.action.onClicked.addListener(async (tab) => {
@@ -88,14 +100,25 @@ async function handleMessage(message, sender) {
       signal: AbortSignal.timeout(28000),
     });
     if (!response.ok) {
-      return { error: HTTP_ERRORS[response.status] ?? "The API could not answer. Try again." };
+      let code;
+      try {
+        code = (await response.json())?.detail?.code;
+      } catch {
+        // Not JSON: fall back to the status code.
+      }
+      return {
+        error: MODEL_ERRORS[code] ?? HTTP_ERRORS[response.status] ?? "The API could not answer. Try again.",
+      };
     }
     const { answer } = await response.json();
     if (typeof answer !== "string" || !answer.trim()) {
       return { error: "The API returned an empty answer." };
     }
     return { answer, source: url.href };
-  } catch {
+  } catch (error) {
+    if (error?.name === "TimeoutError") {
+      return { error: "Your EmbAId API did not respond within 28 seconds. Check that it is running." };
+    }
     return { error: "Could not reach your EmbAId API. Check the address and try again." };
   }
 }

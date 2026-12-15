@@ -1,16 +1,21 @@
 import asyncio
 import json
+import logging
+import time
 from typing import Annotated
 
+import httpx
+import openai
 from fastapi import APIRouter, HTTPException, Request, Response
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, HttpUrl, StringConstraints, ValidationError
 
-from ...providers.registry import build_chat_model
+from ...providers.registry import ProviderNotConfiguredError, build_chat_model
 from ..deps import KeyDep
-from ..errors import Forbidden, ProviderUnavailable
+from ..errors import Forbidden, ModelFailure
 
 router = APIRouter(prefix="/v1", tags=["page-chat"])
+logger = logging.getLogger(__name__)
 
 # Accommodate escaped Unicode and control characters without buffering arbitrary bodies.
 MAX_BODY_BYTES = 100_000
@@ -22,6 +27,43 @@ PAGE_CHAT_INSTRUCTIONS = (
     "Say when the page does not contain enough information. "
     "Give a concise plain-text answer. The client separately identifies the source page."
 )
+
+
+class EmptyAnswer(Exception):
+    """The model returned no text."""
+
+
+def classify_model_failure(exc: BaseException) -> ModelFailure:
+    """Name the cause of a failed model call from its type and HTTP status only.
+
+    The exception message is never read: a provider error can include the submitted page text.
+    """
+    if isinstance(exc, TimeoutError | openai.APITimeoutError | httpx.TimeoutException):
+        return ModelFailure(
+            "model_timeout",
+            f"The model did not answer within {MODEL_TIMEOUT_SECONDS} seconds.",
+            504,
+        )
+    if isinstance(exc, ProviderNotConfiguredError):
+        return ModelFailure(
+            "provider_not_configured", "The project's chat model provider is not configured.", 503
+        )
+    if isinstance(exc, EmptyAnswer):
+        return ModelFailure("empty_answer", "The model returned an empty answer.", 502)
+    status = getattr(exc, "status_code", None)
+    if status in (401, 403):
+        return ModelFailure("provider_auth_failed", "The model provider rejected the API key.", 503)
+    if status == 429:
+        return ModelFailure(
+            "provider_rate_limited", "The model provider's rate limit or quota was reached.", 503
+        )
+    if status == 404:
+        return ModelFailure(
+            "model_not_found", "The model provider does not recognize the configured model.", 503
+        )
+    if isinstance(exc, openai.APIConnectionError | httpx.TransportError | ConnectionError):
+        return ModelFailure("provider_unreachable", "Could not reach the model provider.", 503)
+    return ModelFailure("provider_error", "The model could not answer this page question.", 503)
 
 
 class PageChatRequest(BaseModel):
@@ -68,6 +110,7 @@ async def page_chat(request: Request, response: Response, context: KeyDep) -> Pa
 
     payload = await read_page_request(request)
     project = context.project
+    started = time.monotonic()
     try:
         model = build_chat_model(project.chat_provider, project.chat_model, streaming=False)
         messages = [
@@ -82,10 +125,19 @@ async def page_chat(request: Request, response: Response, context: KeyDep) -> Pa
         async with asyncio.timeout(MODEL_TIMEOUT_SECONDS):
             answer = (await model.ainvoke(messages)).text.strip()
         if not answer:
-            raise ValueError("empty answer")
-    except Exception:
-        # A provider error can include submitted text. Keep it out of responses and logs.
-        raise ProviderUnavailable("The model could not answer this page question") from None
+            raise EmptyAnswer
+    except Exception as exc:
+        # A provider error can include submitted text. Only the cause code reaches responses
+        # and logs; the exception message and traceback stay out of both.
+        failure = classify_model_failure(exc)
+        logger.warning(
+            "page chat model call failed: code=%s provider=%s model=%s elapsed_ms=%d",
+            failure.code,
+            project.chat_provider,
+            project.chat_model,
+            (time.monotonic() - started) * 1000,
+        )
+        raise failure from None
 
     response.headers["Cache-Control"] = "no-store"
     source_url = HttpUrl.build(

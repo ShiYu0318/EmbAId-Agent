@@ -43,6 +43,14 @@ class RateLimited(ApiError):
         super().__init__(message, status.HTTP_429_TOO_MANY_REQUESTS)
 
 
+class ModelFailure(ApiError):
+    """A model call failed. ``code`` names the cause without exposing provider details."""
+
+    def __init__(self, code: str, message: str, status_code: int) -> None:
+        self.code = code
+        super().__init__(message, status_code)
+
+
 class ProviderUnavailable(ApiError):
     code = "provider_unavailable"
 
