@@ -433,6 +433,16 @@ async def test_public_widget_config_maps_to_widget_shape(authed_client: AsyncCli
     assert body["greeting"] == "hi there"
     assert body["starter_questions"] == ["q1", "q2"]
     assert body["bot_name"] == "Helper"
+    assert body["launcher"] == {
+        "kind": "icon",
+        "icon": "chat",
+        "emoji": "",
+        "color": None,
+        "mascot_url": None,
+        "mascot_size": 120,
+    }
+    assert body["panel_background"] is None
+    assert body["window_size"] == {"width": 400, "height": 640}
 
 
 async def test_public_widget_config_requires_api_key(authed_client: AsyncClient) -> None:

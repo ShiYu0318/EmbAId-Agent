@@ -106,8 +106,8 @@ function Gaps({ projectId, t }: { projectId: string; t: TranslateFn }) {
   );
 
   if (loading) return <LoadingBlock label={t("common.loading")} />;
-  if (error) return <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />;
-  if (!data || data.length === 0) return <StateBlock title={t("knowledgeGaps.noGaps")} />;
+  if (error) return <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />;
+  if (!data || data.length === 0) return <StateBlock tone="done" title={t("knowledgeGaps.noGaps")} text={t("knowledgeGaps.noGapsHint")} />;
 
   return (
     <div className="stack">

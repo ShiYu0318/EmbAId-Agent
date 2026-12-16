@@ -1,26 +1,45 @@
-# EmbAId Page Chat for Chrome
+# EmbAId for Chrome
 
 **English** · [繁體中文](README.zh-TW.md)
 
-This unpacked Chrome extension adds a floating question panel to the page you are reading. It uses your self-hosted EmbAId API and the chat model configured for the project you connect.
+Ask any website a question, without an account. If the site already embeds EmbAId, the toolbar icon shows a ✓ badge and opens the site's own assistant. Otherwise the extension opens the same EmbAId widget on the page and answers from what you are reading.
 
-## Local setup
+## Install (developer mode)
 
-1. Start the EmbAId API and Dashboard from a revision that includes `POST /v1/page-chat`. Verify the project's chat provider is configured. See the [project quick start](../../README.md#getting-started).
-2. In your Dashboard project, open **Embed**, go to **API keys**, and choose **Create key**. Set the type to **Sandbox** and leave **Allowed origins** empty. Copy the `sbx_` key; it is shown only once.
+1. Build the widget once; the build copies it into this folder as `vendor/widget.js`:
 
-   > [!IMPORTANT]
-   > Page chat accepts only a **Sandbox** key with no allowed origins. A Publishable (`pub_…`) key, the kind used to embed the widget, or a Sandbox key with allowed origins is rejected with `403`.
+   ```bash
+   cd apps/widget && node build.mjs
+   ```
 
-3. Open `chrome://extensions` in Chrome, turn on **Developer mode**, and choose **Load unpacked**. Select this `apps/extension` folder. There is no build step.
-4. Open **Details → Extension options** for EmbAId Page Chat. Enter the API origin, for example `http://localhost:8000`, and the sandbox key. Choose **Save and allow API host**, then grant access to that host in Chrome. Remote APIs use HTTPS. Use the API port from your deployment.
-5. Open a regular website, click the EmbAId toolbar icon, and check the destination shown in the panel. Type a question and press **Send**. **Source page** links to the page used for the answer.
+2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select `apps/extension`.
+3. The extension talks to `http://localhost:8000` by default. To use another EmbAId server, open **Details → Extension options → Advanced**, enter its address and allow access when Chrome asks.
 
-## What leaves the page
+## How a guest answer works
 
-- The toolbar click opens the panel in the current tab. **Send** reads up to 12,000 characters of rendered text from the main content, an article, or the document body. It skips common navigation, form, and iframe content. A long page may be only partially represented.
-- The extension sends one question, the extracted text, and the page URL without the query or fragment to your configured API. The configured model provider receives the question and page text to answer it. Follow your provider's rules for sensitive material.
-- EmbAId's page-chat endpoint leaves the request out of the project's knowledge base and conversation history. The panel holds the latest response until it closes or the page reloads. Each question stands alone.
-- Chrome grants temporary `activeTab` access on the toolbar click. It asks separately for the configured API host. Chrome's host grant covers the host's ports, and the extension sends requests to the exact configured API origin and port. **Disconnect** removes the saved connection and requests removal of its host grant.
+- **First click:** the extension asks the server for an anonymous device token. No account and no personal data are involved.
+- **Instant answer:** the extension answers from the readable text of the open page right away.
+- **Rest of the site:** in the background, your browser reads up to 20 more pages of the same site, one per second. It obeys `robots.txt` and `noindex`/`nofollow`, and it sends no cookies, so only pages any visitor can see are read.
+- **Private and temporary:** the text goes into a private index for your device and that site only. The index lives in the server's memory, is never added to a project or a conversation log, and is deleted after one hour without use.
+- **Limits:** questions are limited per device (30 an hour) and per network address (200 a day) by default.
 
-Chrome internal pages, the Chrome Web Store, local files, PDFs rendered by Chrome, and iframe content are outside this prototype's scope. A website owner can independently deploy the [EmbAId widget](../../README.md) on their own website for visitors without this extension.
+## Server settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `GUEST_ENABLED` | `true` | Turn guest answers off entirely. |
+| `GUEST_CHAT_PROVIDER`, `GUEST_CHAT_MODEL` | project defaults | Model used for guest answers. |
+| `GUEST_QUESTIONS_PER_DEVICE_HOUR` | `30` | Questions per device per hour; `0` disables the cap. |
+| `GUEST_QUESTIONS_PER_IP_DAY` | `200` | Questions per client address per day; `0` disables the cap. |
+| `GUEST_INDEX_IDLE_SECONDS` | `3600` | How long an unused site index is kept. |
+
+The guest index is held in one API process. With several replicas, a guest's later question may reach a replica that has not seen the crawled pages; it is still answered from the open page.
+
+## Permissions
+
+- **Every site, read only for detection:** a small script looks for an EmbAId widget so the icon can show its badge. It reads nothing else and sends nothing.
+- **`activeTab` and `scripting`:** open the widget on the tab you clicked.
+- **`storage`:** keep your theme, the server address and the device token.
+- **The server address:** localhost is allowed by default; any other server asks once.
+
+Chrome internal pages, the Chrome Web Store, local files and PDFs are out of scope.

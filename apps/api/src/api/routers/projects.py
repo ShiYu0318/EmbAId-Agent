@@ -20,9 +20,7 @@ router = APIRouter(prefix="/v1", tags=["projects"])
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     template: str | None = Field(default=None, max_length=40)
-    system_prompt: str | None = Field(
-        default=None, max_length=validation.MAX_SYSTEM_PROMPT_CHARS
-    )
+    system_prompt: str | None = Field(default=None, max_length=validation.MAX_SYSTEM_PROMPT_CHARS)
     chat_provider: str | None = Field(default=None, max_length=40)
     chat_model: str | None = Field(default=None, max_length=120)
     embedding_provider: str | None = Field(default=None, max_length=40)
@@ -43,9 +41,7 @@ class RetrievalDefaults(BaseModel):
 
 class ProjectUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=160)
-    system_prompt: str | None = Field(
-        default=None, max_length=validation.MAX_SYSTEM_PROMPT_CHARS
-    )
+    system_prompt: str | None = Field(default=None, max_length=validation.MAX_SYSTEM_PROMPT_CHARS)
     chat_provider: str | None = Field(default=None, max_length=40)
     chat_model: str | None = Field(default=None, max_length=120)
     embedding_provider: str | None = Field(default=None, max_length=40)
@@ -102,16 +98,40 @@ class WidgetConfigPayload(BaseModel):
     accent_color: str = Field(default="#0033ff", max_length=20)
     theme: Literal["light", "dark", "auto"] = "auto"
     position: Literal["bottom-right", "bottom-left", "top-right", "top-left"] = "bottom-right"
+    # None follows the light/dark theme; a colour replaces the panel's surface.
+    panel_background: str | None = Field(default=None, max_length=20)
+    launcher_kind: Literal["icon", "emoji", "mascot"] = "icon"
+    launcher_icon: Literal["chat", "sparkle", "help", "bot"] = "chat"
+    launcher_emoji: str = Field(default="", max_length=16)
+    # None uses the accent colour.
+    launcher_color: str | None = Field(default=None, max_length=20)
+    mascot_url: str | None = Field(default=None, max_length=2000)
+    mascot_size: int = Field(default=120, ge=64, le=240)
+    window_width: int = Field(default=400, ge=320, le=720)
+    window_height: int = Field(default=640, ge=420, le=900)
 
-    @field_validator("bot_avatar_url")
+    @field_validator("bot_avatar_url", "mascot_url")
     @classmethod
-    def _avatar_is_http(cls, value: str | None) -> str | None:
+    def _image_is_http(cls, value: str | None) -> str | None:
         return validation.http_url(value)
 
     @field_validator("accent_color")
     @classmethod
     def _accent_is_hex(cls, value: str) -> str:
         return validation.hex_color(value)
+
+    @field_validator("panel_background", "launcher_color")
+    @classmethod
+    def _optional_hex(cls, value: str | None) -> str | None:
+        return validation.hex_color(value) if value else None
+
+    @model_validator(mode="after")
+    def _launcher_is_complete(self) -> "WidgetConfigPayload":
+        if self.launcher_kind == "emoji" and not self.launcher_emoji.strip():
+            raise ValueError("an emoji launcher needs an emoji")
+        if self.launcher_kind == "mascot" and not self.mascot_url:
+            raise ValueError("a mascot launcher needs a mascot image")
+        return self
 
     @field_validator("suggested_questions")
     @classmethod

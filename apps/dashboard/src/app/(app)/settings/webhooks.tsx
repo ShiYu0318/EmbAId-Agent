@@ -240,7 +240,7 @@ export function Webhooks({ projectId }: { projectId: string }) {
           {loading && !data ? (
             <LoadingBlock label={t("common.loading")} />
           ) : error ? (
-            <StateBlock title={t("common.loadFailed")} />
+            <StateBlock tone="error" title={t("common.loadFailed")} />
           ) : !data?.length ? (
             <StateBlock title={t("settings.noWebhooks")} />
           ) : (

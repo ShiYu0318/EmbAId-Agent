@@ -4,11 +4,13 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 
+import { IconChat, IconDownload } from "@/components/icons";
 import { PageHeader, RequireProject } from "@/components/page";
+import { SplitPane } from "@/components/split-pane";
 import { Badge, Button, Card, CardBody, InlineNotice, Input, LoadingBlock, StateBlock } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { conversationHref, conversationTraceHref } from "@/lib/conversation-links";
-import { formatDateTime, formatNumber } from "@/lib/format";
+import { formatDateTime, formatNumber, formatRelative } from "@/lib/format";
 import { errorMessage, useAsyncData, useDebounced } from "@/lib/hooks";
 import { useI18n, type Locale } from "@/lib/i18n";
 import styles from "./conversations.module.css";
@@ -33,7 +35,7 @@ function downloadCsv(csv: string, projectId: string) {
   }
 }
 
-function List({ projectId, initialQuery }: { projectId: string; initialQuery: string }) {
+function List({ projectId, initialQuery, selectedId }: { projectId: string; initialQuery: string; selectedId: string | null }) {
   const { t, locale } = useI18n();
   const { api } = useAuth();
   const [query, setQuery] = useState(initialQuery);
@@ -61,7 +63,7 @@ function List({ projectId, initialQuery }: { projectId: string; initialQuery: st
   return (
     <Card>
       <CardBody>
-        <div className="toolbar">
+        <div className={`toolbar ${styles.toolbar}`}>
           <Input
             type="search"
             aria-label={t("conversations.searchLabel")}
@@ -75,6 +77,7 @@ function List({ projectId, initialQuery }: { projectId: string; initialQuery: st
             disabled={query.trim() !== debounced || loading || Boolean(error)}
             onClick={() => void exportCsv()}
           >
+            <IconDownload size={15} aria-hidden="true" />
             {t(exporting ? "conversations.exporting" : "conversations.export")}
           </Button>
         </div>
@@ -82,40 +85,43 @@ function List({ projectId, initialQuery }: { projectId: string; initialQuery: st
         {loading ? (
           <LoadingBlock label={t("common.loading")} />
         ) : error ? (
-          <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />
+          <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />
         ) : !data || data.items.length === 0 ? (
           <StateBlock title={t("conversations.noConversations")} />
         ) : (
-          <div className={styles.tableScroll}>
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">{t("common.name")}</th>
-                  <th scope="col">{t("conversations.channel")}</th>
-                  <th scope="col">{t("conversations.messageCountHeader")}</th>
-                  <th scope="col">{t("conversations.started")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.items.map((conversation) => (
-                  <tr key={conversation.id}>
-                    <td>
-                      <Link className={styles.link} href={conversationHref(conversation.id, debounced)}>
-                        {conversation.title || conversation.id}
-                      </Link>
-                    </td>
-                    <td>
-                      <Badge tone={conversation.is_sandbox ? "warning" : "neutral"}>
-                        {conversation.is_sandbox ? t("conversations.sandbox") : conversation.channel}
-                      </Badge>
-                    </td>
-                    <td>{conversation.message_count}</td>
-                    <td>{formatDateTime(conversation.started_at)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ul className={styles.inbox}>
+            {data.items.map((conversation) => (
+              <li
+                key={conversation.id}
+                className={styles.row}
+                data-selected={conversation.id === selectedId ? "true" : undefined}
+              >
+                <span className={styles.avatar} aria-hidden="true">
+                  <IconChat size={15} />
+                </span>
+                <span className={styles.rowMain}>
+                  <Link
+                    className={styles.rowLink}
+                    href={conversationHref(conversation.id, debounced)}
+                    aria-current={conversation.id === selectedId ? "page" : undefined}
+                  >
+                    {conversation.title || conversation.id}
+                  </Link>
+                  <span className={styles.rowMeta}>
+                    <Badge tone={conversation.is_sandbox ? "warning" : "neutral"}>
+                      {conversation.is_sandbox ? t("conversations.sandbox") : conversation.channel}
+                    </Badge>
+                    <span>
+                      {t("conversations.messageCountHeader")} {conversation.message_count}
+                    </span>
+                  </span>
+                </span>
+                <time className={styles.rowTime} dateTime={conversation.started_at} title={formatDateTime(conversation.started_at)}>
+                  {formatRelative(conversation.started_at, locale, t("common.justNow"))}
+                </time>
+              </li>
+            ))}
+          </ul>
         )}
       </CardBody>
     </Card>
@@ -131,9 +137,9 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
   );
 
   if (loading) return <LoadingBlock label={t("common.loading")} />;
-  if (error) return <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />;
+  if (error) return <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />;
   if (!data || data.project_id !== projectId) {
-    return <StateBlock title={t("conversations.notAvailable")} />;
+    return <StateBlock tone="error" title={t("conversations.notAvailable")} />;
   }
 
   const totalTokens = data.messages.reduce(
@@ -227,10 +233,22 @@ function ConversationsContent() {
         )}
       />
       <RequireProject>
-        {(projectId) => id ? (
-          <Detail key={projectId + "/" + id} id={id} projectId={projectId} query={query} />
-        ) : (
-          <List key={projectId} projectId={projectId} initialQuery={query} />
+        {(projectId) => (
+          // Side by side on wide screens; on narrow ones only the pane in use is shown.
+          <div className={styles.workspace} data-detail={id ? "" : undefined}>
+            <SplitPane id="conversations" label={t("common.resizePanes")} initial={0.45}>
+              <List key={projectId} projectId={projectId} initialQuery={query} selectedId={id} />
+              {id ? (
+                <Detail key={projectId + "/" + id} id={id} projectId={projectId} query={query} />
+              ) : (
+                <Card>
+                  <CardBody>
+                    <StateBlock icon={<IconChat size={20} aria-hidden="true" />} title={t("conversations.pickOne")} />
+                  </CardBody>
+                </Card>
+              )}
+            </SplitPane>
+          </div>
         )}
       </RequireProject>
     </>

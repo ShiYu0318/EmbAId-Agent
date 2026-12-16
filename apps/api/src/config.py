@@ -129,6 +129,18 @@ class Settings(BaseSettings):
     # every replica shares one window; it falls back to memory while Redis is unreachable.
     rate_limit_backend: Literal["memory", "redis"] = "memory"
 
+    # Guest mode: the browser extension asks about any website without an account.
+    # Each install gets an anonymous device token; questions are capped per device and
+    # per client address (0 disables a cap). Crawled pages live in memory per device and
+    # site, and are dropped after the idle timeout. Without a guest model the project
+    # defaults above are used.
+    guest_enabled: bool = True
+    guest_chat_provider: str | None = None
+    guest_chat_model: str | None = None
+    guest_questions_per_device_hour: int = 30
+    guest_questions_per_ip_day: int = 200
+    guest_index_idle_seconds: int = 3600
+
     # Crawler, sitemap and webhook requests refuse loopback, private and link-local
     # targets. Enable only when the knowledge base lives on a trusted intranet.
     allow_private_network_targets: bool = False

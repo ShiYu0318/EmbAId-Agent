@@ -292,3 +292,10 @@ export const IconGrid = (p: IconProps) => (
     <rect x="13" y="13" width="7" height="7" rx="1.5" />
   </svg>
 );
+
+export const IconFlag = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M5 21V4" />
+    <path d="M5 4h11l-2 4 2 4H5" />
+  </svg>
+);

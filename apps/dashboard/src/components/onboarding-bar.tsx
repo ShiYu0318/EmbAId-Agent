@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { IconArrowRight, IconCheck, IconChevronDown } from "@/components/icons";
 import { usePoll } from "@/lib/hooks";
 import { useI18n, type TranslateFn } from "@/lib/i18n";
 import { useLaunchStatus, type LaunchStatus } from "@/lib/launch";
+import { SETUP_STEPS, setupHref, stepDone, type SetupStep } from "@/lib/setup";
 
 interface LaunchStep {
   id: string;
@@ -17,23 +18,17 @@ interface LaunchStep {
   done: boolean;
 }
 
-function stepsFor(data: LaunchStatus, t: TranslateFn): LaunchStep[] {
-  return [
-    { id: "knowledge", title: t("onboarding.stepKnowledge"), cta: t("onboarding.ctaKnowledge"), href: "/knowledge#knowledge-import", done: data.hasDocuments },
-    { id: "index", title: t("onboarding.stepIndexed"), cta: t("onboarding.ctaIndexed"), href: "/knowledge#knowledge-documents", done: data.indexed },
-    { id: "customize", title: t("onboarding.stepCustomize"), cta: t("onboarding.ctaCustomize"), href: "/widget#widget-studio", done: data.customized },
-    { id: "embed", title: t("onboarding.stepEmbed"), cta: t("onboarding.ctaEmbed"), href: "/embed#embed-keys", done: data.hasKey },
-    { id: "test", title: t("onboarding.stepTest"), cta: t("onboarding.ctaTest"), href: "/embed#embed-test", done: data.tested },
-    { id: "live", title: t("onboarding.stepLive"), cta: t("onboarding.ctaLive"), href: "/embed#verify", done: data.live },
-  ];
-}
+const CTA: Record<SetupStep, string> = { 1: "onboarding.ctaSource", 2: "onboarding.ctaTry", 3: "onboarding.ctaDeploy" };
+const TITLE: Record<SetupStep, string> = { 1: "setup.stepSource", 2: "setup.stepTry", 3: "setup.stepDeploy" };
 
-function focusTarget(hash: string) {
-  const target = document.getElementById(hash);
-  if (!target) return false;
-  target.scrollIntoView?.({ block: "center" });
-  target.focus({ preventScroll: true });
-  return true;
+function stepsFor(data: LaunchStatus, t: TranslateFn): LaunchStep[] {
+  return SETUP_STEPS.map((n) => ({
+    id: String(n),
+    title: t(TITLE[n]),
+    cta: t(CTA[n]),
+    href: setupHref(n),
+    done: stepDone(n, data),
+  }));
 }
 
 export function OnboardingBar({ projectId }: { projectId: string }) {
@@ -69,15 +64,9 @@ export function OnboardingBar({ projectId }: { projectId: string }) {
     if (announcementTimer.current !== null) window.clearTimeout(announcementTimer.current);
   }, []);
 
-  if (!data) return null;
+  // The setup page shows the same three steps in full.
+  if (!data || pathname === "/setup") return null;
 
-  function followStep(event: MouseEvent<HTMLAnchorElement>, href: string) {
-    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    const [path, hash] = href.split("#");
-    if (path !== pathname || !hash || !focusTarget(hash)) return;
-    event.preventDefault();
-    window.history.replaceState(window.history.state, "", href);
-  }
   const doneCount = steps.filter((s) => s.done).length;
   const next = steps.find((s) => !s.done);
   // New projects see every step; once most of the work is done the bar stays compact.
@@ -107,7 +96,7 @@ export function OnboardingBar({ projectId }: { projectId: string }) {
         </div>
 
         {next ? (
-          <Link href={next.href} className="launch__next" onClick={(event) => followStep(event, next.href)}>
+          <Link href={next.href} className="launch__next">
             <span>{t("onboarding.next")}</span>
             <b>{next.title}</b>
             <IconArrowRight size={14} />
@@ -140,7 +129,7 @@ export function OnboardingBar({ projectId }: { projectId: string }) {
               </span>
               <div className="launch__step">
                 <b>{step.title}</b>
-                {step.done ? <small>{t("onboarding.done")}</small> : <Link href={step.href} onClick={(event) => followStep(event, step.href)}>{step.cta}</Link>}
+                {step.done ? <small>{t("onboarding.done")}</small> : <Link href={step.href}>{step.cta}</Link>}
               </div>
             </li>
           ))}

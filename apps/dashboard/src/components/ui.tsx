@@ -15,7 +15,7 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 import { useI18n } from "@/lib/i18n";
-import { IconAlert, IconCheck, IconChevronDown, IconInfo, IconX } from "./icons";
+import { IconAlert, IconCheck, IconChevronDown, IconInfo, IconSparkle, IconX } from "./icons";
 import styles from "./ui.module.css";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "dangerSolid";
@@ -398,23 +398,34 @@ export function Tabs<T extends string>({
   );
 }
 
+export type StateTone = "empty" | "error" | "done";
+
+const STATE_ICONS: Record<StateTone, ReactNode> = {
+  empty: <IconSparkle size={20} aria-hidden="true" />,
+  error: <IconAlert size={20} aria-hidden="true" />,
+  done: <IconCheck size={20} aria-hidden="true" />,
+};
+
+/** An empty, failed or all-clear state: an icon badge, a title, a line of help and an optional action. */
 export function StateBlock({
   icon,
   title,
   text,
   action,
+  tone = "empty",
 }: {
   icon?: ReactNode;
   title?: ReactNode;
   text?: ReactNode;
   action?: ReactNode;
+  tone?: StateTone;
 }) {
   return (
-    <div className={styles.state}>
-      {icon ? <span className={styles.stateIcon}>{icon}</span> : null}
+    <div className={styles.state} data-tone={tone}>
+      <span className={styles.stateIcon}>{icon ?? STATE_ICONS[tone]}</span>
       {title ? <div className={styles.stateTitle}>{title}</div> : null}
       {text ? <div className={styles.stateText}>{text}</div> : null}
-      {action}
+      {action ? <div className={styles.stateAction}>{action}</div> : null}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import { thresholdMeaning } from "./project-sections";
 import type { Project } from "@/lib/api/types";
 import { I18nProvider } from "@/lib/i18n";
 import { ProjectProvider } from "@/lib/project-context";
+import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 
 const auth = vi.hoisted(() => ({
   user: { id: "user-1", email: "a@example.com", display_name: "Ada", has_password: true },
@@ -41,6 +42,7 @@ const project: Project = {
   rerank_min_score: null,
   retrieval_defaults: { candidates: 30, top_k: 5, rerank_min_score: 0.05 },
   widget_config: {
+    ...DEFAULT_WIDGET_CONFIG,
     greeting: "", suggested_questions: [], bot_name: "", bot_avatar_url: null,
     persona: "", accent_color: "#0033ff", theme: "auto", position: "bottom-right",
   },
