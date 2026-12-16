@@ -862,3 +862,39 @@ def test_a_project_without_a_widget_name_keeps_the_plain_persona() -> None:
 
     assert DEFAULT_PERSONA in system
     assert "Your name is" not in system
+
+
+async def test_an_unanswered_followup_is_flagged_with_its_topic(
+    authed_client: AsyncClient, backend: FakeSearchBackend, stub_providers: FakeChatModel
+) -> None:
+    from sqlalchemy import select
+
+    from src.db.models import FlaggedQuestion
+    from src.db.session import session_scope
+
+    project_id, raw_key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+    headers = {"X-API-Key": raw_key}
+    stub_providers.reply = "Returns are allowed within 30 days."
+    first = await authed_client.post(
+        "/v1/chat", json={"message": "How long do I have to return an item?"}, headers=headers
+    )
+    conversation_id = dict(parse_sse(first.text))["conversation"]["conversation_id"]
+
+    backend.vector_results = []
+    backend.lexical_results = []
+    stub_providers.reply = "What documents do I need to return an item?"
+    second = await authed_client.post(
+        "/v1/chat",
+        json={"message": "What about documents?", "conversation_id": conversation_id},
+        headers=headers,
+    )
+    assert dict(parse_sse(second.text))["done"]["flagged"] is True
+
+    async with session_scope() as session:
+        flagged = (
+            await session.execute(
+                select(FlaggedQuestion).where(FlaggedQuestion.project_id == project_id)
+            )
+        ).scalar_one()
+    assert flagged.question_text == "What documents do I need to return an item?"
