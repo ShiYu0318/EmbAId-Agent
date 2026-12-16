@@ -103,6 +103,7 @@ class Settings(BaseSettings):
     adaptive_retrieval_enabled: bool = False
     max_retrieval_rounds: int = 2
     contextual_embedding_enabled: bool = True
+    chunk_strategy: Literal["recursive", "adaptive"] = "recursive"
     # OCR for PDF pages without a text layer: a vision-capable chat model transcribes them.
     # Empty provider and model reuse the project's chat model. Needs the 'ocr' extra.
     ocr_enabled: bool = False
