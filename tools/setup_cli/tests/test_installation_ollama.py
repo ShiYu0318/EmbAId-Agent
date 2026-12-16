@@ -58,6 +58,7 @@ from setup_cli.installation.planner import (
     PlannerOptions,
     plan_installation,
 )
+from setup_cli.providers.ollama import check_installation_in_context
 
 ENDPOINT = "http://localhost:11434"
 
@@ -242,6 +243,26 @@ class FakeProcess:
 
 
 class OllamaPreparationTests(unittest.TestCase):
+    def test_ollama_version_probe_timeout_is_overridable_without_changing_default(
+        self,
+    ) -> None:
+        executable = Path("/selected/ollama")
+        environment = {"PATH": "/selected"}
+        for timeout in (3.0, 15.0):
+            with self.subTest(timeout=timeout):
+                with patch(
+                    "setup_cli.providers.ollama.run_command",
+                    return_value=CommandResult(
+                        str(executable), 0, "ollama version is 0.5.0\n"
+                    ),
+                ) as run:
+                    kwargs = {} if timeout == 3.0 else {"timeout": timeout}
+                    result = check_installation_in_context(
+                        True, environment, executable, **kwargs
+                    )
+                self.assertEqual(result.status, Status.PASS)
+                self.assertEqual(run.call_args.kwargs["timeout"], timeout)
+
     def setUp(self):
         # Integration plans target the supported adapter host while exercising
         # fake processes and HTTP. Unsupported-host rejection remains covered
@@ -379,8 +400,7 @@ class OllamaPreparationTests(unittest.TestCase):
     def test_ollama_reuse_runs_selected_executable_probe_portably(self):
         with tempfile.TemporaryDirectory() as temporary:
             executable = self._write_tool(
-                Path(temporary)
-                / ("ollama.exe" if os.name == "nt" else "ollama"),
+                Path(temporary) / ("ollama.exe" if os.name == "nt" else "ollama"),
                 'echo "ollama version 0.5.0"',
             )
             action = InstallAction(
@@ -2376,6 +2396,7 @@ class OllamaPreparationTests(unittest.TestCase):
                 "DEFAULT_EMBEDDING_MODEL": "nomic-embed-text",
                 "EMBEDDING_DIMENSIONS": "768",
                 "OLLAMA_BASE_URL": ENDPOINT,
+                "QUEUE_ENABLED": "false",
             }
             context = ExecutionContext(root, path_entries=(brew_bin,))
             configuration_manager = ConfigurationManager(context, environ=environment)
@@ -2388,7 +2409,9 @@ class OllamaPreparationTests(unittest.TestCase):
             )
             planning = plan_installation(report, root, options)
             self.assertTrue(planning.is_executable)
-            preview = configuration_manager.preview()
+            from setup_cli.wizard_orchestrator import _configuration_request
+
+            preview = configuration_manager.preview(_configuration_request(planning))
             self.assertFalse(preview.blocked)
             fake_client = FakeOllama(
                 (
@@ -2749,7 +2772,7 @@ class OllamaPreparationTests(unittest.TestCase):
             )
             raced_process = FakeProcess()
             configuration_manager2 = ConfigurationManager(context2, environ=environment)
-            preview2 = configuration_manager2.preview()
+            preview2 = configuration_manager2.preview(_configuration_request(planning2))
 
             class RaceClient(FakeOllama):
                 def tags(self, endpoint):

@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from setup_cli.core.commands import run_command
 from setup_cli.core.http import validate_loopback_http_url
 from setup_cli.core.models import Status
+from setup_cli.core.versions import at_least, is_prerelease, parse_version
 from setup_cli.deployments.local import parse_env_text
 from setup_cli.installation.configuration import ConfigState, ConfigurationManager
 from setup_cli.installation.context import (
@@ -61,6 +62,13 @@ _EXPECTED_DEPENDENCIES = {
     ServiceId.DASHBOARD: (ServiceId.BACKEND_API,),
 }
 _SAFE_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}\Z", re.ASCII)
+_VERSION_OUTPUT = re.compile(
+    r"v?((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){1,3}"
+    r"(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?"
+    r"(?:\+[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)\Z",
+    re.ASCII,
+)
+_NODE_MINIMUM = re.compile(r">=((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){0,3})\Z", re.ASCII)
 
 
 class RuntimePreflightMode(StrEnum):
@@ -855,13 +863,6 @@ def _path_state(path: Path | None) -> ExecutableState:
     return ExecutableState.VERIFIED
 
 
-def _version_tuple(value: str) -> tuple[int, ...] | None:
-    match = re.search(r"(?<![0-9])v?(\d+)\.(\d+)(?:\.(\d+))?", value)
-    if match is None:
-        return None
-    return tuple(int(item or 0) for item in match.groups())
-
-
 def _run_version(
     name: str,
     path: Path,
@@ -899,23 +900,33 @@ def _run_version(
     )
     if result.error or result.timed_out or result.returncode != 0:
         return ExecutableState.ERROR, ""
-    output = f"{result.stdout}\n{result.stderr}".strip()
-    version = _version_tuple(output)
+    output_lines = tuple(
+        line.strip()
+        for stream in (result.stdout, result.stderr)
+        for line in stream.splitlines()
+        if line.strip()
+    )
+    version_text = next(
+        (candidate for line in output_lines if (candidate := _reported_version(line))),
+        None,
+    )
+    if version_text is None:
+        return ExecutableState.UNVERIFIED, ""
+    output = version_text
+    version = parse_version(version_text)
     if name == "node":
         try:
-            required_node = (
-                read_repository_requirements(context.repo_root)
-                .node.removeprefix(">=")
-                .strip()
-            )
+            node_requirement = read_repository_requirements(context.repo_root).node
         except (OSError, UnicodeError, ValueError, TypeError):
             return ExecutableState.ERROR, ""
-        required_version = _version_tuple(required_node)
+        requirement_match = _NODE_MINIMUM.fullmatch(node_requirement)
+        if requirement_match is None:
+            return ExecutableState.ERROR, ""
+        required_node = requirement_match.group(1)
+        compatible = at_least(version_text, required_node)
         return (
             (ExecutableState.VERIFIED, output)
-            if version is not None
-            and required_version is not None
-            and version >= required_version
+            if version is not None and compatible is True
             else (ExecutableState.UNVERIFIED, "")
         )
     if name == "pnpm":
@@ -923,13 +934,20 @@ def _run_version(
             expected = read_repository_requirements(context.repo_root).pnpm
         except (OSError, UnicodeError, ValueError, TypeError):
             return ExecutableState.ERROR, ""
-        expected_version = _version_tuple(expected)
+        expected_version = parse_version(expected)
         return (
             (ExecutableState.VERIFIED, output)
-            if version is not None and version == expected_version
+            if version is not None
+            and version == expected_version
+            and not is_prerelease(version_text)
             else (ExecutableState.UNVERIFIED, "")
         )
     return ExecutableState.ERROR, ""
+
+
+def _reported_version(output: str) -> str | None:
+    match = _VERSION_OUTPUT.fullmatch(output)
+    return match.group(1) if match is not None else None
 
 
 def _verify_api_python(context: ExecutionContext) -> ExecutableState:
@@ -968,7 +986,9 @@ def _verify_api_python(context: ExecutionContext) -> ExecutableState:
         selected = executable.resolve(strict=True)
         version = tuple(info["version"])
         try:
-            required_python = _version_tuple(read_repository_requirements(root).python)
+            required_python = parse_version(
+                read_repository_requirements(root).python.removeprefix(">=").strip()
+            )
         except (OSError, UnicodeError, ValueError, TypeError):
             return ExecutableState.ERROR
         valid = (
@@ -1005,22 +1025,44 @@ def _port_state(endpoint: str) -> PortState:
         pass
     if not addresses:
         return PortState.UNKNOWN
+    reuse_time_wait: bool | None = None
     available = False
     for family, socktype, proto, _canonname, sockaddr in addresses:
         try:
             with socket.socket(family, socktype, proto) as probe:
                 probe.settimeout(0.35)
                 result = probe.connect_ex(sockaddr)
-            if result == 0:
-                return PortState.OCCUPIED
-            with socket.socket(family, socktype, proto) as binder:
-                binder.bind(sockaddr)
-            available = True
-        except OSError as error:
-            if error.errno in {errno.EADDRINUSE, 10048}:
-                return PortState.OCCUPIED
-            if error.errno not in {errno.ECONNREFUSED, 10061}:
+        except (OSError, AttributeError):
+            return PortState.UNKNOWN
+        if result == 0:
+            return PortState.OCCUPIED
+        if result not in {errno.ECONNREFUSED, 10061}:
+            return PortState.UNKNOWN
+        if reuse_time_wait is None:
+            try:
+                system, architecture = _default_platform()
+            except Exception:  # noqa: BLE001 - unknown platform fails closed
                 return PortState.UNKNOWN
+            reuse_time_wait = system == "Darwin" and architecture.casefold() in {
+                "arm64",
+                "aarch64",
+            }
+        try:
+            with socket.socket(family, socktype, proto) as binder:
+                if reuse_time_wait:
+                    try:
+                        binder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    except (OSError, AttributeError):
+                        return PortState.UNKNOWN
+                try:
+                    binder.bind(sockaddr)
+                except OSError as error:
+                    if error.errno in {errno.EADDRINUSE, 10048}:
+                        return PortState.OCCUPIED
+                    return PortState.UNKNOWN
+            available = True
+        except (OSError, AttributeError):
+            return PortState.UNKNOWN
     return PortState.AVAILABLE if available else PortState.UNKNOWN
 
 

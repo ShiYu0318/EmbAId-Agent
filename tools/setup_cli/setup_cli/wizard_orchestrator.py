@@ -318,6 +318,9 @@ def _configuration_request(planning: PlanningResult) -> ConfigurationRequest:
     chat_model = params.get("chat_model") or target.get("chat_model")
     embedding_model = params.get("embedding_model") or target.get("embedding_model")
     endpoint = params.get("ollama_base_url") or target.get("ollama_base_url")
+    queue_text = params.get("queue_enabled")
+    if queue_text is not None and queue_text not in {"true", "false"}:
+        raise ValueError("configuration target is incomplete")
     if not chat_model or not embedding_model or not endpoint or dimension <= 0:
         raise ValueError("configuration target is incomplete")
     return ConfigurationRequest(
@@ -329,6 +332,7 @@ def _configuration_request(planning: PlanningResult) -> ConfigurationRequest:
         embedding_model=embedding_model,
         embedding_dimension=dimension,
         ollama_base_url=endpoint,
+        queue_enabled=None if queue_text is None else queue_text == "true",
         replace_invalid_jwt=params.get("jwt_action") == "replace",
     )
 

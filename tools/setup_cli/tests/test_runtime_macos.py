@@ -697,6 +697,119 @@ class RuntimeMacOSTests(unittest.TestCase):
             "runtime.ownership_unverified",
         )
 
+    def test_exited_leader_group_wait_confirms_disappearance_within_fixed_deadline(
+        self,
+    ):
+        clock = [0.0]
+        probes = iter((True, True, False))
+        adapter = self._adapter(
+            graceful_timeout=0.2,
+            monotonic=lambda: clock[0],
+            sleep=lambda duration: clock.__setitem__(0, clock[0] + duration),
+            process_group_probe=lambda _group: next(probes),
+        )
+        handle = adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
+        process = self.processes[0]
+        process.returncode = 0
+
+        self.assertTrue(adapter.graceful_shutdown(handle, handle.identity_evidence))
+        self.assertEqual(clock[0], 0.1)
+        self.assertEqual(self.signals, [])
+        self.assertEqual(adapter.cleanup_evidence("session-a"), ())
+
+    def test_exited_leader_group_present_until_deadline_keeps_obligation(self):
+        clock = [0.0]
+        probes = []
+
+        def group_probe(_group):
+            probes.append(clock[0])
+            return True
+
+        adapter = self._adapter(
+            graceful_timeout=0.12,
+            monotonic=lambda: clock[0],
+            sleep=lambda duration: clock.__setitem__(0, clock[0] + duration),
+            process_group_probe=group_probe,
+        )
+        handle = adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
+        self.processes[0].returncode = 0
+
+        self.assertFalse(adapter.graceful_shutdown(handle, handle.identity_evidence))
+        self.assertAlmostEqual(clock[0], 0.12)
+        self.assertEqual(len(probes), 4)
+        self.assertEqual(self.signals, [])
+        self.assertEqual(adapter.cleanup_evidence("session-a"), (ServiceId.OLLAMA,))
+
+    def test_exited_leader_unknown_group_probe_until_deadline_keeps_obligation(self):
+        clock = [0.0]
+        adapter = self._adapter(
+            graceful_timeout=0.12,
+            monotonic=lambda: clock[0],
+            sleep=lambda duration: clock.__setitem__(0, clock[0] + duration),
+            process_group_probe=lambda _group: None,
+        )
+        handle = adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
+        self.processes[0].returncode = 0
+
+        self.assertFalse(adapter.graceful_shutdown(handle, handle.identity_evidence))
+        self.assertAlmostEqual(clock[0], 0.12)
+        self.assertEqual(self.signals, [])
+        self.assertEqual(adapter.cleanup_evidence("session-a"), (ServiceId.OLLAMA,))
+
+    def test_exited_leader_unknown_group_probe_can_later_confirm_absence(self):
+        clock = [0.0]
+        probes = iter((None, None, False))
+        adapter = self._adapter(
+            graceful_timeout=0.2,
+            monotonic=lambda: clock[0],
+            sleep=lambda duration: clock.__setitem__(0, clock[0] + duration),
+            process_group_probe=lambda _group: next(probes),
+        )
+        handle = adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
+        self.processes[0].returncode = 0
+
+        self.assertTrue(adapter.graceful_shutdown(handle, handle.identity_evidence))
+        self.assertEqual(clock[0], 0.1)
+        self.assertEqual(adapter.cleanup_evidence("session-a"), ())
+
+    def test_exited_leader_group_absence_completes_without_wait(self):
+        clock = [0.0]
+        sleeps = []
+        adapter = self._adapter(
+            monotonic=lambda: clock[0],
+            sleep=sleeps.append,
+            process_group_probe=lambda _group: False,
+        )
+        handle = adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
+        self.processes[0].returncode = 0
+
+        self.assertTrue(adapter.graceful_shutdown(handle, handle.identity_evidence))
+        self.assertEqual(sleeps, [])
+        self.assertEqual(adapter.cleanup_evidence("session-a"), ())
+
+    def test_group_probe_does_not_reset_deadline(self):
+        clock = [0.0]
+        probes = []
+
+        def slow_probe(_group):
+            clock[0] += 0.06
+            probes.append(clock[0])
+            return True
+
+        adapter = self._adapter(
+            graceful_timeout=0.2,
+            monotonic=lambda: clock[0],
+            sleep=lambda duration: clock.__setitem__(0, clock[0] + duration),
+            process_group_probe=slow_probe,
+        )
+        handle = adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
+        self.processes[0].returncode = 0
+
+        self.assertFalse(adapter.graceful_shutdown(handle, handle.identity_evidence))
+        self.assertEqual(len(probes), 3)
+        self.assertEqual(adapter.cleanup_evidence("session-a"), (ServiceId.OLLAMA,))
+        self.assertEqual(self.signals, [])
+
     @unittest.skipUnless(hasattr(os, "killpg"), "requires POSIX process groups")
     def test_process_group_probe_fails_closed_for_errno_values(self):
         with patch(
@@ -736,6 +849,71 @@ class RuntimeMacOSTests(unittest.TestCase):
         self.assertTrue(adapter.force_cleanup(handle, handle.identity_evidence))
         self.assertEqual(process.returncode, -signal.SIGKILL)
         self.assertIsNotNone(process.poll())
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX process sessions")
+    def test_real_leader_exits_before_delayed_child_and_first_cleanup_succeeds(self):
+        marker = self.root / "delayed-child.ready"
+        child_code = (
+            "import os,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            f"open({str(marker)!r},'w').write(str(os.getpid())); "
+            "time.sleep(0.75)"
+        )
+        parent_code = (
+            "import signal,subprocess,sys; "
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); "
+            f"child=subprocess.Popen([sys.executable,'-c',{child_code!r}]); "
+            "signal.pause()"
+        )
+        controls = []
+
+        def real_factory(_command, **kwargs):
+            process = subprocess.Popen([sys.executable, "-c", parent_code], **kwargs)
+            controls.append(process)
+            self.addCleanup(self._reap_real_child, process)
+            return process
+
+        adapter = self._adapter(
+            process_factory=real_factory,
+            identity_probe=None,
+            signal_sender=None,
+            process_group_probe=None,
+            graceful_timeout=2.0,
+            force_timeout=0.5,
+        )
+        original_sender = adapter._signal_sender
+        signal_groups = []
+
+        def capture_signal(group_id, sig):
+            signal_groups.append((group_id, sig))
+            original_sender(group_id, sig)
+
+        adapter._signal_sender = capture_signal
+        handle = adapter.start(self.preflight, ServiceId.OLLAMA, "real-delay-session")
+        process = controls[0]
+        self.addCleanup(self._cleanup_real_group, process)
+        self._wait_for_marker(marker, process)
+
+        started = time.monotonic()
+        self.assertTrue(adapter.graceful_shutdown(handle, handle.identity_evidence))
+        elapsed = time.monotonic() - started
+
+        self.assertGreaterEqual(elapsed, 0.5)
+        self.assertLess(elapsed, 2.0)
+        self.assertEqual(process.returncode, 0)
+        self.assertIsNotNone(process.poll())
+        self.assertEqual(signal_groups, [(process.pid, signal.SIGTERM)])
+        self.assertEqual(adapter.cleanup_evidence("real-delay-session"), ())
+
+    def _cleanup_real_group(self, process):
+        if process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            process.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            self.fail("test-owned process leader was not reaped")
 
     def _start_real_child(self, *, ignore_sigterm):
         marker = self.root / f"child-{ignore_sigterm}.ready"

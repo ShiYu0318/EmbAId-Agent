@@ -11,6 +11,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from rich.console import Console
+from setup_cli.core.models import Status
+from setup_cli.installation.context import ExecutionContext
 from setup_cli.installation.models import (
     ActionType,
     CancellationToken,
@@ -25,7 +27,11 @@ from setup_cli.launcher import (
     build_parser,
     main,
 )
-from setup_cli.launcher_orchestrator import LauncherOrchestrator, LauncherRun
+from setup_cli.launcher_orchestrator import (
+    LauncherOrchestrator,
+    LauncherRun,
+    _prepare_runtime_context,
+)
 from setup_cli.locales import launcher_messages
 from setup_cli.runtime.macos import MacOSRuntimeAdapter
 from setup_cli.runtime.models import (
@@ -35,7 +41,11 @@ from setup_cli.runtime.models import (
     RuntimeSessionStatus,
     ServiceId,
 )
-from setup_cli.runtime.preflight import ExecutableState, PortState
+from setup_cli.runtime.preflight import (
+    ExecutableState,
+    PortState,
+    evaluate_runtime_preflight,
+)
 from setup_cli.runtime.session import RuntimeSessionController, SessionPhase
 from setup_cli.runtime.setup_integration import (
     SetupAuthorization,
@@ -57,6 +67,22 @@ from test_runtime_services import (
 
 
 class LauncherCliTests(unittest.TestCase):
+    def test_queue_unsupported_diagnostic_is_bilingual_and_actionable(self):
+        for language, expected in (
+            ("en", "does not manage a separate Queue Worker"),
+            ("zh-TW", "不管理額外的 Queue Worker"),
+        ):
+            with self.subTest(language=language):
+                output = io.StringIO()
+                terminal = LauncherTerminal(
+                    console=Console(file=output, width=120), language=language
+                )
+                terminal.show_failure("preflight.queue_unsupported")
+                text = output.getvalue()
+                self.assertIn(expected, text)
+                self.assertIn("QUEUE_ENABLED=false", text)
+                self.assertIn("process environment", text.lower())
+
     def test_help_is_localized_and_parsing_has_only_supported_options(self):
         english = build_parser("en").format_help()
         chinese = build_parser("zh-TW").format_help()
@@ -521,6 +547,212 @@ class LauncherReadinessPolicyTests(unittest.TestCase):
             platform_probe=lambda: ("Darwin", "arm64"),
         )
 
+    def test_context_preparation_selects_api_venv_and_keeps_base_python_separate(self):
+        original = replace(
+            self.context,
+            node_path=None,
+            pnpm_path=None,
+            api_python_path=None,
+            ollama_path=None,
+            api_venv_path=None,
+        )
+        cli_python = self.fixture.root / "tools/setup_cli/.venv/bin/python"
+        cli_python.parent.mkdir(parents=True, exist_ok=True)
+        cli_python.write_text("CLI venv test marker\n", encoding="utf-8")
+        cli_python.chmod(0o700)
+        discovered = {
+            "node": self.context.node_path,
+            "pnpm": self.context.pnpm_path,
+            "ollama": self.context.ollama_path,
+        }
+        api_python_relative = (
+            Path("apps/api/.venv/Scripts/python.exe")
+            if os.name == "nt"
+            else Path("apps/api/.venv/bin/python")
+        )
+
+        with (
+            patch(
+                "setup_cli.launcher_orchestrator.discover_repository_pnpm",
+                return_value=None,
+            ),
+            patch(
+                "setup_cli.launcher_orchestrator._python_tool_check",
+                return_value=SimpleNamespace(status=Status.PASS),
+            ),
+            patch(
+                "setup_cli.launcher_orchestrator.shutil.which",
+                side_effect=lambda name, path=None: str(discovered[name]),
+            ),
+        ):
+            selected = _prepare_runtime_context(original)
+
+        self.assertIsNone(original.api_python_path)
+        self.assertEqual(
+            selected.api_python_path,
+            self.context.repo_root / api_python_relative,
+        )
+        self.assertEqual(
+            selected.api_venv_path, self.context.repo_root / "apps/api/.venv"
+        )
+        self.assertNotEqual(selected.api_python_path, cli_python)
+        self.assertEqual(
+            selected.api_base_python_path, self.context.api_base_python_path
+        )
+        self.assertEqual(selected.node_path, self.context.node_path)
+        self.assertEqual(selected.pnpm_path, self.context.pnpm_path)
+        self.assertEqual(selected.ollama_path, self.context.ollama_path)
+
+    def test_existing_api_python_outside_repository_venv_is_not_replaced(self):
+        wrong_python = self.fixture.root / ".other-repo/api/.venv/bin/python"
+        wrong_python.parent.mkdir(parents=True)
+        wrong_python.write_text("untrusted interpreter marker\n", encoding="utf-8")
+        wrong_python.chmod(0o700)
+        context = replace(
+            self.context,
+            api_python_path=wrong_python,
+            api_venv_path=self.context.repo_root / "apps/api/.venv",
+        )
+
+        with self.assertRaises(ValueError):
+            _prepare_runtime_context(context)
+        self.assertEqual(context.api_python_path, wrong_python)
+
+    def test_unverified_new_api_python_is_not_handed_off(self):
+        original = replace(
+            self.context,
+            node_path=None,
+            pnpm_path=None,
+            api_python_path=None,
+            ollama_path=None,
+            api_venv_path=None,
+        )
+        with (
+            patch(
+                "setup_cli.launcher_orchestrator._python_tool_check",
+                return_value=SimpleNamespace(status=Status.ERROR),
+            ),
+            self.assertRaises(ValueError),
+        ):
+            _prepare_runtime_context(original)
+        self.assertIsNone(original.api_python_path)
+
+    def test_missing_api_venv_never_uses_bootstrap_base_python(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "apps/api").mkdir(parents=True)
+            base_python = root / "base-python"
+            base_python.write_text("base interpreter marker\n", encoding="utf-8")
+            base_python.chmod(0o700)
+            original = ExecutionContext(root, api_base_python_path=base_python)
+            with (
+                patch(
+                    "setup_cli.launcher_orchestrator.discover_repository_pnpm",
+                    return_value=None,
+                ),
+                patch(
+                    "setup_cli.launcher_orchestrator.shutil.which", return_value=None
+                ),
+            ):
+                selected = _prepare_runtime_context(original)
+            self.assertIsNone(selected.api_python_path)
+            self.assertEqual(selected.api_base_python_path, base_python)
+
+    def test_real_orchestration_passes_selected_context_to_readiness_and_preflight(
+        self,
+    ):
+        original = replace(
+            self.context,
+            node_path=None,
+            pnpm_path=None,
+            api_python_path=None,
+            ollama_path=None,
+            api_venv_path=None,
+        )
+        discovered = {
+            "node": self.context.node_path,
+            "pnpm": self.context.pnpm_path,
+            "ollama": self.context.ollama_path,
+        }
+        api_python_relative = (
+            Path("apps/api/.venv/Scripts/python.exe")
+            if os.name == "nt"
+            else Path("apps/api/.venv/bin/python")
+        )
+        observed_contexts = []
+        preflights = []
+        base_report = self.fixture.report(
+            InstallationReadiness.UNVERIFIED,
+            (
+                "ollama.models_available",
+                "ollama.chat_model",
+                "ollama.embedding_model",
+                "ollama.embedding_dimension",
+            ),
+        )
+
+        def readiness(current):
+            observed_contexts.append(current)
+            report = replace(base_report, execution_context=current)
+            preflights.append(
+                evaluate_runtime_preflight(
+                    current,
+                    report,
+                    environ=self.fixture.environment,
+                    platform_probe=lambda: ("Darwin", "arm64"),
+                    executable_probe=lambda *_args: ExecutableState.VERIFIED,
+                    port_probe=lambda _endpoint: PortState.AVAILABLE,
+                )
+            )
+            return report
+
+        with (
+            patch(
+                "setup_cli.launcher_orchestrator.discover_repository_pnpm",
+                return_value=None,
+            ),
+            patch(
+                "setup_cli.launcher_orchestrator._python_tool_check",
+                return_value=SimpleNamespace(status=Status.PASS),
+            ),
+            patch(
+                "setup_cli.launcher_orchestrator.shutil.which",
+                side_effect=lambda name, path=None: str(discovered[name]),
+            ),
+        ):
+            orchestrator = LauncherOrchestrator(
+                context=original,
+                wizard_runner=lambda *_args: self.fail("Wizard is not required"),
+                readiness_evaluator=readiness,
+                adapter_factory=lambda: self.adapter,
+                controller_factory=self.controller_factory,
+                platform_probe=lambda: ("Darwin", "arm64"),
+            )
+            run = orchestrator.start(
+                language="en",
+                approve_setup=lambda _report: self.fail(
+                    "deferred readiness is not Setup"
+                ),
+                cancellation=CancellationToken(),
+            )
+
+        self.assertEqual(len(observed_contexts), 1)
+        selected = observed_contexts[0]
+        self.assertIs(self.controller_calls[0][0], selected)
+        self.assertEqual(
+            selected.api_python_path,
+            self.context.repo_root / api_python_relative,
+        )
+        self.assertIs(preflights[0].execution_context, selected)
+        self.assertNotIn(
+            "preflight.api_python_mismatch",
+            {item.code for item in preflights[0].blockers},
+        )
+        if preflights[0].service_plan is not None:
+            self.assertIs(preflights[0].service_plan.execution_context, selected)
+        self.assertIsNone(original.api_python_path)
+        self.assertEqual(run.result.error_code, "runtime.preflight_blocked")
+
     def test_unverified_is_delegated_to_session_preflight_not_setup(self):
         report = self.fixture.report(
             InstallationReadiness.UNVERIFIED,
@@ -749,8 +981,8 @@ class LauncherReadinessPolicyTests(unittest.TestCase):
                             installation_result=result,
                         )
                     ),
-                    readiness_evaluator=lambda _context: initial,
-                    setup_revalidator=lambda _context: fresh,
+                    readiness_evaluator=lambda _context, report=initial: report,
+                    setup_revalidator=lambda _context, report=fresh: report,
                     adapter_factory=lambda: self.fail(
                         "unconfirmed Wizard cleanup must block Runtime"
                     ),
@@ -991,6 +1223,309 @@ class LauncherProductionIntegrationTests(unittest.TestCase):
         self.assertFalse(stopped.runtime_ready)
         self.assertEqual(adapter.registry.handles(process_session), ())
         self.assertEqual(len(processes), 2)
+
+    def test_wizard_success_with_ollama_only_unverified_continues_real_deferred_session(
+        self,
+    ):
+        fixture = self.fixture
+        context_paths = {
+            name: value.resolve(strict=True)
+            for name in (
+                "node_path",
+                "pnpm_path",
+                "uv_path",
+                "api_base_python_path",
+                "api_python_path",
+                "ollama_path",
+                "api_venv_path",
+            )
+            if (value := getattr(fixture.context, name)) is not None
+        }
+        fixture.context = replace(
+            fixture.context,
+            repo_root=fixture.root.resolve(strict=True),
+            **context_paths,
+        )
+        context = fixture.context
+        initial = fixture.report(InstallationReadiness.NOT_READY)
+        deferred = fixture.report(
+            InstallationReadiness.UNVERIFIED,
+            (
+                "ollama.models_available",
+                "ollama.chat_model",
+                "ollama.embedding_model",
+                "ollama.embedding_dimension",
+            ),
+        )
+        processes = []
+        readiness_calls = 0
+        public_session = "wizard-deferred-runtime"
+        process_session = f"{public_session}-g1"
+
+        def process_factory(command, **kwargs):
+            process = _FakePopen(command, kwargs)
+            processes.append(process)
+            return process
+
+        def signal_sender(group, _signal):
+            next(
+                process for process in processes if process.pid == group
+            ).returncode = 0
+
+        adapter = MacOSRuntimeAdapter(
+            process_factory=process_factory,
+            identity_probe=lambda process, group: (process.pid, group, group),
+            platform_probe=lambda: ("Darwin", "arm64"),
+            signal_sender=signal_sender,
+            process_group_probe=lambda _group: False,
+            termination_signals=(15, 9),
+        )
+
+        def port_probe(endpoint):
+            if endpoint.endswith(":11434"):
+                service_id = ServiceId.OLLAMA
+            elif endpoint.endswith(":8000"):
+                service_id = ServiceId.BACKEND_API
+            else:
+                service_id = ServiceId.DASHBOARD
+            return (
+                PortState.OCCUPIED
+                if any(
+                    handle.service_id == service_id
+                    for handle in adapter.registry.handles(process_session)
+                )
+                else PortState.AVAILABLE
+            )
+
+        options = {
+            "environ": fixture.environment,
+            "platform_probe": lambda: ("Darwin", "arm64"),
+            "executable_probe": lambda *_args: ExecutableState.VERIFIED,
+            "port_probe": port_probe,
+        }
+
+        def session_readiness(_context):
+            nonlocal readiness_calls
+            readiness_calls += 1
+            return deferred if readiness_calls <= 2 else fixture.report()
+
+        def controller_factory(effective_context, actual_adapter):
+            from setup_cli.runtime.services import RuntimeServiceCoordinator
+
+            return RuntimeSessionController(
+                execution_context=effective_context,
+                adapter=actual_adapter,
+                readiness_evaluator=session_readiness,
+                preflight_options=options,
+                coordinator_factory=lambda runtime_adapter: RuntimeServiceCoordinator(
+                    adapter=runtime_adapter,
+                    readiness_evaluator=session_readiness,
+                    ollama_client=_FakeOllama(),
+                    listener_inspector=_FakeListener(),
+                    health_probe=lambda *_args: True,
+                    preflight_options=options,
+                    startup_timeout=90,
+                    poll_interval=0.01,
+                ),
+            )
+
+        orchestrator = LauncherOrchestrator(
+            context=context,
+            wizard_runner=lambda effective, *_args: WizardOutcome(
+                WizardExitCode.SUCCESS, effective_context=effective
+            ),
+            readiness_evaluator=lambda _context: initial,
+            setup_revalidator=lambda _context: deferred,
+            adapter_factory=lambda: adapter,
+            controller_factory=controller_factory,
+            preflight_options=options,
+            platform_probe=lambda: ("Darwin", "arm64"),
+        )
+        run = orchestrator.start(
+            language="en",
+            approve_setup=lambda _report: True,
+            cancellation=CancellationToken(),
+            session_id=public_session,
+        )
+
+        self.assertEqual(
+            run.setup.status, SetupIntegrationStatus.WIZARD_SUCCESS_UNVERIFIED
+        )
+        self.assertIs(run.readiness.execution_context, context)
+        self.assertTrue(run.result.runtime_ready, repr(run.result))
+        self.assertEqual(
+            tuple(item.service_id for item in run.result.services),
+            (ServiceId.OLLAMA, ServiceId.BACKEND_API, ServiceId.DASHBOARD),
+        )
+        self.assertEqual(len(processes), 3)
+
+    def test_post_wizard_non_ollama_unverified_never_spawns(self):
+        fixture = self.fixture
+        context_paths = {
+            name: value.resolve(strict=True)
+            for name in (
+                "node_path",
+                "pnpm_path",
+                "uv_path",
+                "api_base_python_path",
+                "api_python_path",
+                "ollama_path",
+                "api_venv_path",
+            )
+            if (value := getattr(fixture.context, name)) is not None
+        }
+        fixture.context = replace(
+            fixture.context,
+            repo_root=fixture.root.resolve(strict=True),
+            **context_paths,
+        )
+        initial = fixture.report(InstallationReadiness.NOT_READY)
+        deferred = fixture.report(
+            InstallationReadiness.UNVERIFIED,
+            ("tool.node", "ollama.models_available"),
+        )
+        started = []
+        adapter = MacOSRuntimeAdapter(
+            process_factory=lambda *args, **kwargs: started.append((args, kwargs)),
+            platform_probe=lambda: ("Darwin", "arm64"),
+        )
+        options = {
+            "environ": fixture.environment,
+            "platform_probe": lambda: ("Darwin", "arm64"),
+            "executable_probe": lambda *_args: ExecutableState.VERIFIED,
+            "port_probe": lambda _endpoint: PortState.AVAILABLE,
+        }
+        orchestrator = LauncherOrchestrator(
+            context=fixture.context,
+            wizard_runner=lambda effective, *_args: WizardOutcome(
+                WizardExitCode.SUCCESS, effective_context=effective
+            ),
+            readiness_evaluator=lambda _context: initial,
+            setup_revalidator=lambda _context: deferred,
+            adapter_factory=lambda: adapter,
+            controller_factory=lambda context, runtime_adapter: (
+                RuntimeSessionController(
+                    execution_context=context,
+                    adapter=runtime_adapter,
+                    readiness_evaluator=lambda _context: deferred,
+                    preflight_options=options,
+                )
+            ),
+            preflight_options=options,
+            platform_probe=lambda: ("Darwin", "arm64"),
+        )
+        run = orchestrator.start(
+            language="en",
+            approve_setup=lambda _report: True,
+            cancellation=CancellationToken(),
+            session_id="wizard-invalid-deferred",
+        )
+        self.assertEqual(
+            run.setup.status, SetupIntegrationStatus.WIZARD_SUCCESS_UNVERIFIED
+        )
+        self.assertFalse(run.result.runtime_ready)
+        self.assertEqual(run.result.session_status, RuntimeSessionStatus.INCOMPLETE)
+        self.assertEqual(started, [])
+
+    def test_post_wizard_not_ready_and_error_block_before_controller_creation(self):
+        for state in (InstallationReadiness.NOT_READY, InstallationReadiness.ERROR):
+            with self.subTest(state=state):
+                fixture = self.fixture
+                context_paths = {
+                    name: value.resolve(strict=True)
+                    for name in (
+                        "node_path",
+                        "pnpm_path",
+                        "uv_path",
+                        "api_base_python_path",
+                        "api_python_path",
+                        "ollama_path",
+                        "api_venv_path",
+                    )
+                    if (value := getattr(fixture.context, name)) is not None
+                }
+                fixture.context = replace(
+                    fixture.context,
+                    repo_root=fixture.root.resolve(strict=True),
+                    **context_paths,
+                )
+                initial = fixture.report(InstallationReadiness.NOT_READY)
+                fresh = fixture.report(state)
+                controller_calls = []
+                orchestrator = LauncherOrchestrator(
+                    context=fixture.context,
+                    wizard_runner=lambda context, *_args: WizardOutcome(
+                        WizardExitCode.SUCCESS, effective_context=context
+                    ),
+                    readiness_evaluator=lambda _context, report=initial: report,
+                    setup_revalidator=lambda _context, report=fresh: report,
+                    adapter_factory=lambda: self.fail(
+                        "non-ready post-Wizard evidence must block Runtime"
+                    ),
+                    controller_factory=lambda *args, calls=controller_calls: (
+                        calls.append(args)
+                    ),
+                    platform_probe=lambda: ("Darwin", "arm64"),
+                )
+                run = orchestrator.start(
+                    language="en",
+                    approve_setup=lambda _report: True,
+                    cancellation=CancellationToken(),
+                )
+                expected = (
+                    SetupIntegrationStatus.WIZARD_SUCCESS_NOT_READY
+                    if state == InstallationReadiness.NOT_READY
+                    else SetupIntegrationStatus.WIZARD_SUCCESS_ERROR
+                )
+                self.assertEqual(run.setup.status, expected)
+                self.assertEqual(controller_calls, [])
+                self.assertFalse(run.result.runtime_ready)
+
+    def test_post_wizard_foreign_effective_context_blocks_runtime(self):
+        fixture = self.fixture
+        context_paths = {
+            name: value.resolve(strict=True)
+            for name in (
+                "node_path",
+                "pnpm_path",
+                "uv_path",
+                "api_base_python_path",
+                "api_python_path",
+                "ollama_path",
+                "api_venv_path",
+            )
+            if (value := getattr(fixture.context, name)) is not None
+        }
+        fixture.context = replace(
+            fixture.context,
+            repo_root=fixture.root.resolve(strict=True),
+            **context_paths,
+        )
+        initial = fixture.report(InstallationReadiness.NOT_READY)
+        foreign_context = ExecutionContext(fixture.root.parent / "other-repository")
+        controller_calls = []
+        orchestrator = LauncherOrchestrator(
+            context=fixture.context,
+            wizard_runner=lambda *_args: WizardOutcome(
+                WizardExitCode.SUCCESS, effective_context=foreign_context
+            ),
+            readiness_evaluator=lambda _context: initial,
+            adapter_factory=lambda: self.fail(
+                "foreign Wizard context must block Runtime"
+            ),
+            controller_factory=lambda *_args: controller_calls.append(True),
+            context_preparer=lambda context: context,
+            platform_probe=lambda: ("Darwin", "arm64"),
+        )
+        run = orchestrator.start(
+            language="en",
+            approve_setup=lambda _report: True,
+            cancellation=CancellationToken(),
+        )
+        self.assertIsNotNone(run.setup, repr(run.result))
+        self.assertEqual(run.setup.status, SetupIntegrationStatus.CONTEXT_INVALID)
+        self.assertEqual(controller_calls, [])
+        self.assertFalse(run.result.runtime_ready)
 
     def test_deferred_signal_at_spawn_boundary_cleans_owned_and_preserves_external(
         self,

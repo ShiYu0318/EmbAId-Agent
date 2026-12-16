@@ -256,10 +256,19 @@ class RichWizardInteraction:
                 selected.add(tool)
         options["selected_installations"] = frozenset(selected)
 
-        configure = facts.state in {
-            ConfigurationState.MISSING,
-            ConfigurationState.INCOMPLETE,
-        } and self._confirm(msg["wizard.configure"])
+        queue_repair_needed = (
+            facts.state == ConfigurationState.VALID_OLLAMA
+            and facts.queue_enabled is None
+            and facts.queue_enabled_present is False
+        )
+        configure = (
+            facts.state
+            in {
+                ConfigurationState.MISSING,
+                ConfigurationState.INCOMPLETE,
+            }
+            or queue_repair_needed
+        ) and self._confirm(msg["wizard.configure"])
         options["configure_missing_settings"] = configure
         service_check = checks.get("ollama.service")
         options["prepare_temporary_ollama"] = bool(

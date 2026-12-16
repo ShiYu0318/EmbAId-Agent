@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import platform
+import shutil
+import stat
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 
-from setup_cli.installation.context import ExecutionContext
+from setup_cli.core.models import Status
+from setup_cli.deployments.local import _python_tool_check
+from setup_cli.installation.context import (
+    ExecutionContext,
+    discover_repository_pnpm,
+)
 from setup_cli.installation.models import (
     CancellationToken,
+    ExecutionContextUpdate,
 )
+from setup_cli.installation.requirements import read_repository_requirements
 from setup_cli.runtime.macos import MacOSRuntimeAdapter
 from setup_cli.runtime.models import (
     InstallationReadiness,
@@ -78,6 +88,7 @@ class LauncherOrchestrator:
         progress_observer: ProgressObserver | None = None,
         preflight_options: Mapping[str, object] | None = None,
         platform_probe: Callable[[], tuple[str, str]] | None = None,
+        context_preparer: Callable[[ExecutionContext], ExecutionContext] | None = None,
     ) -> None:
         if not isinstance(context, ExecutionContext):
             raise TypeError("context must be an ExecutionContext")
@@ -92,6 +103,7 @@ class LauncherOrchestrator:
         self._platform_probe = platform_probe or (
             lambda: (platform.system(), platform.machine())
         )
+        self._context_preparer = context_preparer or _prepare_runtime_context
 
     def start(
         self,
@@ -135,6 +147,20 @@ class LauncherOrchestrator:
                 InstallationReadiness.ERROR, "launcher.repository_invalid"
             )
 
+        try:
+            context = self._context_preparer(self.context)
+            if (
+                not isinstance(context, ExecutionContext)
+                or context.repo_root != self.context.repo_root
+            ):
+                raise ValueError
+            self.context = context
+        except Exception:  # noqa: BLE001 - selection failures must stay fail closed
+            return self._failed(
+                InstallationReadiness.ERROR,
+                "runtime.executable_selection_failed",
+            )
+
         if cancellation.is_cancelled:
             return self._failed(
                 InstallationReadiness.UNVERIFIED,
@@ -142,7 +168,7 @@ class LauncherOrchestrator:
                 cancelled=True,
             )
         try:
-            assessment = self._readiness_evaluator(self.context)
+            assessment = self._readiness_evaluator(context)
         except KeyboardInterrupt:
             cancellation.cancel()
             return self._failed(
@@ -156,7 +182,7 @@ class LauncherOrchestrator:
             )
         if (
             not isinstance(assessment, InstallationReadinessReport)
-            or assessment.execution_context is not self.context
+            or assessment.execution_context is not context
         ):
             return self._failed(
                 InstallationReadiness.ERROR, "runtime.readiness_context_mismatch"
@@ -254,7 +280,10 @@ class LauncherOrchestrator:
                     readiness=setup_result.readiness,
                     setup=setup_result,
                 )
-            if setup_result.status != SetupIntegrationStatus.WIZARD_SUCCESS_READY:
+            if setup_result.status not in {
+                SetupIntegrationStatus.WIZARD_SUCCESS_READY,
+                SetupIntegrationStatus.WIZARD_SUCCESS_UNVERIFIED,
+            }:
                 status, code = _setup_failure(setup_result.status)
                 return LauncherRun(
                     self._failed_result(
@@ -271,6 +300,54 @@ class LauncherOrchestrator:
                 else setup_result.readiness.execution_context
             )
             assessment = setup_result.readiness
+            try:
+                if assessment.execution_context is not context:
+                    raise ValueError("Wizard readiness is bound to a stale context")
+                prepared_context = self._context_preparer(context)
+                if (
+                    not isinstance(prepared_context, ExecutionContext)
+                    or prepared_context.repo_root != context.repo_root
+                ):
+                    raise ValueError
+                if prepared_context is not context:
+                    context = prepared_context
+                    assessment = self._readiness_evaluator(context)
+                    if (
+                        not isinstance(assessment, InstallationReadinessReport)
+                        or assessment.execution_context is not context
+                    ):
+                        raise ValueError
+                    setup_result = replace(setup_result, readiness=assessment)
+                if assessment.readiness not in {
+                    InstallationReadiness.READY,
+                    InstallationReadiness.UNVERIFIED,
+                }:
+                    status = (
+                        RuntimeSessionStatus.INCOMPLETE
+                        if assessment.readiness == InstallationReadiness.NOT_READY
+                        else RuntimeSessionStatus.FAILED
+                    )
+                    return LauncherRun(
+                        self._failed_result(
+                            assessment.readiness,
+                            "runtime.readiness_error"
+                            if status == RuntimeSessionStatus.FAILED
+                            else "runtime.installation_not_ready",
+                            status=status,
+                        ),
+                        readiness=assessment,
+                        setup=setup_result,
+                    )
+                self.context = context
+            except Exception:  # noqa: BLE001 - retain structured Wizard boundary
+                return LauncherRun(
+                    self._failed_result(
+                        InstallationReadiness.ERROR,
+                        "runtime.executable_selection_failed",
+                    ),
+                    readiness=assessment,
+                    setup=setup_result,
+                )
         elif assessment.readiness not in {
             InstallationReadiness.READY,
             InstallationReadiness.UNVERIFIED,
@@ -390,6 +467,103 @@ class LauncherOrchestrator:
             return
         with suppress(Exception):
             self._progress_observer(event)
+
+
+def _prepare_runtime_context(context: ExecutionContext) -> ExecutionContext:
+    """Resolve existing Runtime tools before Readiness, without installing tools.
+
+    Non-empty selections are never replaced. An absent API Python is selected
+    only from this repository's API venv; Bootstrap's base Python handoff is
+    intentionally not a candidate.
+    """
+    if not isinstance(context, ExecutionContext):
+        raise TypeError("context must be an ExecutionContext")
+    root = context.repo_root
+    expected_venv = root / "apps" / "api" / ".venv"
+    if context.api_venv_path not in {None, expected_venv}:
+        raise ValueError("API venv selection is outside this repository")
+
+    for directory in (root / "apps", root / "apps" / "api"):
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise ValueError("API project directory is unsafe")
+
+    try:
+        venv_info = expected_venv.lstat()
+    except FileNotFoundError:
+        if context.api_python_path is not None or context.api_venv_path is not None:
+            raise ValueError("selected API venv is missing") from None
+        api_python = None
+    else:
+        if not stat.S_ISDIR(venv_info.st_mode):
+            raise ValueError("API venv is not a repository-owned directory")
+        config_info = (expected_venv / "pyvenv.cfg").lstat()
+        if not stat.S_ISREG(config_info.st_mode):
+            raise ValueError("API venv identity file is unsafe")
+        from setup_cli.deployments.local import _api_venv_python
+
+        api_python = _api_venv_python(
+            root,
+            context.api_python_path,
+            expected_venv,
+        )
+        if (
+            context.api_python_path is not None
+            and api_python != context.api_python_path
+        ):
+            raise ValueError("selected API Python does not belong to this venv")
+        if api_python is not None and (
+            context.api_python_path is None or context.api_venv_path is None
+        ):
+            requirements = read_repository_requirements(root)
+            python_check = _python_tool_check(
+                root,
+                requirements.python.removeprefix(">=").strip(),
+                context.subprocess_environment(),
+                api_python,
+                expected_venv,
+                context.api_base_python_path,
+                context.api_base_python_identity,
+            )
+            if python_check.status != Status.PASS:
+                raise ValueError("API venv Python identity is not verified")
+
+    selected = context
+    if api_python is not None and (
+        selected.api_python_path is None or selected.api_venv_path is None
+    ):
+        selected = selected.with_update(
+            ExecutionContextUpdate(
+                "api_python.reuse",
+                "api_python",
+                api_python,
+                expected_venv,
+            )
+        )
+
+    environment = selected.subprocess_environment()
+    path_value = next(
+        (value for key, value in environment.items() if key.casefold() == "path"),
+        "",
+    )
+    for field_name, executable_name in (
+        ("node", "node"),
+        ("pnpm", "pnpm"),
+        ("ollama", "ollama"),
+    ):
+        if getattr(selected, f"{field_name}_path") is not None:
+            continue
+        candidate = discover_repository_pnpm(root) if field_name == "pnpm" else None
+        if candidate is None:
+            found = shutil.which(executable_name, path=path_value)
+            candidate = Path(found) if found is not None else None
+        if candidate is None:
+            continue
+        if not candidate.is_absolute():
+            raise ValueError("discovered executable path is not absolute")
+        selected = selected.with_update(
+            ExecutionContextUpdate(f"{field_name}.reuse", field_name, candidate)
+        )
+    return selected
 
 
 def _setup_failure(

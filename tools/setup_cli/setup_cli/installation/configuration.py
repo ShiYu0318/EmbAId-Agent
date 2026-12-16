@@ -45,7 +45,18 @@ _CONFIG_KEYS = (
     "DEFAULT_EMBEDDING_MODEL",
     "EMBEDDING_DIMENSIONS",
     "OLLAMA_BASE_URL",
+    "QUEUE_ENABLED",
 )
+_QUEUE_ENABLED_VALUES = {
+    "true": True,
+    "1": True,
+    "yes": True,
+    "on": True,
+    "false": False,
+    "0": False,
+    "no": False,
+    "off": False,
+}
 _CHAT_PROVIDERS = frozenset(
     {
         "anthropic",
@@ -127,6 +138,7 @@ class ConfigurationRequest:
     embedding_model: str | None = None
     embedding_dimension: int | None = None
     ollama_base_url: str | None = None
+    queue_enabled: bool | None = None
     replace_invalid_jwt: bool = False
 
     def __post_init__(self) -> None:
@@ -143,6 +155,8 @@ class ConfigurationRequest:
             raise ValueError("embedding dimension must be a positive integer")
         if self.ollama_base_url is not None:
             _validate_ollama_url(self.ollama_base_url)
+        if self.queue_enabled is not None and not isinstance(self.queue_enabled, bool):
+            raise TypeError("queue_enabled must be a boolean or None")
         if not isinstance(self.replace_invalid_jwt, bool):
             raise TypeError("replace_invalid_jwt must be a boolean")
 
@@ -184,6 +198,8 @@ class FieldChange:
                 not self.value.isdigit() or int(self.value) <= 0
             ):
                 raise ValueError("embedding dimension must be a positive integer")
+            if self.key == "QUEUE_ENABLED" and self.value not in {"true", "false"}:
+                raise ValueError("queue setting must be true or false")
 
 
 @dataclass(frozen=True)
@@ -565,6 +581,9 @@ class ConfigurationManager:
             return _blocked_preview("config.read_failed", request)
         if snapshot is None:
             return _blocked_preview("config.unsafe_path", request)
+        raw_queue = snapshot.values.get("QUEUE_ENABLED")
+        if raw_queue is not None and _parse_queue_enabled(raw_queue) is None:
+            return _blocked_preview("config.invalid", request, snapshot)
         facts, state = _safe_facts_and_state(
             snapshot.values,
             snapshot.exists,
@@ -716,6 +735,32 @@ class ConfigurationManager:
                         "config.embedding_dimension_change_requires_verification"
                     )
 
+        queue_target = request.queue_enabled
+        if (
+            queue_target is None
+            and "QUEUE_ENABLED" not in values
+            and inspection.facts.state
+            in {ConfigurationState.MISSING, ConfigurationState.INCOMPLETE}
+        ):
+            # A newly configured local profile must explicitly opt into the
+            # inline processing mode supported by this Launcher.
+            queue_target = False
+        if queue_target is not None:
+            queue_value = "true" if queue_target else "false"
+            current_queue = values.get("QUEUE_ENABLED")
+            if _parse_queue_enabled(current_queue) is queue_target:
+                changes.append(
+                    FieldChange("QUEUE_ENABLED", ChangeKind.PRESERVE, queue_value)
+                )
+            else:
+                changes.append(
+                    FieldChange(
+                        "QUEUE_ENABLED",
+                        ChangeKind.ADD if current_queue is None else ChangeKind.MODIFY,
+                        queue_value,
+                    )
+                )
+
         secret = values.get("JWT_SECRET")
         process_secret = next(
             (
@@ -755,6 +800,11 @@ class ConfigurationManager:
                 and env_value is not None
                 and env_value != change.value
             ):
+                if change.key == "QUEUE_ENABLED":
+                    env_queue = _parse_queue_enabled(env_value)
+                    expected_queue = _parse_queue_enabled(change.value)
+                    if env_queue is not None and env_queue is expected_queue:
+                        continue
                 return _blocked_preview(
                     "config.process_environment_conflict", request, snapshot
                 )
@@ -1432,6 +1482,9 @@ def _facts_and_state(
     embedding_model = values.get("DEFAULT_EMBEDDING_MODEL") or None
     dimension_raw = values.get("EMBEDDING_DIMENSIONS") or None
     url = values.get("OLLAMA_BASE_URL") or None
+    queue_raw = values.get("QUEUE_ENABLED")
+    queue_enabled = _parse_queue_enabled(queue_raw)
+    queue_valid = None if queue_raw is None else queue_enabled is not None
     jwt_ok = _secret_valid(values.get("JWT_SECRET"))
     jwt_value = values.get("JWT_SECRET")
     jwt_present = "JWT_SECRET" in values
@@ -1441,7 +1494,14 @@ def _facts_and_state(
         "jwt_secret_empty": jwt_present and not (jwt_value or "").strip(),
         "config_file_exists": exists,
         "configuration_sources": configuration_sources,
+        "queue_enabled": queue_enabled,
+        "queue_enabled_valid": queue_valid,
+        "queue_enabled_present": queue_raw is not None,
     }
+    if queue_valid is False:
+        return ConfigurationFacts(
+            state=ConfigurationState.INVALID, **facts_common
+        ), ConfigState.INVALID
     declared_profile = any(
         key in values
         for key in (
@@ -1707,9 +1767,13 @@ def _preview_matches_action(
         "embedding_model": "DEFAULT_EMBEDDING_MODEL",
         "embedding_dimension": "EMBEDDING_DIMENSIONS",
         "ollama_base_url": "OLLAMA_BASE_URL",
+        "queue_enabled": "QUEUE_ENABLED",
     }
-    expected_params = set(fields) | {"jwt_action"}
-    if set(params) != expected_params:
+    required_params = set(fields) - {"queue_enabled"} | {"jwt_action"}
+    if frozenset(params) not in {
+        frozenset(required_params),
+        frozenset(set(fields) | {"jwt_action"}),
+    }:
         return False
     if params.get("jwt_action") != preview.secret_action.value:
         return False
@@ -1718,7 +1782,9 @@ def _preview_matches_action(
         or target_values.get("DEFAULT_EMBEDDING_PROVIDER") != "ollama"
     ):
         return False
-    return all(target_values.get(fields[key]) == params[key] for key in fields)
+    return all(
+        target_values.get(fields[key]) == params[key] for key in params if key in fields
+    )
 
 
 def _configuration_source(
@@ -1888,6 +1954,13 @@ def _inspection_matches_target(
             else None
         ),
         "OLLAMA_BASE_URL": inspection.facts.ollama_base_url,
+        "QUEUE_ENABLED": (
+            None
+            if inspection.facts.queue_enabled is None
+            else "true"
+            if inspection.facts.queue_enabled
+            else "false"
+        ),
     }
     for key, expected in target_values.items():
         if key == "JWT_SECRET":
@@ -1900,10 +1973,24 @@ def _inspection_matches_target(
 def _values_match_target(
     values: Mapping[str, str], target_values: Mapping[str, str]
 ) -> bool:
-    return all(
-        key == "JWT_SECRET" or values.get(key, _API_DEFAULTS.get(key)) == expected
-        for key, expected in target_values.items()
-    )
+    for key, expected in target_values.items():
+        if key == "JWT_SECRET":
+            continue
+        actual = values.get(key, _API_DEFAULTS.get(key))
+        if key == "QUEUE_ENABLED":
+            actual_queue = _parse_queue_enabled(actual)
+            expected_queue = _parse_queue_enabled(expected)
+            if actual_queue is None or actual_queue is not expected_queue:
+                return False
+        elif actual != expected:
+            return False
+    return True
+
+
+def _parse_queue_enabled(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    return _QUEUE_ENABLED_VALUES.get(value.casefold())
 
 
 def _inline_comment(value: str) -> str:

@@ -1,11 +1,15 @@
+import errno
 import json
 import os
+import platform
 import selectors
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +41,7 @@ from setup_cli.runtime.preflight import (
     PortState,
     RuntimePreflightMode,
     _evaluate_session_runtime_preflight,
+    _port_state,
     evaluate_runtime_preflight,
 )
 from setup_cli.runtime.readiness import (
@@ -153,10 +158,10 @@ class _Fixture:
         facts = ConfigurationFacts(
             state=ConfigurationState.VALID_OLLAMA,
             jwt_secret_validated=True,
-            chat_model="llama3",
-            embedding_model="nomic-embed-text",
-            embedding_dimension=768,
-            ollama_base_url="http://localhost:11434",
+            chat_model=self.environment["DEFAULT_CHAT_MODEL"],
+            embedding_model=self.environment["DEFAULT_EMBEDDING_MODEL"],
+            embedding_dimension=int(self.environment["EMBEDDING_DIMENSIONS"]),
+            ollama_base_url=self.environment["OLLAMA_BASE_URL"],
             chat_provider="ollama",
             embedding_provider="ollama",
         )
@@ -1430,6 +1435,111 @@ class RuntimeSessionProductionIntegrationTests(unittest.TestCase):
         ).handle
         self.assertIsNot(first_ollama, second_ollama)
 
+    def test_restart_waits_for_exited_leader_group_before_new_generation(self):
+        started = self.controller.start(session_id="delayed-group-restart")
+        self.assertTrue(started.runtime_ready, repr(started))
+        old_dashboard = self.adapter.registry._get(
+            "delayed-group-restart-g1", ServiceId.DASHBOARD
+        )
+        dashboard_pid = old_dashboard.process.pid
+        dashboard_probes = iter((True, False))
+
+        def group_probe(group_id):
+            if group_id == dashboard_pid:
+                return next(dashboard_probes)
+            return False
+
+        self.adapter._process_group_probe = group_probe
+        restarted = self.controller.restart()
+
+        self.assertTrue(restarted.runtime_ready, repr(restarted))
+        self.assertEqual(len(self.processes), 6)
+        self.assertEqual(self.adapter.cleanup_evidence("delayed-group-restart-g1"), ())
+
+    @unittest.skipUnless(
+        platform.system() == "Darwin"
+        and platform.machine().casefold() in {"arm64", "aarch64"},
+        "validates the supported macOS Apple Silicon TIME_WAIT restart path",
+    )
+    def test_restart_preflight_allows_real_api_time_wait_and_starts_new_generation(
+        self,
+    ):
+        api_port = _create_server_side_time_wait_port(self)
+        ports = self._configure_real_port_probes(api_port=api_port)
+        api_endpoint = ports[ServiceId.BACKEND_API]
+        self.assertEqual(_port_state(api_endpoint), PortState.AVAILABLE)
+
+        started = self.controller.start(session_id="time-wait-restart")
+        self.assertTrue(started.runtime_ready, repr(started))
+        self.assertEqual(len(self.processes), 3)
+
+        restarted = self.controller.restart()
+        self.assertTrue(restarted.runtime_ready, repr(restarted))
+        self.assertEqual(len(self.processes), 6)
+        self.assertEqual(
+            self.controller.snapshot.process_session_id, "time-wait-restart-g2"
+        )
+
+    def test_real_dashboard_listener_conflict_blocks_session_before_spawn(self):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            dashboard_port = listener.getsockname()[1]
+            endpoints = self._configure_real_port_probes(dashboard_port=dashboard_port)
+            self.assertEqual(
+                _port_state(endpoints[ServiceId.DASHBOARD]), PortState.OCCUPIED
+            )
+
+            result = self.controller.start(session_id="real-port-conflict")
+
+            self.assertFalse(result.runtime_ready)
+            self.assertEqual(self.processes, [])
+            self.assertIn(
+                result.error_code,
+                {"preflight.port_conflict", "preflight.port_unknown"},
+            )
+        finally:
+            listener.close()
+
+    def _configure_real_port_probes(self, *, api_port=None, dashboard_port=None):
+        ollama_port = _free_loopback_port()
+        api_port = api_port or _free_loopback_port()
+        dashboard_port = dashboard_port or _free_loopback_port()
+        endpoints = {
+            ServiceId.OLLAMA: f"http://127.0.0.1:{ollama_port}",
+            ServiceId.BACKEND_API: f"http://127.0.0.1:{api_port}",
+            ServiceId.DASHBOARD: f"http://127.0.0.1:{dashboard_port}",
+        }
+        environment = self.fixture.environment
+        environment.update(
+            {
+                "OLLAMA_BASE_URL": endpoints[ServiceId.OLLAMA],
+                "API_PUBLIC_URL": endpoints[ServiceId.BACKEND_API],
+                "DASHBOARD_URL": endpoints[ServiceId.DASHBOARD],
+                "CORS_ORIGINS": endpoints[ServiceId.DASHBOARD],
+                "NEXT_PUBLIC_API_URL": endpoints[ServiceId.BACKEND_API],
+            }
+        )
+        (self.fixture.root / "apps/dashboard/.env").write_text(
+            f"NEXT_PUBLIC_API_URL={endpoints[ServiceId.BACKEND_API]}\n",
+            encoding="utf-8",
+        )
+
+        def port_probe(endpoint):
+            for service_id, approved_endpoint in endpoints.items():
+                if endpoint == approved_endpoint and any(
+                    handle.service_id == service_id
+                    for handle in self.adapter.registry.handles(
+                        self.controller.snapshot.process_session_id or ""
+                    )
+                ):
+                    return PortState.OCCUPIED
+            return _port_state(endpoint)
+
+        self.preflight_options["port_probe"] = port_probe
+        return endpoints
+
     def test_external_ollama_disappearance_allows_owned_deferred_restart(self):
         self.external_ollama = True
         started = self.controller.start(session_id="external-session")
@@ -2514,6 +2624,92 @@ class RuntimeSessionControllerTests(unittest.TestCase):
 
 def _raise_keyboard_interrupt():
     raise KeyboardInterrupt
+
+
+def _free_loopback_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as candidate:
+        candidate.bind(("127.0.0.1", 0))
+        return candidate.getsockname()[1]
+
+
+def _create_server_side_time_wait_port(test_case):
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    accepted = threading.Event()
+    worker = None
+    client = None
+
+    def close_server_connection():
+        try:
+            connection, _peer = server.accept()
+        except OSError:
+            return
+        accepted.set()
+        connection.close()
+
+    try:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.settimeout(2)
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        worker = threading.Thread(target=close_server_connection, daemon=True)
+        worker.start()
+        client = socket.create_connection(("127.0.0.1", port), timeout=2)
+        client.settimeout(2)
+        test_case.assertTrue(accepted.wait(2), "test server did not accept connection")
+        test_case.assertEqual(client.recv(1), b"")
+    finally:
+        if client is not None:
+            client.close()
+        server.close()
+        if worker is not None:
+            worker.join(timeout=2)
+    test_case.assertFalse(worker.is_alive(), "test socket thread did not finish")
+
+    test_case.assertTrue(
+        _wait_for_time_wait_local_port(test_case, port),
+        "test did not establish server-side TIME_WAIT for its local port",
+    )
+    binder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        with test_case.assertRaises(OSError) as raised:
+            binder.bind(("127.0.0.1", port))
+        test_case.assertEqual(raised.exception.errno, errno.EADDRINUSE)
+    finally:
+        binder.close()
+    test_case.assertEqual(_port_state(f"http://127.0.0.1:{port}"), PortState.AVAILABLE)
+    return port
+
+
+def _wait_for_time_wait_local_port(test_case, port):
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        result = subprocess.run(
+            ["/usr/sbin/netstat", "-anv", "-p", "tcp"],
+            capture_output=True,
+            text=True,
+            timeout=1,
+            check=False,
+        )
+        test_case.assertEqual(result.returncode, 0, "netstat failed")
+        if any(
+            _netstat_local_port_and_state(line) == ("127.0.0.1", port, "TIME_WAIT")
+            for line in result.stdout.splitlines()
+        ):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _netstat_local_port_and_state(line):
+    fields = line.split()
+    if len(fields) < 7 or not fields[0].startswith("tcp"):
+        return None
+    local_address = fields[3]
+    local_port = local_address.rsplit(".", 1)[-1]
+    if not local_port.isdigit():
+        return None
+    return local_address.rsplit(".", 1)[0], int(local_port), fields[5]
 
 
 if __name__ == "__main__":

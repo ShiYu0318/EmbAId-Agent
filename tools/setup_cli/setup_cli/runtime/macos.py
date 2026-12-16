@@ -12,6 +12,7 @@ import signal
 import stat
 import subprocess
 import threading
+import time
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -250,6 +251,8 @@ class MacOSRuntimeAdapter:
         registry: RuntimeProcessRegistry | None = None,
         graceful_timeout: float = _GRACE_SECONDS,
         force_timeout: float = _FORCE_SECONDS,
+        monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._preflight_revalidator = preflight_revalidator
         self._process_factory = process_factory or subprocess.Popen
@@ -283,6 +286,8 @@ class MacOSRuntimeAdapter:
             raise ValueError("shutdown timeouts must be finite positive numbers")
         self._graceful_timeout = graceful_value
         self._force_timeout = force_value
+        self._monotonic = monotonic
+        self._sleep = sleep
         self._lock = threading.RLock()
         self._pending_controls: list[tuple[str, ServiceId, subprocess.Popen]] = []
         self._pending_failures: dict[int, str] = {}
@@ -533,6 +538,7 @@ class MacOSRuntimeAdapter:
                 continue
             if id(process) in registered_processes:
                 continue
+            deadline = self._monotonic() + self._force_timeout
             try:
                 ok = _terminate_direct(process, self._force_timeout)
             except KeyboardInterrupt:
@@ -542,7 +548,7 @@ class MacOSRuntimeAdapter:
             except Exception:  # noqa: BLE001 - retain pending control and continue
                 ok = False
                 self._pending_failures[id(process)] = "runtime.partial_cleanup_failed"
-            if ok and self._process_group_probe(process.pid) is False:
+            if ok and self._wait_for_process_group_gone(process, process.pid, deadline):
                 self._remove_pending(process)
                 self._pending_failures.pop(id(process), None)
                 cleaned.append(service_id)
@@ -625,6 +631,7 @@ class MacOSRuntimeAdapter:
                 if registered_entry is not None and registered_entry.process is process:
                     entry = registered_entry
             try:
+                deadline = self._monotonic() + self._force_timeout
                 cleanup_ok = (
                     self._cleanup_pending_entry(entry)
                     if entry is not None
@@ -639,7 +646,9 @@ class MacOSRuntimeAdapter:
             else:
                 cleanup_interrupted = False
             if entry is None:
-                group_gone = self._process_group_probe(process.pid) is False
+                group_gone = self._wait_for_process_group_gone(
+                    process, process.pid, deadline
+                )
                 if cleanup_ok and group_gone:
                     self._remove_pending(process)
                 else:
@@ -677,10 +686,9 @@ class MacOSRuntimeAdapter:
             raise RuntimeLifecycleError(code, cleanup_failed=not cleanup_ok) from None
 
     def _cleanup_pending_entry(self, entry: _OwnedProcess) -> bool:
+        deadline = self._monotonic() + self._force_timeout
         ok = _terminate_direct(entry.process, self._force_timeout)
-        if ok and self._process_group_probe(entry.process_group_id) is False:
-            self.registry._complete(entry)
-            self._remove_pending(entry.process)
+        if ok and self._finalize_if_group_gone(entry, deadline=deadline):
             self._pending_failures.pop(id(entry.process), None)
             return True
         self.registry._record_failure(entry, "runtime.partial_cleanup_failed")
@@ -710,7 +718,9 @@ class MacOSRuntimeAdapter:
             if verified is None or verified is not expected_identity:
                 # An exited leader is only clean when its private process group
                 # is absent. Never signal an old PGID after leader reaping.
-                if self._finalize_if_group_gone(entry):
+                timeout = self._force_timeout if force else self._graceful_timeout
+                deadline = self._monotonic() + timeout
+                if self._finalize_if_group_gone(entry, deadline=deadline):
                     return True
                 self.registry._record_failure(entry, "runtime.ownership_unverified")
                 return False
@@ -726,10 +736,12 @@ class MacOSRuntimeAdapter:
         if sig is None:
             self.registry._record_failure(entry, "runtime.signal_unsupported")
             return False
+        timeout = self._force_timeout if force else self._graceful_timeout
+        deadline = self._monotonic() + timeout
         try:
             self._signal_sender(entry.process_group_id, sig)
         except ProcessLookupError:
-            if self._finalize_if_group_gone(entry):
+            if self._finalize_if_group_gone(entry, deadline=deadline):
                 return True
             self.registry._record_failure(entry, "runtime.process_group_missing")
             return False
@@ -742,7 +754,7 @@ class MacOSRuntimeAdapter:
                 if error.errno == errno.ESRCH
                 else "runtime.signal_failed"
             )
-            if self._finalize_if_group_gone(entry):
+            if self._finalize_if_group_gone(entry, deadline=deadline):
                 return True
             self.registry._record_failure(entry, code)
             return False
@@ -752,9 +764,8 @@ class MacOSRuntimeAdapter:
         except Exception:  # noqa: BLE001 - arbitrary sender errors fail closed
             self.registry._record_failure(entry, "runtime.signal_failed")
             return False
-        timeout = self._force_timeout if force else self._graceful_timeout
         try:
-            entry.process.wait(timeout=timeout)
+            entry.process.wait(timeout=max(0.0, deadline - self._monotonic()))
         except subprocess.TimeoutExpired:
             self.registry._record_failure(
                 entry,
@@ -773,22 +784,55 @@ class MacOSRuntimeAdapter:
         except Exception:  # noqa: BLE001 - arbitrary wait errors fail closed
             self.registry._record_failure(entry, "runtime.wait_failed")
             return False
-        if not self._finalize_if_group_gone(entry):
+        if not self._finalize_if_group_gone(entry, deadline=deadline):
             self.registry._record_failure(entry, "runtime.descendants_unverified")
             return False
         return True
 
-    def _finalize_if_group_gone(self, entry: _OwnedProcess) -> bool:
+    def _finalize_if_group_gone(
+        self, entry: _OwnedProcess, *, deadline: float | None = None
+    ) -> bool:
         try:
             if entry.process.poll() is None:
                 return False
         except Exception:  # noqa: BLE001 - no safe group signal after probe failure
             return False
-        if self._process_group_probe(entry.process_group_id) is not False:
+        if deadline is None:
+            deadline = self._monotonic()
+        if not self._wait_for_process_group_gone(
+            entry.process, entry.process_group_id, deadline
+        ):
             return False
         self.registry._complete(entry)
         self._remove_pending(entry.process)
         return True
+
+    def _wait_for_process_group_gone(
+        self, process: subprocess.Popen, group_id: int, deadline: float
+    ) -> bool:
+        """Confirm an exited leader's group is absent within one fixed deadline."""
+        while True:
+            try:
+                if process.poll() is None:
+                    return False
+            except Exception:  # noqa: BLE001 - unknown leader state stays owned
+                return False
+            try:
+                group_exists = self._process_group_probe(group_id)
+            except Exception:  # noqa: BLE001 - an unknown probe is never absence
+                group_exists = None
+            now = self._monotonic()
+            if now > deadline:
+                return False
+            if group_exists is False:
+                try:
+                    return process.poll() is not None
+                except Exception:  # noqa: BLE001 - unknown leader state stays owned
+                    return False
+            remaining = deadline - now
+            if remaining <= 0:
+                return False
+            self._sleep(min(_POLL_INTERVAL, remaining))
 
     def _entry_is_consistent(self, entry: _OwnedProcess, handle: ServiceHandle) -> bool:
         return (

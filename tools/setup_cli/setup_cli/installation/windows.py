@@ -303,17 +303,26 @@ class WindowsInstallerAdapter(MacOSInstallerAdapter):
         tool: str | None,
         executable: Path | None,
         context: ExecutionContext,
+        *,
+        timeout: float | None = None,
     ) -> CheckResult:
+        probe_options = {} if timeout is None else {"timeout": timeout}
         if tool == "pnpm" and executable is not None:
             env = context.subprocess_environment()
             pin = _pnpm_pin(context.repo_root)
             if pin is None:
-                return _inspect_tool(check_id, tool, executable, context)
+                return _inspect_tool(
+                    check_id, tool, executable, context, **probe_options
+                )
             if is_pnpm_javascript_entrypoint(executable):
-                return _inspect_tool(check_id, tool, executable, context)
+                return _inspect_tool(
+                    check_id, tool, executable, context, **probe_options
+                )
             resolved_js = _resolve_windows_pnpm_cmd_js(executable)
             if resolved_js is not None and context.node_path is not None:
-                return _inspect_tool(check_id, tool, resolved_js, context)
+                return _inspect_tool(
+                    check_id, tool, resolved_js, context, **probe_options
+                )
             if (
                 executable.is_file()
                 and executable.suffix.casefold() in {".exe", ".cmd", ".bat"}
@@ -328,8 +337,9 @@ class WindowsInstallerAdapter(MacOSInstallerAdapter):
                     cwd=context.repo_root,
                     environment=env,
                     executable=executable,
+                    **probe_options,
                 )
-        return _inspect_tool(check_id, tool, executable, context)
+        return _inspect_tool(check_id, tool, executable, context, **probe_options)
 
     def _validated_pnpm_command(
         self, action: InstallAction, context: ExecutionContext

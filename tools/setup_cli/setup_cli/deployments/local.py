@@ -19,6 +19,18 @@ from setup_cli.core.versions import at_least, is_prerelease, parse_version
 from setup_cli.platforms import get_platform_adapter
 from setup_cli.providers.ollama import OllamaProvider
 
+DEFAULT_TOOL_VERSION_PROBE_TIMEOUT_SECONDS = 3.0
+WINDOWS_TOOL_VERSION_PROBE_TIMEOUT_SECONDS = 6.0
+
+
+def _default_tool_version_probe_timeout_seconds() -> float:
+    return (
+        WINDOWS_TOOL_VERSION_PROBE_TIMEOUT_SECONDS
+        if os.name == "nt"
+        else DEFAULT_TOOL_VERSION_PROBE_TIMEOUT_SECONDS
+    )
+
+
 if TYPE_CHECKING:
     from setup_cli.installation.context import ExecutionContext
 
@@ -148,6 +160,7 @@ def _tool(
     environment: Mapping[str, str] | None = None,
     executable: Path | None = None,
     node_executable: Path | None = None,
+    timeout: float | None = None,
 ) -> CheckResult:
     required_version = f"=={minimum}" if exact else f">={minimum}" if minimum else None
     tool_name = {
@@ -164,7 +177,13 @@ def _tool(
         if executable
         else command
     )
-    options = {"timeout": 6 if os.name == "nt" else 3}
+    options = {
+        "timeout": (
+            _default_tool_version_probe_timeout_seconds()
+            if timeout is None
+            else timeout
+        )
+    }
     if cwd is not None:
         options["cwd"] = cwd
     if environment is not None:
@@ -317,7 +336,9 @@ def _find_python(
         if store_candidate is None:
             store_candidate = found
         if non_store_path is None:
-            search = path_value if path_value is not None else os.environ.get("PATH", "")
+            search = (
+                path_value if path_value is not None else os.environ.get("PATH", "")
+            )
             non_store_path = os.pathsep.join(
                 entry
                 for entry in search.split(os.pathsep)
@@ -584,6 +605,7 @@ def _python_tool_check(
     api_venv_path: Path | None = None,
     selected_base_python: Path | None = None,
     selected_base_python_identity: str | None = None,
+    timeout: float | None = None,
 ) -> CheckResult:
     """Check the API interpreter first, falling back to PATH only without a venv."""
     venv = api_venv_path or root / "apps/api/.venv"
@@ -616,6 +638,7 @@ def _python_tool_check(
             environment,
             selected_base_python,
             selected_base_python_identity,
+            timeout=timeout,
         )
     selected_inside_venv = selected_python is not None and _path_is_within(
         selected_python, venv
@@ -645,6 +668,7 @@ def _python_tool_check(
             True,
             minimum,
             environment=environment,
+            **({} if timeout is None else {"timeout": timeout}),
         )
     if api_python is not None:
         # A venv executable can itself be a symlink to Apple's developer-tools
@@ -682,6 +706,7 @@ def _python_tool_check(
             True,
             minimum,
             environment=environment,
+            **({} if timeout is None else {"timeout": timeout}),
         )
     if selected_python is not None or venv_present:
         required_version = f">={minimum}" if minimum else None
@@ -729,6 +754,7 @@ def _python_tool_check(
         True,
         minimum,
         environment=environment,
+        **({} if timeout is None else {"timeout": timeout}),
     )
     if check.status == Status.ERROR and _is_windows_store_alias(python_executable):
         return CheckResult(
@@ -751,6 +777,7 @@ def _base_python_check(
     environment: Mapping[str, str] | None,
     executable: Path,
     expected_identity: str | None = None,
+    timeout: float | None = None,
 ) -> CheckResult:
     """Revalidate an explicitly handed-off base interpreter, never a venv."""
     required_version = f">={minimum}" if minimum else None
@@ -817,7 +844,7 @@ def _base_python_check(
             str(api_venv),
             str(cli_venv),
         ],
-        timeout=5,
+        timeout=5 if timeout is None else timeout,
         cwd=root,
         env=environment,
     )

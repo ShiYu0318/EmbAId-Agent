@@ -174,6 +174,7 @@ class LauncherTerminal:
             "runtime.readiness_error": "readiness_error",
             "runtime.readiness_evaluation_failed": "readiness_error",
             "runtime.readiness_context_mismatch": "readiness_error",
+            "runtime.executable_selection_failed": "readiness_error",
             "runtime.startup_failed": "runtime_not_ready",
             "runtime.startup_timeout": "startup_timeout",
             "runtime.preflight_blocked": "preflight_blocked",
@@ -196,6 +197,7 @@ class LauncherTerminal:
             "runtime.cleanup_interrupted": "cleanup_incomplete",
             "runtime.setup_failed": "setup_failed",
             "runtime.setup_cleanup_unconfirmed": "cleanup_incomplete",
+            "preflight.queue_unsupported": "queue_unsupported",
         }.get(code, "runtime_not_ready")
         self.say(key)
         if verbose and code and _CODE.fullmatch(code):

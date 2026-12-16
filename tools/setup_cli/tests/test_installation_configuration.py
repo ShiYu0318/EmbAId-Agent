@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import os
 import shutil
+import stat
 import tempfile
 import unittest
 from dataclasses import asdict, replace
@@ -177,6 +178,8 @@ def config_action(preview) -> InstallAction:
         "jwt_action": preview.secret_action.value,
         "embedding_dimension": values.get("EMBEDDING_DIMENSIONS") or "",
     }
+    if "QUEUE_ENABLED" in values:
+        params["queue_enabled"] = values["QUEUE_ENABLED"]
     return setup_action(
         "config.configure",
         ActionType.CONFIGURE,
@@ -208,11 +211,334 @@ DEFAULT_EMBEDDING_PROVIDER=ollama
 DEFAULT_EMBEDDING_MODEL=nomic-embed-text
 EMBEDDING_DIMENSIONS=768
 OLLAMA_BASE_URL=http://localhost:11434
+QUEUE_ENABLED=false
 UNRELATED_SETTING=keep-me
 """
 
 
 class ConfigurationManagerTests(unittest.TestCase):
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "fchmod"),
+        "real configuration writes require POSIX descriptor permissions",
+    )
+    def test_queue_setting_preview_authorization_write_and_reinspection(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = make_root(root)
+            context = ExecutionContext(repo_root=root)
+            manager = ConfigurationManager(
+                context,
+                environ={
+                    "JWT_SECRET": "queue-test-secret-marker-with-at-least-32-chars"
+                },
+            )
+            preview = manager.preview(ConfigurationRequest(queue_enabled=False))
+            self.assertFalse(preview.blocked)
+            queue_change = next(
+                item for item in preview.changes if item.key == "QUEUE_ENABLED"
+            )
+            self.assertEqual(queue_change.kind, ChangeKind.ADD)
+            self.assertEqual(queue_change.value, "false")
+            self.assertFalse(path.exists())
+
+            action = config_action(preview)
+            planning = planning_for_actions(manager, (action,))
+            authorization = authorization_for_plan(planning, context, preview)
+            written = manager.execute_action(action, preview, planning, authorization)
+            self.assertTrue(written.success, written.error_code)
+            self.assertIn("QUEUE_ENABLED=false", path.read_text(encoding="utf-8"))
+            inspected = manager.inspect_effective_environment()
+            self.assertEqual(inspected.facts.queue_enabled, False)
+            self.assertTrue(inspected.facts.queue_enabled_valid)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_queue_setting_requires_individual_authorization(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = make_root(root)
+            manager = ConfigurationManager(ExecutionContext(repo_root=root), environ={})
+            preview = manager.preview(ConfigurationRequest(queue_enabled=False))
+            action = config_action(preview)
+            planning = planning_for_actions(manager, (action,))
+            authorization = authorization_for_plan(planning, manager.context, preview)
+            denied = replace(
+                authorization, individually_confirmed_action_ids=frozenset()
+            )
+            result = manager.execute_action(action, preview, planning, denied)
+            self.assertFalse(result.success)
+            self.assertFalse(path.exists())
+            self.assertIsNone(manager.inspect().facts.queue_enabled)
+
+    def test_new_profile_preserves_explicit_queue_opt_in(self):
+        from test_installation_planner import report
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = make_root(root)
+            add_repository_requirements(root)
+            context = ExecutionContext(repo_root=root)
+            manager = ConfigurationManager(
+                context,
+                environ={"QUEUE_ENABLED": "true"},
+            )
+            inspection = manager.inspect()
+            planning = plan_installation(
+                report(
+                    {
+                        "config.env": Status.WARNING,
+                        "config.required": Status.FAIL,
+                        "config.provider": Status.WARNING,
+                    }
+                ),
+                root,
+                PlannerOptions(
+                    configuration=inspection.facts,
+                    configure_missing_settings=True,
+                    widget_bundle_present=True,
+                    bootstrap_ready=True,
+                ),
+            )
+            self.assertTrue(planning.is_executable, planning.blocking_issues)
+            configure = next(
+                action
+                for action in planning.plan.actions
+                if action.action_id == "config.configure"
+            )
+            self.assertEqual(configure.description_params["queue_enabled"], "true")
+            preview = manager.preview(ConfigurationRequest(queue_enabled=True))
+            queue_change = next(
+                change for change in preview.changes if change.key == "QUEUE_ENABLED"
+            )
+            self.assertEqual(queue_change.kind, ChangeKind.PRESERVE)
+            self.assertFalse(path.exists())
+
+    def test_existing_queue_values_are_preserved_and_invalid_values_fail_closed(self):
+        from test_installation_planner import report
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = make_root(root)
+            add_repository_requirements(root)
+            context = ExecutionContext(repo_root=root)
+            for value, expected, canonical in (
+                ("false", False, "false"),
+                ("true", True, "true"),
+                ("0", False, "false"),
+                ("off", False, "false"),
+                ("YES", True, "true"),
+            ):
+                base = VALID_OLLAMA.replace("QUEUE_ENABLED=false\n", "")
+                path.write_text(base + f"QUEUE_ENABLED={value}\n", encoding="utf-8")
+                manager = ConfigurationManager(context, environ={})
+                inspection = manager.inspect()
+                self.assertEqual(inspection.facts.queue_enabled, expected)
+                planning = plan_installation(
+                    report(
+                        {
+                            "config.env": Status.PASS,
+                            "config.required": Status.PASS,
+                            "config.provider": Status.PASS,
+                        }
+                    ),
+                    root,
+                    PlannerOptions(
+                        configuration=inspection.facts,
+                        widget_bundle_present=True,
+                        bootstrap_ready=True,
+                    ),
+                )
+                actions = {item.action_id: item for item in planning.plan.actions}
+                self.assertIn("config.reuse", actions)
+                self.assertEqual(
+                    actions["config.reuse"].description_params["queue_enabled"],
+                    canonical,
+                )
+                preview = manager.preview(ConfigurationRequest(queue_enabled=expected))
+                self.assertFalse(preview.blocked, preview.error_code)
+                queue_change = next(
+                    item for item in preview.changes if item.key == "QUEUE_ENABLED"
+                )
+                self.assertEqual(queue_change.kind, ChangeKind.PRESERVE)
+                self.assertEqual(queue_change.value, canonical)
+                authorization = authorization_for_plan(planning, context, preview)
+                reused = manager.execute_action(
+                    actions["config.reuse"], preview, planning, authorization
+                )
+                self.assertTrue(reused.success, reused.error_code)
+                self.assertIn(
+                    f"QUEUE_ENABLED={value}", path.read_text(encoding="utf-8")
+                )
+
+            path.write_text(
+                VALID_OLLAMA.replace("QUEUE_ENABLED=false\n", "")
+                + "QUEUE_ENABLED=sometimes\n",
+                encoding="utf-8",
+            )
+            invalid = ConfigurationManager(context, environ={}).inspect()
+            self.assertEqual(invalid.state, ConfigState.INVALID)
+            self.assertFalse(invalid.facts.queue_enabled_valid)
+            self.assertTrue(
+                ConfigurationManager(context, environ={})
+                .preview(ConfigurationRequest(queue_enabled=False))
+                .blocked
+            )
+
+    def test_queue_environment_boolean_aliases_match_preview_without_rewrite(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = make_root(root)
+            path.write_text(VALID_OLLAMA, encoding="utf-8")
+            for value in ("YES", "1", "on"):
+                with self.subTest(value=value):
+                    manager = ConfigurationManager(
+                        ExecutionContext(repo_root=root),
+                        environ={"QUEUE_ENABLED": value},
+                    )
+                    preview = manager.preview(ConfigurationRequest(queue_enabled=True))
+                    self.assertFalse(preview.blocked, preview.error_code)
+                    queue_change = next(
+                        item for item in preview.changes if item.key == "QUEUE_ENABLED"
+                    )
+                    self.assertEqual(queue_change.kind, ChangeKind.PRESERVE)
+                    self.assertEqual(queue_change.value, "true")
+                    self.assertIn(
+                        "QUEUE_ENABLED=false", path.read_text(encoding="utf-8")
+                    )
+
+    def test_queue_process_environment_override_is_not_repaired_in_dotenv(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = make_root(root)
+            path.write_text(VALID_OLLAMA, encoding="utf-8")
+            manager = ConfigurationManager(
+                ExecutionContext(repo_root=root), environ={"QUEUE_ENABLED": "true"}
+            )
+            inspection = manager.inspect_effective_environment()
+            self.assertIs(inspection.facts.queue_enabled, True)
+            preview = manager.preview(ConfigurationRequest(queue_enabled=False))
+            self.assertTrue(preview.blocked)
+            self.assertEqual(preview.error_code, "config.process_environment_conflict")
+            self.assertIn("QUEUE_ENABLED=false", path.read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(
+        os.name == "posix" and hasattr(os, "fchmod"),
+        "real configuration writes require POSIX descriptor permissions",
+    )
+    def test_legacy_local_configuration_gets_explicit_queue_repair_plan(self) -> None:
+        from test_installation_planner import report
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = make_root(root)
+            add_repository_requirements(root)
+            path.write_text(
+                VALID_OLLAMA.replace("QUEUE_ENABLED=false\n", ""), encoding="utf-8"
+            )
+            manager = ConfigurationManager(ExecutionContext(repo_root=root), environ={})
+            inspection = manager.inspect()
+            self.assertFalse(inspection.facts.queue_enabled_present)
+            planning = plan_installation(
+                report(
+                    {
+                        "config.env": Status.PASS,
+                        "config.required": Status.PASS,
+                        "config.provider": Status.PASS,
+                    }
+                ),
+                root,
+                PlannerOptions(
+                    configuration=inspection.facts,
+                    widget_bundle_present=True,
+                    bootstrap_ready=True,
+                ),
+            )
+            actions = {item.action_id: item for item in planning.plan.actions}
+            self.assertIn("config.configure", actions)
+            self.assertEqual(
+                actions["config.configure"].description_params["queue_enabled"], "false"
+            )
+            self.assertEqual(
+                path.read_text(encoding="utf-8"),
+                VALID_OLLAMA.replace("QUEUE_ENABLED=false\n", ""),
+            )
+            from setup_cli.wizard_orchestrator import _configuration_request
+
+            preview = manager.preview(_configuration_request(planning))
+            authorization = authorization_for_plan(planning, manager.context, preview)
+            for action in planning.plan.actions:
+                if action.action_id.startswith("config."):
+                    written = manager.execute_action(
+                        action, preview, planning, authorization
+                    )
+                    self.assertTrue(
+                        written.success, (action.action_id, written.error_code)
+                    )
+            self.assertIn("QUEUE_ENABLED=false", path.read_text(encoding="utf-8"))
+
+    def test_custom_model_change_keeps_queue_repair_choice_and_final_gate(self):
+        from setup_cli.wizard_orchestrator import _configuration_request
+        from test_installation_planner import report
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = make_root(root)
+            add_repository_requirements(root)
+            path.write_text(
+                VALID_OLLAMA.replace("QUEUE_ENABLED=false\n", ""),
+                encoding="utf-8",
+            )
+            context = ExecutionContext(repo_root=root)
+            manager = ConfigurationManager(context, environ={})
+            facts = manager.inspect().facts
+
+            planning_by_consent = {}
+            for consent in (False, True):
+                with self.subTest(queue_repair_consent=consent):
+                    planning = plan_installation(
+                        report(),
+                        root,
+                        PlannerOptions(
+                            mode=SetupMode.CUSTOM,
+                            configuration=facts,
+                            configure_model_selection=True,
+                            selected_chat_model="approved-chat-change",
+                            configure_missing_settings=consent,
+                            widget_bundle_present=True,
+                            bootstrap_ready=True,
+                        ),
+                    )
+                    self.assertTrue(planning.is_executable, planning.blocking_issues)
+                    action = next(
+                        item
+                        for item in planning.plan.actions
+                        if item.action_id == "config.models.configure"
+                    )
+                    if consent:
+                        self.assertEqual(
+                            action.description_params["queue_enabled"], "false"
+                        )
+                    else:
+                        self.assertNotIn("queue_enabled", action.description_params)
+                    preview = manager.preview(_configuration_request(planning))
+                    self.assertFalse(preview.blocked, preview.error_code)
+                    self.assertTrue(manager.preview_matches_plan(planning, preview))
+                    planning_by_consent[consent] = (planning, action, preview)
+
+            planning, action, preview = planning_by_consent[True]
+            authorization = authorization_for_plan(planning, context, preview)
+            denied = replace(
+                authorization,
+                individually_confirmed_action_ids=frozenset(
+                    item
+                    for item in authorization.individually_confirmed_action_ids
+                    if item != action.action_id
+                ),
+            )
+            result = manager.execute_action(action, preview, planning, denied)
+            self.assertFalse(result.success)
+            self.assertEqual(result.error_code, "config.authorization_invalid")
+            self.assertNotIn("QUEUE_ENABLED=", path.read_text(encoding="utf-8"))
+
     def test_planner_dimension_target_matches_manager_preview(self) -> None:
         from tools.setup_cli.tests.test_installation_planner import report
 
@@ -288,7 +614,7 @@ class ConfigurationManagerTests(unittest.TestCase):
                 for action in planning.plan.actions
                 if action.action_id == "config.reuse"
             )
-            preview = manager.preview()
+            preview = manager.preview(ConfigurationRequest(queue_enabled=False))
             auth = authorization_for_plan(planning, context, preview)
             before = (
                 env_path.read_bytes(),
@@ -403,6 +729,8 @@ class ConfigurationManagerTests(unittest.TestCase):
                             configure.description_params["embedding_dimension"]
                         ),
                         ollama_base_url=configure.description_params["ollama_base_url"],
+                        queue_enabled=configure.description_params.get("queue_enabled")
+                        == "true",
                     )
                 )
                 authorization = authorization_for_plan(planning, context, preview)
@@ -694,6 +1022,8 @@ class ConfigurationManagerTests(unittest.TestCase):
                         configure.description_params["embedding_dimension"]
                     ),
                     ollama_base_url=configure.description_params["ollama_base_url"],
+                    queue_enabled=configure.description_params.get("queue_enabled")
+                    == "true",
                 )
             )
             authorization = authorization_for_plan(planning, context, preview)
@@ -1210,6 +1540,8 @@ class ConfigurationManagerTests(unittest.TestCase):
                         configure.description_params["embedding_dimension"]
                     ),
                     ollama_base_url=configure.description_params["ollama_base_url"],
+                    queue_enabled=configure.description_params.get("queue_enabled")
+                    == "true",
                 )
             )
             authorization = authorization_for_plan(planning, context, preview)
@@ -1740,6 +2072,7 @@ class ConfigurationManagerTests(unittest.TestCase):
                     embedding_model=params["embedding_model"],
                     embedding_dimension=int(params["embedding_dimension"]),
                     ollama_base_url=params["ollama_base_url"],
+                    queue_enabled=params.get("queue_enabled") == "true",
                 )
             )
             authorization = ExecutionAuthorization(
