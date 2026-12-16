@@ -352,7 +352,9 @@ async def test_upload_timeout_and_orphan_recovery(
         await asyncio.Event().wait()
 
     monkeypatch.setattr(runtime.storage({}), "get", hang)
-    monkeypatch.setattr(status, "JOB_TIMEOUT_SECONDS", 0.2)
+    # The timeout also covers the job's first queries. Firing during one on a slow runner cancels
+    # the only in-memory SQLite connection, and its replacement is an empty database.
+    monkeypatch.setattr(status, "JOB_TIMEOUT_SECONDS", 1.5)
     upload = await authed_client.post(
         f"/v1/projects/{project_id}/documents/upload",
         files={"file": ("guide.txt", b"Readable source", "text/plain")},
