@@ -8,32 +8,37 @@ The currently supported diagnostic profiles are:
 
 - **macOS Apple Silicon** (`Darwin`, `arm64`), Local deployment, and Ollama
 - **Native Windows 10 / Windows 11 (64-bit x64)** (`Windows`, `release` `10` or `11`, `AMD64` / `x86_64`, 64-bit Python), Local deployment, and Ollama
+- **Native Debian 12 / 13 and Ubuntu 22.04 / 24.04 LTS (64-bit x86_64)** (`Linux`, `os-release` `ID` `debian` with `VERSION_ID` `12`/`13` or `ubuntu` with `VERSION_ID` `22.04`/`24.04`, `x86_64` / `amd64`, 64-bit Python, excluding WSL), Local deployment, and Ollama
 
-Other platforms—including Linux, WSL (which reports `Linux` and is not treated as native Windows),
-macOS Intel, Windows 7/8/8.1, Windows Server, 32-bit Windows/Python, and Windows on ARM
-(`arm64`)—are detected as outside the supported scope. Linux CI tests validate platform-independent
-code only and do not claim Linux support. Python 3.13 or newer is required.
+Other platforms—including WSL (detected via kernel release, WSL environment variables, or
+`/proc/version`, and treated as unsupported rather than native Linux or Windows), other Linux
+distributions or releases (such as non-LTS Ubuntu, older Debian/Ubuntu, Debian testing/sid, Fedora,
+Arch, Alpine, or derivatives), Linux ARM (`aarch64`), 32-bit Linux/Python, macOS Intel, Windows
+7/8/8.1, Windows Server, 32-bit Windows/Python, and Windows on ARM (`arm64`)—are detected as outside
+the supported scope. Python 3.13 or newer is required.
 
 Platform identification follows the `PlatformAdapter` contract in `setup_cli/core/interfaces.py`.
-The selector uses `DarwinPlatformAdapter` on macOS, `WindowsPlatformAdapter` on native Windows, and
-`UnsupportedPlatformAdapter` elsewhere. Adding another platform profile requires an adapter under
-`setup_cli/platforms/` and an update to `setup_cli/platforms/__init__.py`. This is Doctor platform selection only: the Wizard currently
+The selector uses `DarwinPlatformAdapter` on macOS, `WindowsPlatformAdapter` on native Windows,
+`LinuxPlatformAdapter` on Linux, and `UnsupportedPlatformAdapter` elsewhere. Adding another platform
+profile requires an adapter under `setup_cli/platforms/` and an update to
+`setup_cli/platforms/__init__.py`. This is Doctor platform selection only: the Wizard currently
 constructs the macOS installer by default. `InstallerAdapter` and the Orchestrator's injected adapter
 factory are extension seams, but there is no production multi-platform installer selector.
 
-On Windows, `tool.homebrew` is preserved as part of the 17 stable diagnostic check IDs and is
-reported as `SKIPPED` (`required: false`) rather than `WARNING`, so it does not affect the exit
+On Windows and Linux, `tool.homebrew` is preserved as part of the 17 stable diagnostic check IDs and
+is reported as `SKIPPED` (`required: false`) rather than `WARNING`, so it does not affect the exit
 code.
 
-The Python version check prefers the interpreter in `apps/api/.venv` (`bin/python` on Unix,
-`Scripts/python.exe` on Windows), matching the API dependency probe. It falls back to `PATH` only
-when the API virtual environment is absent (`python3` then `python` on Unix; `python`, `python3`,
-then Windows Python Launcher `py` on Windows, skipping uninstalled Microsoft Store App Execution
-Alias stubs when a real interpreter is available). An existing but unusable API environment is
-reported as an error rather than masked by a different Python. Before executing an API venv
-interpreter on macOS, Doctor checks whether its resolved target is Apple's `/usr/bin/python3`
-developer-tools shim; missing or unknown developer-tool readiness blocks the probe without invoking
-that interpreter. Doctor does not search for or download uv-managed Python installations.
+The Python version check prefers the interpreter in `apps/api/.venv` (`bin/python` or `bin/python3`
+on Unix, `Scripts/python.exe` on Windows), matching the API dependency probe. It falls back to
+`PATH` only when the API virtual environment is absent (`python3` then `python` on Unix; `python`,
+`python3`, then Windows Python Launcher `py` on Windows, skipping uninstalled Microsoft Store App
+Execution Alias stubs when a real interpreter is available). An existing but unusable API
+environment (including a broken symlink) is reported as an error rather than masked by a different
+Python. Before executing an API venv interpreter on macOS, Doctor checks whether its resolved target
+is Apple's `/usr/bin/python3` developer-tools shim; missing or unknown developer-tool readiness
+blocks the probe without invoking that interpreter. Doctor does not search for or download
+uv-managed Python installations.
 
 The Node.js, Python, and pnpm checks retain prerelease suffixes in detected versions. Prerelease
 builds do not satisfy the stable minimum or exact pnpm version requirement. Node.js version checks,
@@ -131,8 +136,9 @@ outside this diagnostic subset. Secret values are never included in results.
 
 Frontend dependency checks resolve representative local workspace packages without installing
 anything. API dependency checks use `PathFinder` against the existing API virtual environment and
-restrict Unix package discovery to the selected interpreter's Python major/minor site-packages (or
-the Windows venv `Lib/site-packages` directory). They do not import package code, evaluate `.pth`
+restrict discovery to the venv `site-packages` directories the selected interpreter uses by default.
+That layout can include `lib` / `lib64` on Unix or `Lib/site-packages` on Windows. Symlinked
+directories are deduplicated. The checks do not import package code, evaluate `.pth`
 files, or prove transitive/runtime compatibility. They report missing dependencies only after a
 completed probe confirms them; probe execution failures are reported as errors. The
 Ollama URL must be HTTP(S) loopback; proxy use and redirects are disabled. Ollama tags confirm only
@@ -150,9 +156,11 @@ Run tests with the prepared environment:
 uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s tools/setup_cli/tests -v
 ```
 
-Linux CI exercises portable unit behavior only. WSL, Windows on ARM, Windows Server, 32-bit
-Windows/Python, Docker, cloud providers, other Ollama compatibility checks, service lifecycle, model
-inference, and complete RAG readiness are out of scope.
+WSL, unsupported Linux distributions/architectures, Windows on ARM, Windows Server, 32-bit
+Linux/Windows/Python, Docker, cloud providers, other Ollama compatibility checks, service lifecycle,
+model inference, and complete RAG readiness are out of scope. On Linux, real-host verification has
+been performed on Ubuntu 24.04 LTS (`x86_64`); Debian 12/13 and Ubuntu 22.04 LTS detection is
+validated through unit tests.
 
 ### Setup architecture foundation
 
@@ -660,25 +668,28 @@ README as the development issue ledger.
 
 - **macOS Apple Silicon**（`Darwin`、`arm64`）、本機部署與 Ollama
 - **原生 Windows 10 / Windows 11（64 位元 x64）**（`Windows`、版本 `10` 或 `11`、`AMD64` / `x86_64`、64 位元 Python）、本機部署與 Ollama
+- **原生 Debian 12 / 13 與 Ubuntu 22.04 / 24.04 LTS（64 位元 x86_64）**（`Linux`、`os-release` 中 `ID` 為 `debian` 且 `VERSION_ID` 為 `12`/`13`，或 `ubuntu` 且 `VERSION_ID` 為 `22.04`/`24.04`、`x86_64` / `amd64`、64 位元 Python、排除 WSL）、本機部署與 Ollama
 
-其餘平台——包含 Linux、WSL（在 WSL 中回報為 `Linux`，不視為原生 Windows）、macOS Intel、
-Windows 7/8/8.1、Windows Server、32 位元 Windows/Python 與 Windows on ARM（`arm64`）——皆會
-被辨識為不在支援範圍內。Linux CI 僅驗證可攜的程式邏輯，不代表 Linux 平台支援。需要 Python 3.13 以上。
+其餘平台——包含 WSL（透過核心版本字串、WSL 環境變數或 `/proc/version` 偵測，不視為原生 Linux
+或原生 Windows）、其他 Linux 發行版本或非 LTS 版本（例如非 LTS Ubuntu、舊版 Debian/Ubuntu、
+Debian testing/sid、Fedora、Arch、Alpine 或衍生發行版）、Linux ARM（`aarch64`）、32 位元
+Linux/Python、macOS Intel、Windows 7/8/8.1、Windows Server、32 位元 Windows/Python 與
+Windows on ARM（`arm64`）——皆會被辨識為不在支援範圍內。需要 Python 3.13 以上。
 
 平台辨識使用 `setup_cli/core/interfaces.py` 中的 `PlatformAdapter` 契約。目前選擇器在 macOS
-使用 `DarwinPlatformAdapter`，在原生 Windows 使用 `WindowsPlatformAdapter`，其他系統則使用
-`UnsupportedPlatformAdapter`。新增其他平台設定時，需在 `setup_cli/platforms/` 新增 adapter 並
-更新 `setup_cli/platforms/__init__.py`。這是 Doctor 的平台選擇；Wizard 目前預設建立 macOS Installer。
+使用 `DarwinPlatformAdapter`，在原生 Windows 使用 `WindowsPlatformAdapter`，在 Linux 使用
+`LinuxPlatformAdapter`，其他系統則使用 `UnsupportedPlatformAdapter`。新增其他平台設定時，需在
+`setup_cli/platforms/` 新增 adapter 並更新 `setup_cli/platforms/__init__.py`。這是 Doctor 的平台選擇；Wizard 目前預設建立 macOS Installer。
 `InstallerAdapter` 與 Orchestrator 注入的 Adapter factory 是擴充位置，但目前沒有正式的多平台 Installer 選擇器。
 
-在 Windows 上，`tool.homebrew` 會保留在既有的 17 個穩定 Check ID 中，並回報為 `SKIPPED`
-（`required: false`）而非 `WARNING`，不影響 Exit Code。
+在 Windows 與 Linux 上，`tool.homebrew` 會保留在既有的 17 個穩定 Check ID 中，並回報為
+`SKIPPED`（`required: false`）而非 `WARNING`，不影響 Exit Code。
 
-Python 版本檢查會優先使用 `apps/api/.venv` 內的解譯器（Unix 為 `bin/python`、Windows 為
-`Scripts/python.exe`），與 API 依賴探測使用相同環境。只有 API 虛擬環境不存在時，才回退到
-PATH（Unix 為 `python3` / `python`；Windows 依序為 `python`、`python3`、Windows Python
+Python 版本檢查會優先使用 `apps/api/.venv` 內的解譯器（Unix 為 `bin/python` 或 `bin/python3`、
+Windows 為 `Scripts/python.exe`），與 API 依賴探測使用相同環境。只有 API 虛擬環境不存在時，才回
+退到 PATH（Unix 為 `python3` / `python`；Windows 依序為 `python`、`python3`、Windows Python
 Launcher `py`，並在有可用解譯器時避開未安裝的 Microsoft Store App Execution Alias 佔位檔）。
-若虛擬環境存在但無法使用，Doctor 會回報錯誤，不會用其他 Python 掩蓋問題。在 macOS 上執行 API venv 解譯器前，Doctor 會確認其解析目標是否為
+若虛擬環境存在但無法使用（包含損壞的符號連結），Doctor 會回報錯誤，不會用其他 Python 掩蓋問題。在 macOS 上執行 API venv 解譯器前，Doctor 會確認其解析目標是否為
 Apple `/usr/bin/python3` 開發者工具 shim；若開發者工具未就緒或狀態未知，會在執行前阻擋。Doctor 不搜尋或下載
 uv 管理的 Python 安裝。
 
@@ -764,8 +775,9 @@ API 專屬型別驗證及其他設定不在此診斷子集；
 敏感設定值不會加入診斷結果。
 
 前端依賴檢查只解析代表性的本機 workspace 套件，不安裝依賴。API 依賴檢查以 `PathFinder` 在既有
-API 虛擬環境中查找套件；Unix 僅搜尋所選解譯器相同 Python 主次版本的 site-packages，Windows 使用
-venv 的 `Lib/site-packages`。它不匯入套件程式碼、不執行 `.pth` 檔，也不保證轉接依賴或執行階段相容性。
+API 虛擬環境中查找套件，只搜尋所選解譯器預設使用的 venv `site-packages` 目錄。
+Unix 可使用 `lib` / `lib64`，Windows 使用 `Lib/site-packages`，並去除符號連結的重複目錄。
+它不匯入套件程式碼、不執行 `.pth` 檔，也不保證轉接依賴或執行階段相容性。
 只有探測正常完成並確認套件缺失時才回報依賴缺失；探測執行失敗會回報錯誤。
 Ollama URL 僅接受 HTTP(S) loopback，停用 proxy 並拒絕 redirect。模型檢查只比對 Ollama tags 的正規化
 模型名稱與 tag。`/health` 僅代表存活狀態；服務檢查不代表應用程式完整就緒。
@@ -780,8 +792,10 @@ Ollama URL 僅接受 HTTP(S) loopback，停用 proxy 並拒絕 redirect。模型
 uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s tools/setup_cli/tests -v
 ```
 
-Linux CI 只驗證可攜的單元測試。WSL、Windows on ARM、Windows Server、32 位元 Windows/Python、
-Docker、雲端 provider、完整 Ollama 相容性、服務生命週期、模型推論與完整 RAG 就緒狀態均不在本階段範圍。
+WSL、未支援的 Linux 發行版本或架構、Windows on ARM、Windows Server、32 位元
+Linux/Windows/Python、Docker、雲端 provider、完整 Ollama 相容性、服務生命週期、模型推論與完整
+RAG 就緒狀態均不在本階段範圍。Linux 實機環境驗收已於 Ubuntu 24.04 LTS（`x86_64`）完成；Debian
+12/13 與 Ubuntu 22.04 LTS 判定規則已透過單元測試驗證。
 
 ### Setup 架構基礎
 

@@ -380,9 +380,9 @@ def _api_venv_python(
     if not venv.is_dir() or not _has_venv_config(venv):
         return None
     candidates = (
-        (venv / "Scripts/python.exe", venv / "bin/python")
+        (venv / "Scripts/python.exe", venv / "bin/python", venv / "bin/python3")
         if os.name == "nt"
-        else (venv / "bin/python", venv / "Scripts/python.exe")
+        else (venv / "bin/python", venv / "bin/python3", venv / "Scripts/python.exe")
     )
     if selected is not None:
         if (
@@ -918,10 +918,22 @@ def _api_dependencies(
             required=True,
             message_key="dependencies.api.missing_interpreter",
         )
-    site_packages = list((venv / "lib").glob("python*/site-packages"))
+    site_packages: list[Path] = []
+    seen_site_packages: set[Path] = set()
+    for lib_dir_name in ("lib", "lib64"):
+        for candidate in sorted((venv / lib_dir_name).glob("python*/site-packages")):
+            if not candidate.is_dir():
+                continue
+            resolved = candidate.resolve()
+            if resolved not in seen_site_packages:
+                seen_site_packages.add(resolved)
+                site_packages.append(candidate)
     windows_site = venv / "Lib/site-packages"
     if windows_site.is_dir():
-        site_packages.append(windows_site)
+        resolved_windows_site = windows_site.resolve()
+        if resolved_windows_site not in seen_site_packages:
+            seen_site_packages.add(resolved_windows_site)
+            site_packages.append(windows_site)
     if not site_packages:
         return CheckResult(
             "dependencies.api",
@@ -936,14 +948,14 @@ def _api_dependencies(
     script = (
         _API_VENV_IDENTITY_CODE
         + f"""
-import importlib.machinery, json
+import importlib.machinery, json, site
 if not identity_valid:
     print(json.dumps({{"venv_valid": False, "missing": []}}))
     sys.exit(2)
 paths = json.loads(sys.argv[3])
-version = f"python{{sys.version_info.major}}.{{sys.version_info.minor}}"
-paths = [p for p in paths if pathlib.Path(p).parent.name == version or
-         (sys.platform == "win32" and pathlib.Path(p).parent.name.lower() == "lib")]
+# Ask for the venv's site layout explicitly. Python 3.13 with -S keeps the base prefix.
+runtime_paths = {{pathlib.Path(p).resolve() for p in site.getsitepackages([str(venv)])}}
+paths = [p for p in paths if pathlib.Path(p).resolve() in runtime_paths]
 names = {names!r}
 missing = [n for n in names if importlib.machinery.PathFinder.find_spec(n, paths) is None]
 print(json.dumps({{"venv_valid": True, "missing": missing}}))
@@ -1387,6 +1399,7 @@ def run_diagnostics(
     pyproject = python_project.read_text(encoding="utf-8-sig")
     py_min_match = re.search(r'requires-python\s*=\s*">=([0-9.]+)"', pyproject)
     python_min = py_min_match.group(1) if py_min_match else None
+    operating_system = platform_info.get("operating_system")
     pnpm_node = selected_tools.get("node")
     if pnpm_node is None and local_pnpm_selected:
         path_value = (
@@ -1437,14 +1450,16 @@ def run_diagnostics(
             "tool.homebrew",
             "tool",
             Status.SKIPPED,
-            "Homebrew is not applicable on Windows; check skipped.",
+            f"Homebrew is not applicable on {operating_system}; check skipped.",
             "",
             required=False,
             message_key="tool.homebrew.not_applicable",
             message_params={"tool": "Homebrew"},
         )
-        if platform_info.get("operating_system") == "Windows"
-        else _tool("tool.homebrew", ["brew", "--version"], False, environment=environment)
+        if operating_system in {"Windows", "Linux"}
+        else _tool(
+            "tool.homebrew", ["brew", "--version"], False, environment=environment
+        )
     )
     checks.extend(
         [

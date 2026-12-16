@@ -4,6 +4,7 @@ import platform
 
 from setup_cli.core.interfaces import PlatformAdapter
 from setup_cli.platforms.darwin import DarwinPlatformAdapter
+from setup_cli.platforms.linux import LinuxPlatformAdapter
 from setup_cli.platforms.unsupported import UnsupportedPlatformAdapter
 from setup_cli.platforms.windows import WindowsPlatformAdapter
 
@@ -15,4 +16,6 @@ def get_platform_adapter(system: str | None = None) -> PlatformAdapter:
         return DarwinPlatformAdapter()
     if current_system == "Windows":
         return WindowsPlatformAdapter()
+    if current_system == "Linux":
+        return LinuxPlatformAdapter()
     return UnsupportedPlatformAdapter()

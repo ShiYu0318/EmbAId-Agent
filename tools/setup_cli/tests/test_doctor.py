@@ -33,12 +33,14 @@ from setup_cli.deployments.local import (
     run_diagnostics,
 )
 from setup_cli.doctor import main
-from setup_cli.platforms import darwin, get_platform_adapter, windows
+from setup_cli.platforms import darwin, get_platform_adapter, linux, windows
 from setup_cli.platforms.darwin import DarwinPlatformAdapter
+from setup_cli.platforms.linux import LinuxPlatformAdapter
 from setup_cli.platforms.unsupported import UnsupportedPlatformAdapter
 from setup_cli.platforms.windows import WindowsPlatformAdapter
 from setup_cli.providers.ollama import (
     canonical_model_name,
+    check_installation,
     check_model,
     check_service,
     fetch_models,
@@ -409,14 +411,14 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(check.status, Status.PASS)
 
     def test_platform_selection_uses_explicit_unsupported_adapter(self):
-        adapter = get_platform_adapter("Linux")
+        adapter = get_platform_adapter("FreeBSD")
         self.assertIsInstance(adapter, UnsupportedPlatformAdapter)
         with patch(
             "setup_cli.platforms.unsupported.platform.system",
-            return_value="Linux",
+            return_value="FreeBSD",
         ):
             info, check = adapter.identify()
-        self.assertEqual(info["operating_system"], "Linux")
+        self.assertEqual(info["operating_system"], "FreeBSD")
         self.assertIs(info["supported"], False)
         self.assertEqual(check.status, Status.WARNING)
         self.assertEqual(DoctorReport(info, [check]).exit_code, 3)
@@ -426,6 +428,123 @@ class PlatformTests(unittest.TestCase):
 
     def test_platform_selection_uses_windows_adapter(self):
         self.assertIsInstance(get_platform_adapter("Windows"), WindowsPlatformAdapter)
+
+    def test_platform_selection_uses_linux_adapter(self):
+        self.assertIsInstance(get_platform_adapter("Linux"), LinuxPlatformAdapter)
+
+    def test_linux_adapter_supports_debian_and_ubuntu_lts_x86_64(self):
+        cases = (
+            ("ubuntu", "22.04", "Ubuntu 22.04.5 LTS", "x86_64"),
+            ("ubuntu", "24.04", "Ubuntu 24.04.5 LTS", "x86_64"),
+            ("debian", "12", "Debian GNU/Linux 12 (bookworm)", "x86_64"),
+            ("debian", "13", "Debian GNU/Linux 13 (trixie)", "AMD64"),
+        )
+        for distro_id, distro_version, pretty_name, machine in cases:
+            with (
+                self.subTest(
+                    distro=distro_id, version=distro_version, machine=machine
+                ),
+                patch.object(linux.platform, "system", return_value="Linux"),
+                patch.object(linux.platform, "release", return_value="6.8.0-44-generic"),
+                patch.object(linux.platform, "machine", return_value=machine),
+                patch.object(
+                    linux.platform,
+                    "architecture",
+                    return_value=("64bit", "ELF"),
+                ),
+                patch.object(
+                    linux,
+                    "_read_os_release",
+                    return_value={
+                        "ID": distro_id,
+                        "VERSION_ID": distro_version,
+                        "PRETTY_NAME": pretty_name,
+                    },
+                ),
+                patch.object(linux, "_is_wsl", return_value=False),
+            ):
+                info, check = LinuxPlatformAdapter().identify()
+            self.assertIs(info["supported"], True)
+            self.assertIs(info["wsl"], False)
+            self.assertEqual(info["operating_system"], "Linux")
+            self.assertEqual(info["os_release"], "6.8.0-44-generic")
+            self.assertEqual(info["distribution"], distro_id)
+            self.assertEqual(info["distribution_version"], distro_version)
+            self.assertEqual(info["distribution_name"], pretty_name)
+            self.assertEqual(info["architecture"], machine.lower())
+            self.assertEqual(info["python_architecture"], "64bit")
+            self.assertEqual(check.check_id, "platform.support")
+            self.assertEqual(check.status, Status.PASS)
+            self.assertEqual(check.message_key, "platform.supported.linux")
+            self.assertEqual(DoctorReport(info, [check]).exit_code, 0)
+
+    def test_linux_adapter_marks_unsupported_distros_versions_architectures_32bit_and_wsl_as_warning(
+        self,
+    ):
+        cases = (
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "20.04", "PRETTY_NAME": "Ubuntu 20.04 LTS"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "24.10", "PRETTY_NAME": "Ubuntu 24.10"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "debian", "VERSION_ID": "11", "PRETTY_NAME": "Debian 11"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "debian", "PRETTY_NAME": "Debian testing"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "fedora", "VERSION_ID": "41", "PRETTY_NAME": "Fedora 41"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "arch", "PRETTY_NAME": "Arch Linux"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "alpine", "VERSION_ID": "3.21", "PRETTY_NAME": "Alpine Linux 3.21"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "linuxmint", "ID_LIKE": "ubuntu", "VERSION_ID": "22"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {}, False),
+            ("Linux", "6.8.0-generic", "aarch64", "64bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, False),
+            ("Linux", "6.8.0-generic", "i686", "32bit", {"ID": "debian", "VERSION_ID": "12", "PRETTY_NAME": "Debian 12"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "32bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, False),
+            ("Linux", "6.6.87-microsoft-standard-WSL2", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, True),
+            ("Darwin", "24.0.0", "arm64", "64bit", {}, False),
+        )
+        for system, release, machine, py_arch, os_release, wsl in cases:
+            with (
+                self.subTest(
+                    system=system,
+                    release=release,
+                    machine=machine,
+                    py_arch=py_arch,
+                    distro=os_release.get("ID"),
+                    version=os_release.get("VERSION_ID"),
+                    wsl=wsl,
+                ),
+                patch.object(linux.platform, "system", return_value=system),
+                patch.object(linux.platform, "release", return_value=release),
+                patch.object(linux.platform, "machine", return_value=machine),
+                patch.object(
+                    linux.platform,
+                    "architecture",
+                    return_value=(py_arch, "ELF"),
+                ),
+                patch.object(linux, "_read_os_release", return_value=os_release),
+                patch.object(linux, "_is_wsl", return_value=wsl),
+            ):
+                info, check = linux.identify()
+            self.assertIs(info["supported"], False)
+            self.assertIs(info["wsl"], wsl if system == "Linux" else False)
+            self.assertTrue(check.required)
+            self.assertEqual(check.status, Status.WARNING)
+            self.assertEqual(check.message_key, "platform.unsupported.linux")
+            self.assertEqual(DoctorReport(info, [check]).exit_code, 3)
+
+    def test_linux_wsl_detection_checks_kernel_env_and_proc_version(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(linux._is_wsl("6.6.87-microsoft-standard-WSL2"))
+            self.assertTrue(linux._is_wsl("4.4.0-19041-Microsoft"))
+            with patch.object(
+                Path, "read_text", return_value="Linux version 6.8.0-44-generic"
+            ):
+                self.assertFalse(linux._is_wsl("6.8.0-44-generic"))
+            with patch.object(
+                Path,
+                "read_text",
+                return_value="Linux version 5.15.153.1-microsoft-standard-WSL2",
+            ):
+                self.assertTrue(linux._is_wsl("5.15.153.1-custom"))
+            with patch.object(Path, "read_text", side_effect=OSError("unavailable")):
+                self.assertFalse(linux._is_wsl("6.8.0-44-generic"))
+        with patch.dict(os.environ, {"WSL_DISTRO_NAME": "Ubuntu-24.04"}, clear=True):
+            self.assertTrue(linux._is_wsl("6.8.0-44-generic"))
 
     def test_windows_adapter_supports_windows_10_and_11_x64(self):
         cases = (
@@ -751,6 +870,38 @@ class PythonRuntimeTests(unittest.TestCase):
         self.assertEqual(check.status, Status.ERROR)
         self.assertEqual(DoctorReport({}, [check]).exit_code, 2)
 
+    def test_unix_api_venv_python3_is_recognized_when_python_is_absent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _api_venv_layout(root)
+            api_python3 = root / "apps/api/.venv/bin/python3"
+            api_python3.parent.mkdir(parents=True, exist_ok=True)
+            api_python3.touch()
+            self.assertEqual(_api_venv_python(root), api_python3)
+            with patch(
+                "setup_cli.deployments.local.run_command",
+                return_value=CommandResult(str(api_python3), 0, "Python 3.13.4"),
+            ) as run:
+                check = _python_tool_check(root, "3.13")
+        self.assertEqual(check.status, Status.PASS)
+        self.assertEqual(run.call_args.args[0][0], str(api_python3))
+
+    @unittest.skipUnless(os.name == "posix", "tests broken POSIX venv symlink")
+    def test_broken_unix_api_venv_symlink_reports_error_without_path_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            venv_bin = root / "apps/api/.venv/bin"
+            venv_bin.mkdir(parents=True)
+            (venv_bin / "python").symlink_to(root / "missing-python-target")
+            self.assertIsNone(_api_venv_python(root))
+            with patch(
+                "setup_cli.deployments.local._find_python",
+                side_effect=AssertionError("broken symlink must not fall back to PATH"),
+            ):
+                check = _python_tool_check(root, "3.13")
+        self.assertEqual(check.status, Status.ERROR)
+        self.assertEqual(DoctorReport({}, [check]).exit_code, 2)
+
 
 class CommandTests(unittest.TestCase):
     def test_run_command_uses_requested_cwd_without_changing_process_cwd(self):
@@ -889,6 +1040,51 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(env["COMSPEC"], r"C:\Windows\System32\cmd.exe")
         self.assertEqual(env["COREPACK_ENABLE_NETWORK"], "0")
         self.assertEqual(env["COREPACK_ENABLE_DOWNLOAD_PROMPT"], "0")
+
+    def test_child_environment_preserves_linux_xdg_and_locale_vars_while_filtering_secrets(
+        self,
+    ):
+        with patch.dict(
+            os.environ,
+            {
+                "PATH": "/usr/local/bin:/usr/bin:/bin",
+                "HOME": "/home/alice",
+                "XDG_CONFIG_HOME": "/home/alice/.config",
+                "XDG_CACHE_HOME": "/home/alice/.cache",
+                "XDG_DATA_HOME": "/home/alice/.local/share",
+                "XDG_STATE_HOME": "/home/alice/.local/state",
+                "XDG_RUNTIME_DIR": "/run/user/1000",
+                "LANG": "en_US.UTF-8",
+                "LC_ALL": "en_US.UTF-8",
+                "LC_CTYPE": "en_US.UTF-8",
+                "LD_PRELOAD": "/tmp/evil.so",
+                "LD_LIBRARY_PATH": "/tmp/evil",
+                "HTTP_PROXY": "http://proxy.local:8080",
+                "HTTPS_PROXY": "http://proxy.local:8080",
+                "ANTHROPIC_API_KEY": "secret-key",
+            },
+            clear=True,
+        ):
+            env = _child_environment()
+        for allowed_key in (
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_RUNTIME_DIR",
+            "LANG",
+            "LC_ALL",
+            "LC_CTYPE",
+        ):
+            self.assertIn(allowed_key, env)
+        for forbidden_key in (
+            "LD_PRELOAD",
+            "LD_LIBRARY_PATH",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ANTHROPIC_API_KEY",
+        ):
+            self.assertNotIn(forbidden_key, env)
 
     @unittest.skipUnless(sys.platform == "win32", "tests Windows .cmd wrapper and PATHEXT")
     def test_windows_relative_path_cmd_executable_is_anchored_before_child_cwd_changes(
@@ -1343,6 +1539,20 @@ class OllamaModelTests(unittest.TestCase):
             Status.PASS,
         )
 
+    def test_ollama_installation_parses_version_from_stderr_when_daemon_stopped(self):
+        with patch(
+            "setup_cli.providers.ollama.run_command",
+            return_value=CommandResult(
+                "ollama",
+                0,
+                stdout="Warning: could not connect to a running Ollama instance\n",
+                stderr="Warning: client version is 0.6.5\n",
+            ),
+        ):
+            check = check_installation(required=True)
+        self.assertEqual(check.status, Status.PASS)
+        self.assertEqual(check.detected_version, "0.6.5")
+
 
 class DependencyTests(unittest.TestCase):
     def test_local_deployment_accepts_provider_injection(self):
@@ -1624,7 +1834,7 @@ class DependencyTests(unittest.TestCase):
         self.assertIn("-B", command)
         self.assertEqual(json.loads(command[-1]), [str(site_packages)])
         probe = command[command.index("-c") + 1]
-        self.assertIn('sys.platform == "win32"', probe)
+        self.assertIn("site.getsitepackages([str(venv)])", probe)
 
     @unittest.skipUnless(
         sys.platform == "win32", "runs real Windows venv python.exe dependency probe"
@@ -1778,6 +1988,221 @@ class DependencyTests(unittest.TestCase):
         self.assertEqual(homebrew.message_key, "tool.homebrew.not_applicable")
         self.assertNotIn("brew", called_commands)
         self.assertEqual(DoctorReport(info, checks).exit_code, 0)
+
+    def test_linux_local_deployment_skips_homebrew_and_keeps_all_17_check_ids(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "package.json").write_text(
+                '{"packageManager":"pnpm@10.33.0","engines":{"node":">=20"}}\n',
+                encoding="utf-8",
+            )
+            (root / "apps/api").mkdir(parents=True)
+            (root / "apps/api/pyproject.toml").write_text(
+                '[project]\nrequires-python = ">=3.13"\n',
+                encoding="utf-8",
+            )
+            ConfigurationTests.add_api_settings(root / "apps/api/.env")
+            (root / "apps/api/.env").write_text(
+                "DEFAULT_CHAT_PROVIDER=ollama\n"
+                "DEFAULT_EMBEDDING_PROVIDER=ollama\n"
+                "DEFAULT_CHAT_MODEL=llama3\n"
+                "DEFAULT_EMBEDDING_MODEL=nomic-embed-text\n",
+                encoding="utf-8",
+            )
+            called_commands: list[str] = []
+
+            def fake_run(command, timeout=3, cwd=None):
+                called_commands.append(command[0])
+                if command[0] == "node" and "--version" in command:
+                    return CommandResult("node", 0, "v22.12.0")
+                if command[0] == "pnpm":
+                    return CommandResult("pnpm", 0, "10.33.0")
+                if command[0] == "uv":
+                    return CommandResult("uv", 0, "uv 0.8.0")
+                if command[0] == "python3":
+                    return CommandResult("python3", 0, "Python 3.13.4")
+                if command[0] == "node":
+                    return CommandResult("node", 0, "")
+                return CommandResult(command[0], 1)
+
+            platform_adapter = MagicMock()
+            platform_adapter.identify.return_value = (
+                {
+                    "operating_system": "Linux",
+                    "os_release": "6.8.0-44-generic",
+                    "distribution": "ubuntu",
+                    "distribution_version": "24.04",
+                    "distribution_name": "Ubuntu 24.04.5 LTS",
+                    "architecture": "x86_64",
+                    "python_architecture": "64bit",
+                    "python_version": "3.13.4",
+                    "wsl": False,
+                    "supported": True,
+                },
+                CheckResult(
+                    "platform.support",
+                    "platform",
+                    Status.PASS,
+                    "Supported: Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64).",
+                    required=True,
+                    message_key="platform.supported.linux",
+                ),
+            )
+            provider = MagicMock()
+            provider.check_installation.return_value = CheckResult(
+                "ollama.installed",
+                "provider",
+                Status.PASS,
+                "Ollama CLI is installed.",
+                detected_version="0.6.5",
+                required=True,
+                message_key="ollama.installation.available",
+            )
+            provider.check_service.return_value = (
+                CheckResult(
+                    "ollama.service",
+                    "service",
+                    Status.PASS,
+                    "Ollama service is reachable.",
+                    message_key="ollama.service.available",
+                ),
+                ["llama3:latest", "nomic-embed-text:latest"],
+            )
+            provider.check_model.side_effect = check_model
+
+            with (
+                patch("setup_cli.deployments.local.run_command", side_effect=fake_run),
+                patch("setup_cli.deployments.local._find_python", return_value="python3"),
+                patch(
+                    "setup_cli.deployments.local._api_dependencies",
+                    return_value=CheckResult(
+                        "dependencies.api",
+                        "dependency",
+                        Status.PASS,
+                        "ok",
+                        required=True,
+                        message_key="dependencies.api.available",
+                    ),
+                ),
+                patch(
+                    "setup_cli.deployments.local._service",
+                    side_effect=lambda check_id, url, required: CheckResult(
+                        check_id, "service", Status.WARNING, "stopped", required=required
+                    ),
+                ),
+            ):
+                info, checks = run_diagnostics(root, provider, platform_adapter)
+
+        expected_ids = [
+            "platform.support",
+            "tool.homebrew",
+            "tool.node",
+            "tool.pnpm",
+            "tool.uv",
+            "tool.python",
+            "dependencies.frontend",
+            "dependencies.api",
+            "config.env",
+            "config.required",
+            "config.provider",
+            "ollama.installed",
+            "ollama.service",
+            "ollama.chat_model",
+            "ollama.embedding_model",
+            "service.api",
+            "service.frontend",
+        ]
+        self.assertEqual([check.check_id for check in checks], expected_ids)
+        homebrew = next(check for check in checks if check.check_id == "tool.homebrew")
+        self.assertEqual(homebrew.status, Status.SKIPPED)
+        self.assertFalse(homebrew.required)
+        self.assertEqual(homebrew.message_key, "tool.homebrew.not_applicable")
+        self.assertNotIn("brew", called_commands)
+        self.assertEqual(DoctorReport(info, checks).exit_code, 0)
+
+    @unittest.skipUnless(os.name == "posix", "tests Linux lib/lib64 site-packages layouts")
+    def test_api_probe_deduplicates_lib64_symlink(self):
+        version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _api_venv_layout(root)
+            venv = root / "apps/api/.venv"
+            python = venv / "bin/python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
+            site_packages = venv / "lib" / version / "site-packages"
+            site_packages.mkdir(parents=True)
+            (venv / "lib64").symlink_to("lib")
+            with patch(
+                "setup_cli.deployments.local.run_command",
+                return_value=CommandResult(
+                    str(python), 0, '{"venv_valid":true,"missing":[]}\n'
+                ),
+            ) as run:
+                check = _api_dependencies(root)
+            self.assertEqual(check.status, Status.PASS)
+            passed_paths = json.loads(run.call_args.args[0][-1])
+            self.assertEqual(passed_paths, [str(site_packages)])
+
+    @unittest.skipUnless(
+        os.name == "posix" and sys.platlibdir == "lib",
+        "requires an interpreter that only uses lib for Unix site-packages",
+    )
+    def test_api_probe_ignores_lib64_when_interpreter_only_searches_lib(self):
+        version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _api_venv_layout(root)
+            venv = root / "apps/api/.venv"
+            python = venv / "bin/python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
+            lib_site = venv / "lib" / version / "site-packages"
+            lib_site.mkdir(parents=True)
+            for name in ("fastapi", "uvicorn", "pydantic", "sqlalchemy"):
+                (lib_site / name).mkdir()
+            matching_lib64 = venv / "lib64" / version / "site-packages"
+            matching_lib64.mkdir(parents=True)
+            (matching_lib64 / "faiss").mkdir()
+            missing = _api_dependencies(root)
+            self.assertEqual(missing.status, Status.FAIL)
+            self.assertEqual(missing.message_key, "dependencies.api.incomplete")
+
+            (matching_lib64 / "faiss").rename(lib_site / "faiss")
+            complete = _api_dependencies(root)
+            self.assertEqual(complete.status, Status.PASS)
+            self.assertEqual(DoctorReport({}, [complete]).exit_code, 0)
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"),
+        "runs real Linux venv python dependency probe with spaces and Unicode",
+    )
+    def test_linux_api_probe_executes_real_venv_python_with_spaces_and_unicode(self):
+        import venv
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "測試 workspace"
+            venv_dir = root / "apps/api/.venv"
+            venv.create(venv_dir, symlinks=True, with_pip=False)
+            version = f"python{sys.version_info.major}.{sys.version_info.minor}"
+            stale = "python3.9" if version != "python3.9" else "python3.8"
+            stale_site = venv_dir / "lib" / stale / "site-packages"
+            stale_site.mkdir(parents=True)
+            for name in ("fastapi", "uvicorn", "pydantic", "sqlalchemy", "faiss"):
+                (stale_site / name).mkdir()
+
+            missing_check = _api_dependencies(root)
+            self.assertEqual(missing_check.status, Status.FAIL)
+            self.assertEqual(missing_check.message_key, "dependencies.api.incomplete")
+
+            site_packages = venv_dir / "lib" / version / "site-packages"
+            site_packages.mkdir(parents=True, exist_ok=True)
+            for name in ("fastapi", "uvicorn", "pydantic", "sqlalchemy", "faiss"):
+                (site_packages / name).mkdir()
+            complete_check = _api_dependencies(root)
+            self.assertEqual(complete_check.status, Status.PASS)
+            self.assertEqual(DoctorReport({}, [complete_check]).exit_code, 0)
 
     def test_node_and_pnpm_probes_use_target_root_from_external_working_directory(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1993,6 +2418,118 @@ class OutputAndExitTests(unittest.TestCase):
         self.assertIn("Windows", win_en.recommendation)
         self.assertIn("Windows", win_zh.recommendation)
         self.assertNotIn("Windows", mac_en.recommendation)
+
+    def test_linux_localization_uses_linux_recommendations_without_changing_message_keys(
+        self,
+    ):
+        from setup_cli.locales import localize_check
+
+        missing_node = CheckResult(
+            "tool.node",
+            "tool",
+            Status.FAIL,
+            "Missing",
+            required=True,
+            message_key="tool.missing",
+            message_params={"tool": "Node.js"},
+        )
+        ollama_down = CheckResult(
+            "ollama.service",
+            "service",
+            Status.WARNING,
+            "Unreachable",
+            required=False,
+            message_key="ollama.service.unreachable",
+        )
+        linux_en = localize_check(missing_node, "en", operating_system="Linux")
+        linux_zh = localize_check(missing_node, "zh-TW", operating_system="Linux")
+        mac_en = localize_check(missing_node, "en", operating_system="Darwin")
+        ollama_en = localize_check(ollama_down, "en", operating_system="Linux")
+        ollama_zh = localize_check(ollama_down, "zh-TW", operating_system="Linux")
+
+        self.assertEqual(linux_en.message_key, "tool.missing")
+        self.assertIn("Linux", linux_en.recommendation)
+        self.assertIn("apt", linux_en.recommendation)
+        self.assertIn("Linux", linux_zh.recommendation)
+        self.assertIn("apt", linux_zh.recommendation)
+        self.assertNotIn("Linux", mac_en.recommendation)
+        self.assertIn("systemctl", ollama_en.recommendation)
+        self.assertIn("systemctl", ollama_zh.recommendation)
+
+    def test_linux_paths_in_messages_are_redacted_without_breaking_loopback_urls(self):
+        report = DoctorReport(
+            {},
+            [
+                CheckResult(
+                    "x",
+                    "x",
+                    Status.WARNING,
+                    "Paths /home/synthetic-user/app /root/secret.env /opt/ollama/private "
+                    "/var/tmp/synthetic-user/tmp /mnt/data/secret /snap/private/bin "
+                    "and http://127.0.0.1:8000/health",
+                )
+            ],
+        )
+        rendered_json = render_json(report)
+        rendered_terminal = io.StringIO()
+        render_terminal(
+            report,
+            "en",
+            Console(file=rendered_terminal, color_system=None, force_terminal=False),
+        )
+        for rendered in (rendered_json, rendered_terminal.getvalue()):
+            self.assertNotIn("synthetic-user", rendered)
+            self.assertNotIn("/root/secret.env", rendered)
+            self.assertNotIn("/opt/ollama/private", rendered)
+            self.assertNotIn("/mnt/data/secret", rendered)
+            self.assertNotIn("/snap/private/bin", rendered)
+            self.assertIn("[local path omitted]", rendered)
+            self.assertIn("http://127.0.0.1:8000/health", rendered)
+
+    def test_linux_terminal_header_includes_distribution_name(self):
+        output = io.StringIO()
+        report = DoctorReport(
+            {
+                "operating_system": "Linux",
+                "distribution_name": "Ubuntu 24.04.5 LTS",
+                "architecture": "x86_64",
+                "python_version": "3.13.4",
+            },
+            [CheckResult("platform.support", "platform", Status.PASS, "Supported")],
+        )
+        render_terminal(report, "en", Console(file=output, force_terminal=False))
+        self.assertIn(
+            "Linux (Ubuntu 24.04.5 LTS) · x86_64 · Python 3.13.4",
+            output.getvalue(),
+        )
+
+    @unittest.skipUnless(
+        sys.platform.startswith("linux"),
+        "verifies Linux non-UTF-8 stdout reconfiguration",
+    )
+    def test_linux_cli_zh_tw_succeeds_under_ascii_stdout(self):
+        env = dict(os.environ, PYTHONIOENCODING="ascii")
+        for extra_args in (
+            ["--lang", "zh-TW", "--format", "json"],
+            ["--lang", "zh-TW"],
+        ):
+            with self.subTest(args=extra_args):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-m", "setup_cli.doctor", *extra_args],
+                    env=env,
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+                self.assertIn(result.returncode, (0, 1, 2, 3))
+                self.assertEqual(result.stderr, b"")
+                decoded = result.stdout.decode("utf-8")
+                if "--format" in extra_args:
+                    payload = json.loads(decoded)
+                    self.assertEqual(payload["schema_version"], "1.0")
+                    self.assertEqual(payload["platform"]["operating_system"], "Linux")
+                else:
+                    self.assertIn("EmbAId Agent 環境診斷", decoded)
 
     @unittest.skipUnless(
         sys.platform == "win32", "verifies Windows non-UTF-8 stdout reconfiguration"
