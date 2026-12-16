@@ -87,6 +87,17 @@ SHORT_FOLLOWUP_CJK_CHARS = 10
 SHORT_FOLLOWUP_WORDS = 6
 
 
+# A third-person pronoun points at something the history names. "他的實驗室在哪裡？" still
+# needs the earlier topic when the rewrite echoes it, unlike "資工系系辦幾點開門？".
+_PRONOUN = re.compile(
+    r"[他她它牠]|\b(?:he|she|him|her|his|it|its|they|them|their)\b", re.IGNORECASE
+)
+
+# An echoed message this short cannot carry its own topic ("幾點開始？").
+TOPICLESS_CJK_CHARS = 6
+TOPICLESS_WORDS = 3
+
+
 def needs_rewrite(question: str, history: Sequence[ChatTurn]) -> bool:
     if not any(turn.role == "user" for turn in history):
         return False
@@ -96,6 +107,15 @@ def needs_rewrite(question: str, history: Sequence[ChatTurn]) -> bool:
     if cjk:
         return cjk <= SHORT_FOLLOWUP_CJK_CHARS
     return len(question.split()) <= SHORT_FOLLOWUP_WORDS
+
+
+def _lacks_own_topic(question: str) -> bool:
+    if _CONTEXT_REFERENCE.search(question) or _PRONOUN.search(question):
+        return True
+    cjk = len(_CJK.findall(question))
+    if cjk:
+        return cjk <= TOPICLESS_CJK_CHARS
+    return len(question.split()) <= TOPICLESS_WORDS
 
 
 def _switched_away_from_cjk(original: str, candidate: str) -> bool:
@@ -152,10 +172,12 @@ async def rewrite_query(
         return fallback
     if any(rewritten.casefold() == turn.content.strip().casefold() for turn in history):
         return fallback
-    # The message looked like a follow-up, yet small models often echo it back as if it stood
-    # alone ("他的實驗室在哪裡？"), which leaves search without the topic.
+    # Small models echo a follow-up back as if it stood alone ("他的實驗室在哪裡？"), which
+    # leaves search without the topic. A short question that names its own topic
+    # ("資工系系辦幾點開門？") is meant to be echoed, and joining the old question would
+    # pull its terms into the search.
     if rewritten.casefold() == question.strip().casefold():
-        return fallback
+        return fallback if _lacks_own_topic(question) else question.strip()
     return rewritten
 
 
