@@ -368,6 +368,7 @@ async def crawl_site(
     failed = 0
     last_error: str | None = None
 
+    truncated = False
     while queue and len(pages) < max_pages:
         url = queue.pop(0)
         if on_step is not None:
@@ -403,6 +404,7 @@ async def crawl_site(
             if url != start:
                 # A link that redirects off the site (ad and news redirectors do) is not this
                 # site's content, even though its first address was.
+                truncated = True
                 continue
             # The start page moved to its canonical host (apex to www): crawl that site instead.
             start = normalize_url(page.url)
@@ -416,13 +418,18 @@ async def crawl_site(
                 await on_progress(len(pages), failed, last_error)
 
         for link in page.links:
-            if len(seen) >= max_pages * 10:
-                break
             if link in seen or not same_origin(start, link):
                 continue
+            if len(seen) >= max_pages * 10:
+                truncated = True
+                break
             seen.add(link)
             queue.append(link)
 
+    if (queue or truncated) and on_progress is not None and not failed:
+        # Keep the successful page count accurate. The last diagnostic travels
+        # with the run so even an asynchronous indexer knows discovery stopped.
+        await on_progress(len(pages), 0, "Discovery was incomplete. Previous pages were kept.")
     return pages
 
 
