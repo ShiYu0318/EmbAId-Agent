@@ -28,7 +28,7 @@ function HitRows({ hits, t }: { hits: VectorHit[]; t: TranslateFn }) {
       <tbody>
         {hits.map((hit) => (
           <tr key={hit.chunk_id}>
-            <td>{hit.rank + 1}</td>
+            <td>{hit.rank}</td>
             <td>
               <code>{hit.chunk_id}</code>
             </td>
@@ -65,8 +65,8 @@ function FusedRows({ hits, t }: { hits: FusedHit[]; t: TranslateFn }) {
             <td>
               <Score value={hit.rrf_score} />
             </td>
-            <td>{hit.vector_rank === null ? "—" : hit.vector_rank + 1}</td>
-            <td>{hit.lexical_rank === null ? "—" : hit.lexical_rank + 1}</td>
+            <td>{hit.vector_rank ?? "—"}</td>
+            <td>{hit.lexical_rank ?? "—"}</td>
             <td>{hit.trust_score.toFixed(2)}</td>
           </tr>
         ))}
