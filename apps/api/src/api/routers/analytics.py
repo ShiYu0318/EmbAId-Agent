@@ -195,7 +195,8 @@ async def project_analytics(
     stale_documents = await session.scalar(
         select(func.count(Document.id)).where(
             Document.project_id == project.id,
-            (Document.last_verified_at.is_(None)) | (Document.last_verified_at < stale_cutoff),
+            # A document that never finished indexing is pending or failed, not outdated.
+            Document.last_verified_at < stale_cutoff,
         )
     )
 
