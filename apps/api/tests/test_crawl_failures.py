@@ -318,10 +318,15 @@ async def test_crawl_progress_tracks_discovery_and_indexing(
         assert indexing["progress"]["phase"] == "indexing"
         assert indexing["progress"]["documents_total"] == 2
         assert indexing["progress"]["documents_indexed"] == 0
-        for job, args in queued_jobs:
-            assert job == "ingest_document"
+        documents = [args for job, args in queued_jobs if job == "ingest_document"]
+        assert len(documents) == 2
+        for args in documents:
             await jobs.ingest_document({}, *args)
             assert (await jobs.ingest_document({}, *args))["status"] == "skipped"
+        # The page that finished the crawl queued the starter questions, once.
+        assert [entry for entry in queued_jobs if entry[0] != "ingest_document"] == [
+            ("generate_starters", (project_id, source_id))
+        ]
 
     assert snapshots[0]["status"] == "processing"
     assert snapshots[0]["progress"]["phase"] == "crawling"

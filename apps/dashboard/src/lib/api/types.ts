@@ -93,6 +93,12 @@ export interface ProjectUpdateBody {
   staleness_days?: number;
 }
 
+/** Starter questions the API wrote from the crawled site, offered as drafts. */
+export interface GeneratedQuestions {
+  questions: string[];
+  generated_at: string | null;
+}
+
 export interface WidgetConfig {
   greeting: string;
   suggested_questions: string[];

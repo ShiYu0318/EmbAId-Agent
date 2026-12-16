@@ -7,10 +7,11 @@ from sqlalchemy import select
 
 from ...config import get_settings
 from ...db.models import Organization, Project
-from ...providers.registry import CHAT_PROVIDERS, EMBEDDING_PROVIDERS
+from ...providers.registry import CHAT_PROVIDERS, EMBEDDING_PROVIDERS, ProviderNotConfiguredError
+from ...rag.starters import GENERATED_KEY, generate_starter_questions
 from .. import validation
 from ..deps import CurrentUser, SessionDep, owned_organization, owned_project
-from ..errors import ApiError
+from ..errors import ApiError, ProviderUnavailable
 from ..services.templates import PersonaTemplate, get_template, list_templates, template_keys
 
 router = APIRouter(prefix="/v1", tags=["projects"])
@@ -266,6 +267,54 @@ async def replace_widget_config(
     project_id: str, payload: WidgetConfigPayload, user: CurrentUser, session: SessionDep
 ) -> WidgetConfigPayload:
     project = await owned_project(session, user, project_id)
-    project.widget_config = payload.model_dump()
+    previous = project.widget_config or {}
+    config: dict[str, Any] = payload.model_dump()
+    # Drafts written from the crawled site are not part of the editable config; keep them.
+    if GENERATED_KEY in previous:
+        config[GENERATED_KEY] = previous[GENERATED_KEY]
+    project.widget_config = config
     await session.commit()
     return payload
+
+
+class GeneratedQuestionsPayload(BaseModel):
+    questions: list[str] = Field(default_factory=list)
+    generated_at: datetime | None = None
+
+
+def _generated(config: dict[str, Any] | None) -> GeneratedQuestionsPayload:
+    stored = (config or {}).get(GENERATED_KEY)
+    if not isinstance(stored, dict):
+        return GeneratedQuestionsPayload()
+    return GeneratedQuestionsPayload(
+        questions=[q for q in stored.get("questions") or [] if isinstance(q, str)],
+        generated_at=stored.get("generated_at"),
+    )
+
+
+@router.get(
+    "/projects/{project_id}/generated-questions", response_model=GeneratedQuestionsPayload
+)
+async def get_generated_questions(
+    project_id: str, user: CurrentUser, session: SessionDep
+) -> GeneratedQuestionsPayload:
+    """Starter questions written from the crawled site, offered as drafts in Widget Studio."""
+    project = await owned_project(session, user, project_id)
+    return _generated(project.widget_config)
+
+
+@router.post(
+    "/projects/{project_id}/generated-questions", response_model=GeneratedQuestionsPayload
+)
+async def regenerate_questions(
+    project_id: str, user: CurrentUser, session: SessionDep
+) -> GeneratedQuestionsPayload:
+    """Write the drafts again from the project's current documents."""
+    await owned_project(session, user, project_id)
+    try:
+        await generate_starter_questions(project_id)
+    except ProviderNotConfiguredError as exc:
+        raise ProviderUnavailable(str(exc)) from exc
+    project = await owned_project(session, user, project_id)
+    await session.refresh(project)
+    return _generated(project.widget_config)
