@@ -4315,3 +4315,111 @@ body {
   .set-nav__item { white-space: nowrap; }
   .set-grid, .set-grid--3 { grid-template-columns: 1fr; }
 }
+
+/* ---------- stat strip: headline numbers in one card, split by hairlines ---------- */
+
+.stat-strip {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-gradient), var(--surface);
+  box-shadow: var(--sheen), var(--shadow-sm);
+  overflow: hidden;
+}
+
+:root[data-theme="dark"] .stat-strip {
+  border-color: rgba(255, 255, 255, 0.07);
+  background: var(--glass);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: none;
+}
+
+.stat-strip dl,
+.stat-strip dd {
+  margin: 0;
+}
+
+.stat-strip__row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+
+.stat-strip__cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 22px 18px;
+  animation: card-rise 0.5s var(--ease-out) both;
+  animation-delay: calc(var(--i, 0) * 50ms);
+}
+
+/* Hairline dividers drawn by each cell's left edge, so wrapping rows stay tidy. */
+.stat-strip__cell + .stat-strip__cell::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 18px;
+  bottom: 18px;
+  width: 1px;
+  background: var(--border);
+}
+
+.stat-strip__value {
+  font-size: 28px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-strip__trend {
+  margin-top: auto;
+  padding-top: 12px;
+}
+
+.stat-strip__minor {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  padding: 12px 22px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+
+.stat-strip__minor div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.stat-strip__minor dt {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.stat-strip__minor dd {
+  font-size: 13.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 760px) {
+  .stat-strip__row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stat-strip__cell:nth-child(odd)::before {
+    display: none;
+  }
+
+  .stat-strip__cell:nth-child(n + 3) {
+    border-top: 1px solid var(--border);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stat-strip__cell {
+    animation: none;
+  }
+}

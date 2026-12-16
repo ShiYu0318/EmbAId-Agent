@@ -252,7 +252,7 @@ function KeysPanel({
           {loading ? (
             <LoadingBlock label={t("common.loading")} />
           ) : error ? (
-            <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />
+            <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />
           ) : !data || data.length === 0 ? (
             <StateBlock title={t("embed.noKeys")} />
           ) : (

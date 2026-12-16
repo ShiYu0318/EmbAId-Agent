@@ -237,7 +237,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
   );
 
   if (loading) return <LoadingBlock label={t("common.loading")} />;
-  if (error) return <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />;
+  if (error) return <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />;
 
   async function uploadAsset(file: File): Promise<string> {
     return (await api.projects.uploadAsset(projectId, file)).url;

@@ -516,8 +516,34 @@
   color: var(--text-muted);
 }
 
+.state {
+  gap: 6px;
+  animation: state-in 0.36s var(--ease-out);
+}
+
 .stateIcon {
-  color: var(--text-faint);
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 8px;
+  border-radius: 14px;
+  color: var(--text-muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  box-shadow: var(--sheen);
+}
+
+.state[data-tone="error"] .stateIcon {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: transparent;
+}
+
+.state[data-tone="done"] .stateIcon {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: transparent;
 }
 
 .stateTitle {
@@ -528,7 +554,19 @@
 
 .stateText {
   font-size: 13px;
-  max-width: 340px;
+  line-height: 1.55;
+  max-width: 380px;
+}
+
+.stateAction {
+  margin-top: 10px;
+}
+
+@keyframes state-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
 }
 
 .tabs {
@@ -756,6 +794,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .state,
   .dialog,
   .overlay,
   .inlineError,
