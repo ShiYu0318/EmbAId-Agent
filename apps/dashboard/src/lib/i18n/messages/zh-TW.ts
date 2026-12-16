@@ -148,7 +148,7 @@ const zhTW = {
     processing: "處理中",
   },
   auth: {
-    sessionExpired: "登入已過期，請重新登入以繼續。",
+    signInToContinue: "登入後即可繼續前往原本的頁面。",
     loginTitle: "登入管理後台",
     loginSubtitle: "管理你的 EmbAId Agent 專案、知識庫與對話。",
     signupTitle: "建立帳號",

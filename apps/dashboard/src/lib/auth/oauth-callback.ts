@@ -1,3 +1,5 @@
+import { safeNext } from "../safe-next";
+
 export interface OAuthHandoff {
   access: string;
   refresh: string;
@@ -6,9 +8,7 @@ export interface OAuthHandoff {
 
 /** Only same-site relative paths are followed after sign-in. */
 export function safeNextPath(value: string | null | undefined): string {
-  if (!value || !value.startsWith("/")) return "/";
-  if (value.startsWith("//") || value.startsWith("/\\")) return "/";
-  return value;
+  return safeNext(value) ?? "/";
 }
 
 /**

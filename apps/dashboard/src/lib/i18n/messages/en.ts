@@ -150,7 +150,7 @@ const en: LocaleMessages = {
     processing: "Processing",
   },
   auth: {
-    sessionExpired: "Your session has ended. Sign in again to continue.",
+    signInToContinue: "Sign in to continue to the page you requested.",
     loginTitle: "Sign in to the console",
     loginSubtitle: "Manage your EmbAId Agent projects, knowledge base and conversations.",
     signupTitle: "Create an account",
