@@ -1,0 +1,69 @@
+{
+  "ncu-teaching": {
+    "facts": {
+      "philosophy": "哲學|哲学|\\bphilosophy\\b",
+      "art studies": "藝術學|艺术学|\\b(?:fine |visual )?arts?(?: studies| history)?\\b"
+    },
+    "zh": {"history": "歷史|历史|\\bhistory\\b"}
+  },
+  "admission-transport": {
+    "facts": {
+      "Daxi": "大溪|\\bda[ -]?(?:xi|hsi)\\b",
+      "expressway 66": "(?:台|臺|省道|快速公路|highway|expressway|route|taiwan)\\s*(?:no[.]?\\s*)?66(?![0-9])|(?<![0-9])66\\s*(?:線|线|號|expressway)"
+    },
+    "conflicts": ["(?:台|臺)\\s*(?!66)[0-9]{2}線", "(?:expressway|route)\\s+(?!66)[0-9]{2}\\b"]
+  },
+  "admission-undergrad": {
+    "facts": {"bachelor's admissions": "學士班|学士班|大學部|本科招生|\\b(?:undergrad(?:uate)?|bachelor['’]?s?)\\b|412-1024-2339[.]php"},
+    "conflicts": ["碩士班|博士班|doctoral admissions|master['’]?s admissions"]
+  },
+  "admission-masters": {
+    "facts": {"master's admissions": "碩士班|硕士班|碩士招生|master['’]?s? (?:degree )?(?:admission|overview|page)|admissions? (?:page )?for (?:the )?master|412-1024-2340[.]php"},
+    "conflicts": ["學士班|博士班|undergraduate admissions|doctoral admissions"]
+  },
+  "admission-phd": {
+    "facts": {"doctoral": "博士|\\bph[.]?\\s*d\\b|\\bdoctor(?:al|ate)\\b"},
+    "conflicts": ["學士班|碩士班|\\b(?:undergraduate|bachelor|master)s?\\b"]
+  },
+  "cc-hours": {
+    "facts": {
+      "Zhi-Xi Hall": "志希(?:館|馆)|\\b(?:zhi|chih)[ -]?(?:xi|hsi)\\b",
+      "17:00": "(?<![0-9])17(?:[:.]00|\\s*(?:時|點|点))|(?:下午|傍晚)\\s*[5五]\\s*[點点時时]|(?<![0-9])5(?::00)?\\s*p[.]?m\\b"
+    },
+    "en": {"first floor": "1\\s*f\\b|[一1]樓|[一1]楼|(?:first|1st|ground) floor|floor 1\\b"},
+    "conflicts": ["(?:至|到|[-–]|closes? at|until)\\s*(?:1[689]|2[0-3]):00"]
+  },
+  "cc-student": {
+    "facts": {"student section": "學生專區|学生专区|students?['’]? (?:area|section|zone|portal|services)|for students|412-1033-164[.]php"},
+    "conflicts": ["訪客專區|教職員專區|visitor section"]
+  },
+  "cc-history": {
+    "facts": {"370/125": "(?<![0-9])370\\s*(?:[/–-]|model)\\s*125(?![0-9])"},
+    "zh": {"Academic Affairs": "教務處|教务处|academic affairs"},
+    "conflicts": ["370\\s*[/–-]\\s*(?!125)[0-9]{3}|(?:隸屬|隶属)(?:於|于)?(?:學務處|總務處)"]
+  },
+  "emba-classroom": {
+    "facts": {
+      "three discussion rooms": "(?<![0-9])[三3]\\s*間(?:emba)?(?:研究)?討論室|討論室.{0,12}(?<![0-9])[三3]\\s*間|\\b(?:three|3) (?:[a-z-]+ ){0,4}rooms?\\b",
+      "second floor": "[二2]樓|[二2]楼|(?<![0-9])2\\s*f\\b|(?:second|2nd) floor|floor 2\\b"
+    },
+    "conflicts": ["[一三四五1345]樓|(?:first|third|fourth|1st|3rd|4th) floor"]
+  },
+  "emba-history": {
+    "facts": {
+      "February 1995": "(?:1995|民國\\s*(?:八十四|84))\\s*(?:年|[-/])\\s*(?:二|0?2)(?:月|\\b)|feb(?:ruary)?[.]?[,]? (?:of )?1995"
+    },
+    "conflicts": ["(?:19(?!95)|20)[0-9]{2}年.{0,5}成立|(?:founded|established) in (?:19(?!95)|20)[0-9]{2}"]
+  },
+  "emba-feature": {
+    "facts": {"second in north": "第\\s*[二2]\\s*(?:名|位|$|[。,.，])|\\b(?:second|2nd)\\b|(?:ranked|no[.]?|#)\\s*2\\b"},
+    "conflicts": ["北部[^。,.，]{0,12}第[一三四134]名|(?:first|third|fourth|1st|3rd|4th) in northern"]
+  },
+  "emba-curriculum": {
+    "facts": {
+      "36 credits": "(?<![0-9])(?:36|三十六|thirty[ -]six)\\s*(?:學分|学分|credits?)|(?:學分|credits?)\\s*:?\\s*36(?![0-9])",
+      "one year extension": "(?<![0-9])(?:一|1)\\s*年|\\b(?:one|1|a)[ -](?:additional |more |extra )?year\\b|12\\s*(?:個月|months)"
+    },
+    "conflicts": ["(?<![0-9])(?!36)[0-9]{2}\\s*(?:學分|credits?)|延長.{0,8}[二三四234]年|extend(?:ed)? (?:by |for )?(?:two|three|[23]) years"]
+  }
+}
