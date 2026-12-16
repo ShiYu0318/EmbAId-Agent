@@ -204,6 +204,27 @@ async def test_aged_document_is_stale_until_verified(
     assert verified.json()["is_stale"] is False
 
 
+async def test_document_that_never_indexed_is_not_counted_as_stale(
+    authed_client: AsyncClient,
+) -> None:
+    from src.db.models import Document
+    from src.db.session import session_scope
+
+    project_id = await _project(authed_client)
+    async with session_scope() as session:
+        session.add(Document(project_id=project_id, title="scanned.pdf", status="failed"))
+
+    listing = await authed_client.get(f"/v1/projects/{project_id}/documents")
+    stale_only = await authed_client.get(
+        f"/v1/projects/{project_id}/documents", params={"stale_only": True}
+    )
+    analytics = await authed_client.get(f"/v1/projects/{project_id}/analytics")
+
+    assert listing.json()[0]["is_stale"] is False
+    assert stale_only.json() == []
+    assert analytics.json()["stale_documents"] == 0
+
+
 async def test_delete_document_removes_index_entries(
     authed_client: AsyncClient, ingestion_env: FakeSearchBackend
 ) -> None:
