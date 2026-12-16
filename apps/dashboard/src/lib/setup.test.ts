@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ProjectTemplate, Source } from "@/lib/api/types";
 import type { LaunchStatus } from "@/lib/launch";
 import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
-import { activeCrawl, crawlOrigin, firstOpenStep, parseStep, siteOrigin, stepDone, withTemplate } from "./setup";
+import { activeCrawl, crawlOrigin, firstOpenStep, normalizeSiteUrl, parseStep, siteOrigin, stepDone, withTemplate } from "./setup";
 
 const blank: LaunchStatus = {
   hasDocuments: false,
@@ -58,6 +58,9 @@ describe("site origin", () => {
     expect(siteOrigin("https://csie.example.edu/news?id=1")).toBe("https://csie.example.edu");
     expect(siteOrigin("  csie.example.edu/path ")).toBe("https://csie.example.edu");
     expect(siteOrigin("http://localhost:4190/")).toBe("http://localhost:4190");
+    expect(siteOrigin("localhost:4190")).toBe("http://localhost:4190");
+    expect(siteOrigin("127.0.0.1:8000/docs")).toBe("http://127.0.0.1:8000");
+    expect(normalizeSiteUrl("csie.example.edu/news")).toBe("https://csie.example.edu/news");
   });
 
   it("rejects what a browser could never send as an origin", () => {

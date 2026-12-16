@@ -6,7 +6,7 @@ import { Button, Dialog, Field, InlineError, Input } from "@/components/ui";
 import { errorMessage } from "@/lib/hooks";
 import { useAuth } from "@/lib/auth/context";
 import { useI18n } from "@/lib/i18n";
-import { setupHref, siteOrigin } from "@/lib/setup";
+import { normalizeSiteUrl, setupHref, siteOrigin } from "@/lib/setup";
 import { DEFAULT_CRAWL_PAGES } from "@/app/(app)/knowledge/crawl-progress";
 import { useProjects } from "@/lib/project-context";
 
@@ -24,6 +24,8 @@ export function ProjectWizard({ onClose, onCreated }: { onClose: () => void; onC
   const origin = siteOrigin(url);
   const urlInvalid = url.trim() !== "" && !origin;
   const [busy, setBusy] = useState(false);
+  // Set once the project exists, so retrying a failed crawl never creates a second project.
+  const [createdId, setCreatedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function submit() {
@@ -31,10 +33,11 @@ export function ProjectWizard({ onClose, onCreated }: { onClose: () => void; onC
     setBusy(true);
     setError(null);
     try {
-      const project = await create({ name: name.trim() });
+      const projectId = createdId ?? (await create({ name: name.trim() })).id;
+      setCreatedId(projectId);
       if (origin) {
-        const address = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
-        await api.sources.create(project.id, { type: "url_crawl", config: { url: address, max_pages: DEFAULT_CRAWL_PAGES } });
+        const address = normalizeSiteUrl(url) as string;
+        await api.sources.create(projectId, { type: "url_crawl", config: { url: address, max_pages: DEFAULT_CRAWL_PAGES } });
       }
       onCreated?.(setupHref(origin ? 2 : 1));
       onClose();

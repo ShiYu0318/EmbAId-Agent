@@ -35,16 +35,27 @@ export function firstOpenStep(status: LaunchStatus): SetupStep {
   return 3;
 }
 
-/** The scheme and host of an http(s) address, or null for anything else. */
-export function siteOrigin(value: string): string | null {
+/**
+ * A typed website address as a full http(s) URL, or null. A bare host gets https,
+ * except a local one, which is almost always plain http during development.
+ */
+export function normalizeSiteUrl(value: string): string | null {
   const text = value.trim();
   if (!text) return null;
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(text);
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `${local ? "http" : "https"}://${text}`;
   try {
-    const url = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `https://${text}`);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : null;
+    const url = new URL(withScheme);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname ? url.href : null;
   } catch {
     return null;
   }
+}
+
+/** The scheme and host of an http(s) address, or null for anything else. */
+export function siteOrigin(value: string): string | null {
+  const url = normalizeSiteUrl(value);
+  return url ? new URL(url).origin : null;
 }
 
 /** The website the newest crawl started from, which is where the widget will live. */

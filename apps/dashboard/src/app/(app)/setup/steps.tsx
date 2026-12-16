@@ -15,7 +15,7 @@ import { useAuth } from "@/lib/auth/context";
 import { errorMessage, useAsyncData, useCopy } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { refreshLaunchStatus, type LaunchStatus } from "@/lib/launch";
-import { UPLOAD_ACCEPT, activeCrawl, buildSnippet, crawlOrigin, setupHref, siteOrigin, withTemplate } from "@/lib/setup";
+import { UPLOAD_ACCEPT, activeCrawl, buildSnippet, crawlOrigin, normalizeSiteUrl, setupHref, siteOrigin, withTemplate } from "@/lib/setup";
 import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 import { ColorField } from "../widget/appearance-fields";
 import { CrawlProgress, DEFAULT_CRAWL_PAGES } from "../knowledge/crawl-progress";
@@ -71,7 +71,7 @@ export function SourceStep({
     setBusy("crawl");
     setError(null);
     try {
-      const address = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
+      const address = normalizeSiteUrl(url) as string;
       await api.sources.create(projectId, { type: "url_crawl", config: { url: address, max_pages: DEFAULT_CRAWL_PAGES } });
       proceed();
     } catch (err) {

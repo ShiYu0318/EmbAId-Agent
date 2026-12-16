@@ -96,7 +96,7 @@ describe("Setup flow", () => {
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/setup?step=2"));
     expect(mocks.createSource).toHaveBeenCalledWith("proj_test", {
       type: "url_crawl",
-      config: { url: "https://csie.example.edu", max_pages: 25 },
+      config: { url: "https://csie.example.edu/", max_pages: 25 },
     });
   });
 
