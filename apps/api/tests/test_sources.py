@@ -59,6 +59,41 @@ async def test_upload_indexes_document_and_chunks(
     assert len(ingestion_env.chunks) == body["chunk_count"]
 
 
+async def test_upload_indexes_each_passage_under_its_page_title(
+    authed_client: AsyncClient, ingestion_env: FakeSearchBackend
+) -> None:
+    project_id = await _project(authed_client)
+    embedded: list[str] = []
+    embeddings = FakeEmbeddings()
+    original = embeddings.aembed_documents
+
+    async def record(texts: list[str]) -> list[list[float]]:
+        embedded.extend(texts)
+        return await original(texts)
+
+    embeddings.aembed_documents = record  # type: ignore[method-assign]
+    runtime.set_overrides(embeddings=embeddings)
+
+    response = await authed_client.post(
+        f"/v1/projects/{project_id}/documents/upload",
+        files={
+            "file": ("notice.txt", "申請期限為一月十五日，請送交生輔組。".encode(), "text/plain")
+        },
+        data={"title": "健鼎獎學金公告"},
+    )
+    document_id = response.json()["document_id"]
+
+    # Search and embedding see the title, so a question naming the scholarship finds a
+    # passage that never repeats its name; the stored passage stays as written.
+    [indexed] = ingestion_env.chunks.values()
+    assert indexed.text == "健鼎獎學金公告\n申請期限為一月十五日，請送交生輔組。"
+    assert embedded == [indexed.text]
+    detail = await authed_client.get(f"/v1/documents/{document_id}")
+    assert [chunk["content"] for chunk in detail.json()["chunks"]] == [
+        "申請期限為一月十五日，請送交生輔組。"
+    ]
+
+
 async def test_upload_rejects_empty_file(
     authed_client: AsyncClient, ingestion_env: FakeSearchBackend
 ) -> None:

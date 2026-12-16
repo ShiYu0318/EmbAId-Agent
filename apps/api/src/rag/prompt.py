@@ -147,6 +147,32 @@ def resolve_reply_locale(
     return fallback
 
 
+LANGUAGE_NAMES = {
+    "zh-tw": "Traditional Chinese (繁體中文)",
+    "zh-hk": "Traditional Chinese (繁體中文)",
+    "zh-cn": "Simplified Chinese (简体中文)",
+    "zh": "Traditional Chinese (繁體中文)",
+    "en": "English",
+    "ja": "Japanese (日本語)",
+    "ko": "Korean (한국어)",
+}
+
+
+def language_name(locale: str) -> str:
+    key = locale.lower()
+    return LANGUAGE_NAMES.get(key) or LANGUAGE_NAMES.get(key.split("-")[0]) or locale
+
+
+def language_reminder(locale: str) -> str:
+    """The answer language, repeated right after the question.
+
+    The system prompt states it once, thousands of tokens earlier; small local models then
+    answer a Chinese question about Chinese pages in English. A reminder next to the question,
+    naming the language rather than its code, keeps them on it.
+    """
+    return f"Write your answer in {language_name(locale)}."
+
+
 def _persona(project: Project) -> str:
     persona = (project.system_prompt or "").strip() or DEFAULT_PERSONA
     config = project.widget_config if isinstance(project.widget_config, dict) else {}
@@ -199,7 +225,8 @@ def build_messages(
         HumanMessage(
             f"{CONTEXT_OPEN}\n{render_context(chunks)}\n{CONTEXT_CLOSE}\n\n"
             f"{QUESTION_OPEN}\n{sanitize(question)}\n{QUESTION_CLOSE}\n\n"
-            "Answer only the latest question. Include only facts needed to answer it."
+            "Answer only the latest question. Include only facts needed to answer it. "
+            + language_reminder(resolved)
         )
     )
     return messages
@@ -218,7 +245,12 @@ def build_direct_messages(
     for turn in history[-DIRECT_HISTORY_TURNS:]:
         content = sanitize(turn.content)
         messages.append(AIMessage(content) if turn.role == "assistant" else HumanMessage(content))
-    messages.append(HumanMessage(f"{QUESTION_OPEN}\n{sanitize(question)}\n{QUESTION_CLOSE}"))
+    messages.append(
+        HumanMessage(
+            f"{QUESTION_OPEN}\n{sanitize(question)}\n{QUESTION_CLOSE}\n\n"
+            + language_reminder(resolved)
+        )
+    )
     return messages
 
 
