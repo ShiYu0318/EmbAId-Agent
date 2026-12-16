@@ -755,7 +755,8 @@ select {
   z-index: 40;
   top: calc(100% + 6px);
   left: 0;
-  width: max(100%, 280px);
+  /* No wider than the sidebar: a wider panel let focusing its search scroll the sidebar sideways. */
+  width: 100%;
   padding: 6px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
