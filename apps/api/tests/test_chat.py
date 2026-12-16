@@ -685,6 +685,19 @@ def test_short_followups_without_reference_words_are_rewritten(
     assert needs_rewrite(question, []) is False
 
 
+async def test_followup_echoed_back_keeps_the_previous_topic() -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="范國清教授是哪個實驗室的？")]
+    model = FakeChatModel(reply="他的實驗室在哪裡？")
+
+    assert (
+        await rewrite_query(model, "他的實驗室在哪裡？", history)
+        == "范國清教授是哪個實驗室的？ 他的實驗室在哪裡？"
+    )
+
+
 async def test_unusable_rewrite_falls_back_to_the_last_standalone_question() -> None:
     from src.rag.rewrite import rewrite_query
     from src.rag.types import ChatTurn

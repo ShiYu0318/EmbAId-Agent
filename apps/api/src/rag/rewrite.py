@@ -152,6 +152,10 @@ async def rewrite_query(
         return fallback
     if any(rewritten.casefold() == turn.content.strip().casefold() for turn in history):
         return fallback
+    # The message looked like a follow-up, yet small models often echo it back as if it stood
+    # alone ("他的實驗室在哪裡？"), which leaves search without the topic.
+    if rewritten.casefold() == question.strip().casefold():
+        return fallback
     return rewritten
 
 
