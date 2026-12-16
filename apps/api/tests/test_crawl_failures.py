@@ -439,3 +439,109 @@ async def test_recovery_finishes_legacy_processing_crawl(
     assert detail["failed_step"] is None
     assert detail["last_error"] == status.EXPIRED
     assert detail["progress"]["phase"] == "finished"
+
+
+def _redirect(location: str) -> _StubResponse:
+    response = _StubResponse(302)
+    response.is_redirect = True
+    response.headers = {"location": location}
+    return response
+
+
+def _html(title: str, body: str, links: str = "") -> _StubResponse:
+    html = f"<html><title>{title}</title><main>{links}{body * 20}</main></html>"
+    return _StubResponse(200, html.encode())
+
+
+async def test_crawl_site_drops_links_that_redirect_to_another_site(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Department sites link news through their own ad redirector, which lands on a news portal.
+    _patch_http_routes(
+        monkeypatch,
+        {
+            "https://csie.example.test": _html(
+                "Home",
+                "Department home. ",
+                '<a href="/ad?id=1">News</a><a href="/old-admissions">Admissions</a>',
+            ),
+            "https://csie.example.test/ad?id=1": _redirect("https://news.example.org/story"),
+            "https://news.example.org/story": _html("Portal", "Someone else's story. "),
+            "https://csie.example.test/old-admissions": _redirect("/admissions"),
+            "https://csie.example.test/admissions": _html("Admissions", "Apply by March. "),
+        },
+    )
+
+    pages = await crawl_site(
+        "https://csie.example.test/",
+        max_pages=10,
+        respect_robots=False,
+        allow_render=False,
+        delay=0,
+    )
+
+    assert [page.url for page in pages] == [
+        "https://csie.example.test",
+        "https://csie.example.test/admissions",
+    ]
+    assert all("Someone else's story" not in page.text for page in pages)
+
+
+async def test_crawl_site_follows_the_start_page_to_its_canonical_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_http_routes(
+        monkeypatch,
+        {
+            "https://csie.example.test": _redirect("https://www.csie.example.test/"),
+            "https://www.csie.example.test/": _html(
+                "Home", "Department home. ", '<a href="/faculty">Faculty</a>'
+            ),
+            "https://www.csie.example.test/faculty": _html("Faculty", "Our professors. "),
+        },
+    )
+
+    pages = await crawl_site(
+        "https://csie.example.test/",
+        max_pages=10,
+        respect_robots=False,
+        allow_render=False,
+        delay=0,
+    )
+
+    assert [page.url for page in pages] == [
+        "https://www.csie.example.test/",
+        "https://www.csie.example.test/faculty",
+    ]
+
+
+async def test_recrawl_removes_pages_the_site_no_longer_has(
+    authed_client: AsyncClient, ingestion_env: FakeSearchBackend
+) -> None:
+    project_id = await _project(authed_client)
+    base = f"/v1/projects/{project_id}"
+    home = (
+        '<html><title>Home</title><main><a href="/notice">Notice</a>'
+        + "Department home. " * 20
+        + "</main></html>"
+    )
+    notice = "<html><title>Notice</title><main>" + "Exam deadline moved. " * 20 + "</main></html>"
+    fetcher = _StaticFetcher({"https://example.test": home, "https://example.test/notice": notice})
+    runtime.set_overrides(page_fetcher=fetcher)
+    created = await authed_client.post(
+        f"{base}/sources",
+        json={"type": "url_crawl", "config": {"url": "https://example.test/", "delay": 0}},
+    )
+    source_id = created.json()["id"]
+    docs = (await authed_client.get(f"{base}/documents")).json()
+    assert sorted(doc["title"] for doc in docs) == ["Home", "Notice"]
+    notice_id = next(doc["id"] for doc in docs if doc["title"] == "Notice")
+
+    # The notice is taken down: the next crawl must stop answering from it.
+    fetcher.responses = {"https://example.test": home.replace('<a href="/notice">Notice</a>', "")}
+    rerun = await authed_client.post(f"/v1/sources/{source_id}/reindex")
+    assert rerun.status_code == 200
+
+    docs = (await authed_client.get(f"{base}/documents")).json()
+    assert [doc["title"] for doc in docs] == ["Home"]
+    assert all(chunk.document_id != notice_id for chunk in ingestion_env.chunks.values())

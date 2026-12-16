@@ -7,7 +7,8 @@ import { ApiError } from "@/lib/api/errors";
 import { apiBaseUrl } from "@/lib/api/config";
 import { useAuth } from "@/lib/auth/context";
 import { LOCALE_LABELS, LOCALES, useI18n } from "@/lib/i18n";
-import { Button, Field, Input, InlineError } from "@/components/ui";
+import { Button, Field, Input, InlineError, InlineNotice } from "@/components/ui";
+import { safeNext } from "@/lib/safe-next";
 
 type Mode = "login" | "signup";
 
@@ -45,9 +46,11 @@ function LoginForm() {
   const [busy, setBusy] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState(false);
 
+  const next = safeNext(params.get("next"));
+
   useEffect(() => {
-    if (ready && user) router.replace("/");
-  }, [ready, user, router]);
+    if (ready && user) router.replace(next ?? "/");
+  }, [ready, user, router, next]);
 
   useEffect(() => {
     if (params.get("oauth_error")) setError(t("auth.oauthError"));
@@ -89,7 +92,7 @@ function LoginForm() {
           organization_name: organizationName || undefined,
         });
       }
-      router.replace("/");
+      router.replace(next ?? "/");
     } catch (err) {
       setError(messageFor(err));
     } finally {
@@ -184,6 +187,7 @@ function LoginForm() {
             </>
           )}
 
+          {next && !error && <InlineNotice>{t("auth.sessionExpired")}</InlineNotice>}
           {error && <InlineError>{error}</InlineError>}
 
           <Button type="submit" variant="primary" fullWidth loading={busy}>

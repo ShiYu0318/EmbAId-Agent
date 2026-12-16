@@ -457,6 +457,7 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 document_ids = await _store_crawled_pages(
                     ctx, session, project_id, source_id, pages
                 )
+                await _prune_missing_pages(ctx, session, project_id, source_id, document_ids)
                 await crawl_progress.start_indexing(session, source_id, run_id, document_ids)
     except asyncio.CancelledError:
         await crawl_progress.fail(run_id, "The crawl stopped before it could finish.")
@@ -511,6 +512,37 @@ async def _store_crawled_pages(
         document.storage_key = key
         document_ids.append(document.id)
     return document_ids
+
+
+async def _prune_missing_pages(
+    ctx: dict[str, Any],
+    session: AsyncSession,
+    project_id: str,
+    source_id: str,
+    kept: list[str],
+) -> None:
+    """Drop this source's pages the latest crawl did not find: taken down, or now out of scope.
+
+    Runs only after a crawl that found readable pages, so a site that is briefly down keeps
+    its knowledge base.
+    """
+    stale = (
+        await session.scalars(
+            select(Document.id).where(
+                Document.project_id == project_id,
+                Document.source_id == source_id,
+                Document.id.not_in(kept),
+            )
+        )
+    ).all()
+    if not stale:
+        return
+    backend = runtime.search_backend(ctx)
+    for document_id in stale:
+        await backend.delete_document(project_id, document_id)
+    await session.execute(delete(DocumentChunk).where(DocumentChunk.document_id.in_(stale)))
+    await session.execute(delete(Document).where(Document.id.in_(stale)))
+    logger.info("Crawl %s removed %d pages no longer on the site", source_id, len(stale))
 
 
 async def _expand_sitemap(

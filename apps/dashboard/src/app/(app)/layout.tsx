@@ -82,6 +82,8 @@ const DEFAULT_WIDTH = 300;
 const WIDTH_KEY = "embaid.sidebar.width.v2";
 
 // Roughly a 1:5 split — the sidebar takes about one sixth of the viewport.
+const SIGNED_OUT_KEY = "embaid.signedOut";
+
 function proportionalWidth(): number {
   if (typeof window === "undefined") return DEFAULT_WIDTH;
   return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(window.innerWidth / 6)));
@@ -117,7 +119,13 @@ function AccountBlock() {
         <IconButton label={t("nav.language")} onClick={cycleLocale}>
           <IconTranslate size={16} />
         </IconButton>
-        <IconButton label={t("auth.logout")} onClick={() => logout()}>
+        <IconButton
+          label={t("auth.logout")}
+          onClick={() => {
+            window.sessionStorage.setItem(SIGNED_OUT_KEY, "1");
+            logout();
+          }}
+        >
           <IconLogOut size={16} />
         </IconButton>
       </div>
@@ -140,8 +148,17 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
 
+  // Signing out on purpose goes to a plain login page; losing the session sends the user
+  // back to where they were once they sign in again.
   useEffect(() => {
-    if (ready && !user) router.replace("/login");
+    if (!ready || user) return;
+    if (window.sessionStorage.getItem(SIGNED_OUT_KEY)) {
+      window.sessionStorage.removeItem(SIGNED_OUT_KEY);
+      router.replace("/login");
+      return;
+    }
+    const here = window.location.pathname + window.location.search;
+    router.replace(here === "/" ? "/login" : `/login?next=${encodeURIComponent(here)}`);
   }, [ready, user, router]);
 
   useEffect(() => {

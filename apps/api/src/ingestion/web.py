@@ -101,6 +101,8 @@ class HttpPageFetcher:
         self.timeout = timeout
         self.user_agent = user_agent
         self._client: object | None = None
+        # Where the last fetch ended up after redirects; pages and their links belong there.
+        self.last_url: str | None = None
 
     def _ensure_client(self) -> object:
         if self._client is None:
@@ -115,6 +117,7 @@ class HttpPageFetcher:
         client = self._ensure_client()
         limit = get_settings().crawl_max_response_bytes
         current = url
+        self.last_url = None
         try:
             for _ in range(MAX_REDIRECTS + 1):
                 await assert_public_url(current)
@@ -133,6 +136,7 @@ class HttpPageFetcher:
                         body.extend(chunk)
                         if len(body) > limit:
                             return None
+                    self.last_url = current
                     return bytes(body).decode(response.encoding or "utf-8", errors="replace")
         except CrawlFailure:
             raise
@@ -276,6 +280,8 @@ async def fetch_page(
     if html is None:
         raise FetchError(f"could not fetch {url}")
 
+    # After a redirect the page lives at its final address: cite that, and resolve links from it.
+    url = getattr(active, "last_url", None) or url
     if on_step is not None:
         await on_step("parse")
     page = await asyncio.to_thread(extract_readable, html, url)
@@ -379,9 +385,7 @@ async def crawl_site(
             await asyncio.sleep(polite_delay)
 
         try:
-            page = await fetch_page(
-                url, fetcher=active, allow_render=allow_render, on_step=on_step
-            )
+            page = await fetch_page(url, fetcher=active, allow_render=allow_render, on_step=on_step)
         except FetchError as exc:
             if url == start:
                 if isinstance(exc, CrawlFailure):
@@ -394,6 +398,15 @@ async def crawl_site(
             if on_progress is not None:
                 await on_progress(len(pages), failed, last_error)
             continue
+
+        if not same_origin(start, page.url):
+            if url != start:
+                # A link that redirects off the site (ad and news redirectors do) is not this
+                # site's content, even though its first address was.
+                continue
+            # The start page moved to its canonical host (apex to www): crawl that site instead.
+            start = normalize_url(page.url)
+            seen.add(start)
 
         digest = hashlib.sha256(page.text.encode("utf-8")).hexdigest()
         if digest not in contents:
