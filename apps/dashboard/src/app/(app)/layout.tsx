@@ -35,6 +35,7 @@ import { ProjectWizard } from "@/components/project-wizard";
 import { IconButton, LoadingBlock, Select } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { LOCALES, useI18n } from "@/lib/i18n";
+import { isNavItemActive } from "@/lib/nav";
 import { useProjects } from "@/lib/project-context";
 import { useTheme } from "@/lib/theme";
 
@@ -323,13 +324,13 @@ export default function AppLayout({ children }: { children: ReactNode }) {
               <div key={section.sectionKey} className="app-nav-section">
                 <span className="app-nav-heading">{t(section.sectionKey)}</span>
                 {section.items.map((item) => {
-                  const active =
-                    item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+                  const active = isNavItemActive(pathname, item.href);
                   return (
                     <Link
                       key={item.href}
                       href={item.href}
                       className={active ? "app-nav-link active" : "app-nav-link"}
+                      aria-current={active ? "page" : undefined}
                       title={t(item.labelKey)}
                     >
                       {item.icon}
