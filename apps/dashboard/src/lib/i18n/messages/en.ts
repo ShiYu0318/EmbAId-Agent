@@ -441,6 +441,8 @@ const en: LocaleMessages = {
     tokens: "{prompt} in / {completion} out tokens",
     answeredBy: "Answered by {model}",
     duration: "Took {seconds} s",
+    thinkingAndDuration: "Thought {thinking} s · took {seconds} s",
+    durationHint: "Thought: time before the answer started, as the widget shows it. Took: including writing the whole answer.",
     refusedReply: "Fixed refusal reply",
     total: "{count} conversations",
   },

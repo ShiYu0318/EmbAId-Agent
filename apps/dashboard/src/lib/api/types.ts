@@ -248,6 +248,7 @@ export interface ConversationMessage {
   refused?: boolean;
   /** Sum of the pipeline's stage timings for this answer. */
   duration_ms?: number | null;
+  thinking_ms?: number | null;
   created_at: string;
 }
 
