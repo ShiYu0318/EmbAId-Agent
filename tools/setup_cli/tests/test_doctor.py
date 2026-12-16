@@ -432,10 +432,12 @@ class PlatformTests(unittest.TestCase):
     def test_platform_selection_uses_linux_adapter(self):
         self.assertIsInstance(get_platform_adapter("Linux"), LinuxPlatformAdapter)
 
-    def test_linux_adapter_supports_ubuntu_2404_x86_64(self):
+    def test_linux_adapter_supports_debian_and_ubuntu_lts_x86_64(self):
         cases = (
+            ("ubuntu", "22.04", "Ubuntu 22.04.5 LTS", "x86_64"),
             ("ubuntu", "24.04", "Ubuntu 24.04.5 LTS", "x86_64"),
-            ("ubuntu", "24.04", "Ubuntu 24.04.5 LTS", "AMD64"),
+            ("debian", "12", "Debian GNU/Linux 12 (bookworm)", "x86_64"),
+            ("debian", "13", "Debian GNU/Linux 13 (trixie)", "AMD64"),
         )
         for distro_id, distro_version, pretty_name, machine in cases:
             with (
@@ -480,10 +482,9 @@ class PlatformTests(unittest.TestCase):
         self,
     ):
         cases = (
-            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "22.04", "PRETTY_NAME": "Ubuntu 22.04 LTS"}, False),
-            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "26.04", "PRETTY_NAME": "Ubuntu 26.04 LTS"}, False),
-            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "debian", "VERSION_ID": "12", "PRETTY_NAME": "Debian 12"}, False),
-            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "debian", "VERSION_ID": "13", "PRETTY_NAME": "Debian 13"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "20.04", "PRETTY_NAME": "Ubuntu 20.04 LTS"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "24.10", "PRETTY_NAME": "Ubuntu 24.10"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "debian", "VERSION_ID": "11", "PRETTY_NAME": "Debian 11"}, False),
             ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "debian", "PRETTY_NAME": "Debian testing"}, False),
             ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "fedora", "VERSION_ID": "41", "PRETTY_NAME": "Fedora 41"}, False),
             ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "arch", "PRETTY_NAME": "Arch Linux"}, False),
@@ -491,7 +492,7 @@ class PlatformTests(unittest.TestCase):
             ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "linuxmint", "ID_LIKE": "ubuntu", "VERSION_ID": "22"}, False),
             ("Linux", "6.8.0-generic", "x86_64", "64bit", {}, False),
             ("Linux", "6.8.0-generic", "aarch64", "64bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, False),
-            ("Linux", "6.8.0-generic", "i686", "32bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, False),
+            ("Linux", "6.8.0-generic", "i686", "32bit", {"ID": "debian", "VERSION_ID": "12", "PRETTY_NAME": "Debian 12"}, False),
             ("Linux", "6.8.0-generic", "x86_64", "32bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, False),
             ("Linux", "6.6.87-microsoft-standard-WSL2", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, True),
             ("Darwin", "24.0.0", "arm64", "64bit", {}, False),
@@ -2042,7 +2043,7 @@ class DependencyTests(unittest.TestCase):
                     "platform.support",
                     "platform",
                     Status.PASS,
-                    "Supported: Ubuntu 24.04 LTS (64-bit x86_64).",
+                    "Supported: Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64).",
                     required=True,
                     message_key="platform.supported.linux",
                 ),
