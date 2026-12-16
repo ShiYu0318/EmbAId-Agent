@@ -74,8 +74,6 @@ export function NextActions({ projectId, analytics }: { projectId: string; analy
     actions.push({ key: "stale", tone: "info", title: t("actions.staleTitle", { n: analytics.stale_documents }), text: t("actions.staleText"), href: "/knowledge", cta: t("actions.staleCta") });
   if (launch?.hasKey && !launch.hasOrigins)
     actions.push({ key: "origins", tone: "danger", title: t("actions.originsTitle"), text: t("actions.originsText"), href: "/embed", cta: t("actions.originsCta") });
-  if (launch?.hasKey && !launch.live)
-    actions.push({ key: "live", tone: "info", title: t("actions.liveTitle"), text: t("actions.liveText"), href: "/embed#verify", cta: t("actions.liveCta") });
 
   if (!gaps || !launch) return null;
   const shown = actions.slice(0, MAX_ACTIONS);

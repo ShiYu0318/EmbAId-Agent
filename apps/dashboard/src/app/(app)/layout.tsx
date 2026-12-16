@@ -17,6 +17,7 @@ import {
   IconBook,
   IconChart,
   IconChat,
+  IconFlag,
   IconGap,
   IconGrid,
   IconKey,
@@ -52,6 +53,7 @@ const NAV: { sectionKey: string; items: NavItem[] }[] = [
     sectionKey: "nav.sectionMain",
     items: [
       { href: "/projects", labelKey: "nav.projects", icon: <IconGrid size={17} /> },
+      { href: "/setup", labelKey: "nav.setup", icon: <IconFlag size={17} /> },
       { href: "/", labelKey: "nav.overview", icon: <IconChart size={17} /> },
       { href: "/knowledge", labelKey: "nav.knowledge", icon: <IconBook size={17} /> },
     ],
@@ -339,12 +341,13 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
       {/* Keyed on the project so switching projects resets the conversation and
           re-reads that project's deployed key and widget config. */}
-      {current ? <DashboardBot key={current.id} projectId={current.id} /> : null}
+      {/* The setup page carries its own live test widget; a second one would cover it. */}
+      {current && pathname !== "/setup" ? <DashboardBot key={current.id} projectId={current.id} /> : null}
 
       <CommandPalette commands={commands} open={paletteOpen} onOpenChange={setPaletteOpen} />
 
       {wizardOpen && (
-        <ProjectWizard onClose={() => setWizardOpen(false)} onCreated={() => router.push("/")} />
+        <ProjectWizard onClose={() => setWizardOpen(false)} onCreated={(next) => router.push(next)} />
       )}
     </div>
   );

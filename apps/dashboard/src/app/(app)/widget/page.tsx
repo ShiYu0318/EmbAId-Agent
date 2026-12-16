@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 
 import { IconPlus, IconRefresh, IconSparkle, IconTrash } from "@/components/icons";
 import { previewTransport, toEmbedConfig, useChatWidget } from "@/components/live-widget";
+import { SplitPane } from "@/components/split-pane";
 import { ColorField, ImageUpload, LauncherFields, WindowSizeFields } from "./appearance-fields";
 import { PageHeader, RequireProject } from "@/components/page";
 import {
@@ -263,6 +264,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
 
   return (
     <div className="widget-studio">
+      <SplitPane id="widget-studio" label={t("common.resizePanes")} initial={0.56}>
       <Card>
         <CardHeader title={t("widget.appearance")} />
         <CardBody>
@@ -419,6 +421,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
           <p className="muted widget-preview__hint">{t("widget.previewHint")}</p>
         </CardBody>
       </Card>
+      </SplitPane>
 
       {pendingTemplate && (
         <Dialog

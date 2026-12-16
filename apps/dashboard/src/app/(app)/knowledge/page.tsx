@@ -42,12 +42,8 @@ import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
 import { LAUNCH_CHANGED_EVENT } from "@/lib/launch";
 import { CrawlProgress, DEFAULT_CRAWL_PAGES, MAX_CRAWL_PAGES, parseCrawlPageLimit } from "./crawl-progress";
 import { SourceStatus } from "./source-status";
+import { UPLOAD_ACCEPT } from "@/lib/setup";
 
-const UPLOAD_ACCEPT = [
-  ".pdf", ".docx", ".md", ".markdown", ".txt", ".text",
-  "application/pdf", "application/x-pdf", "text/markdown", "text/x-markdown", "text/plain",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-].join(",");
 
 const UPLOAD_TYPE = "upload";
 const TYPE_ORDER = [UPLOAD_TYPE, "url_crawl", "sitemap", "notion", "google_docs"];

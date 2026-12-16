@@ -44,14 +44,7 @@ export function RequireProject({ children }: { children: (projectId: string) => 
 /** Opens the project wizard owned by the app shell. */
 export const NEW_PROJECT_EVENT = "embaid:new-project";
 
-const FIRST_RUN_STEPS = [
-  "onboarding.stepKnowledge",
-  "onboarding.stepIndexed",
-  "onboarding.stepCustomize",
-  "onboarding.stepEmbed",
-  "onboarding.stepTest",
-  "onboarding.stepLive",
-];
+const FIRST_RUN_STEPS = ["setup.stepSource", "setup.stepTry", "setup.stepDeploy"];
 
 function FirstRun() {
   const { t } = useI18n();
