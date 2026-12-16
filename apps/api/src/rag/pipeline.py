@@ -58,6 +58,27 @@ REFUSALS = {
 }
 
 
+@dataclass(frozen=True, slots=True)
+class RetrievalParams:
+    candidates: int
+    top_k: int
+    rerank_min_score: float
+
+
+def retrieval_params(project: Project) -> RetrievalParams:
+    """The project's retrieval overrides, each falling back to the server setting."""
+    settings = get_settings()
+
+    def pick(value: Any, default: Any) -> Any:
+        return default if value is None else value
+
+    return RetrievalParams(
+        candidates=pick(project.retrieval_candidates, settings.retrieval_candidates),
+        top_k=pick(project.retrieval_top_k, settings.retrieval_top_k),
+        rerank_min_score=pick(project.rerank_min_score, settings.rerank_min_score),
+    )
+
+
 def refusal_text(locale: str) -> str:
     language = locale.split("-")[0].lower()
     return REFUSALS.get(language, REFUSALS["zh"])
@@ -237,7 +258,8 @@ async def _retry_rounds(
                 if chunk.rerank_score is not None:
                     chunk.rerank_score = query_score
         chunks = sorted(by_question, key=lambda chunk: chunk.score, reverse=True)
-        chunks = drop_weak_passages(chunks[: settings.retrieval_top_k], settings.rerank_min_score)
+        params = retrieval_params(project)
+        chunks = drop_weak_passages(chunks[: params.top_k], params.rerank_min_score)
         confidence = max((chunk.score for chunk in chunks), default=0.0)
 
         trace.vector_hits = round_trace.vector_hits
@@ -359,7 +381,7 @@ async def prepare(
         project,
         runtime.search,
         runtime.embeddings,
-        candidates=settings.retrieval_candidates,
+        candidates=retrieval_params(project).candidates,
     )
     searched: tuple[str, list[FusedHit]] | None = None
     if settings.query_routing_enabled:
@@ -409,7 +431,8 @@ async def prepare(
     question_scores = {
         chunk.chunk_id: chunk.rerank_score for chunk in chunks if chunk.rerank_score is not None
     }
-    chunks = drop_weak_passages(chunks[: settings.retrieval_top_k], settings.rerank_min_score)
+    params = retrieval_params(project)
+    chunks = drop_weak_passages(chunks[: params.top_k], params.rerank_min_score)
 
     confidence = max((chunk.score for chunk in chunks), default=0.0)
     trace.confidence_score = confidence
