@@ -833,3 +833,32 @@ async def test_a_refusal_is_marked_as_not_written_by_a_model(
 
     assert assistant["chat_model"] is None
     assert assistant["refused"] is True
+
+
+@pytest.mark.parametrize("builder", ["direct", "grounded"])
+def test_the_widget_name_is_part_of_the_persona(builder: str) -> None:
+    from src.db.models import Project
+    from src.rag.prompt import build_direct_messages, build_messages
+
+    project = Project(
+        system_prompt=None, default_locale="zh-TW", widget_config={"bot_name": "中央資工小幫手"}
+    )
+    messages = (
+        build_direct_messages(project, "你是誰？", [], "zh-TW")
+        if builder == "direct"
+        else build_messages(project, [], "你是誰？", [], "zh-TW")
+    )
+
+    assert "Your name is 中央資工小幫手." in messages[0].content
+
+
+def test_a_project_without_a_widget_name_keeps_the_plain_persona() -> None:
+    from src.db.models import Project
+    from src.rag.prompt import DEFAULT_PERSONA, build_direct_messages
+
+    project = Project(system_prompt=None, default_locale="en", widget_config={})
+
+    system = build_direct_messages(project, "hi", [], "en")[0].content
+
+    assert DEFAULT_PERSONA in system
+    assert "Your name is" not in system
