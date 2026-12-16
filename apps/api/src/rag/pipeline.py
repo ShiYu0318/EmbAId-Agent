@@ -450,7 +450,9 @@ async def prepare(
         )
         trace.answered = False
         trace.refusal_reason = "low_confidence"
-        await flag_question(session, project, question)
+        # A follow-up such as "那要準備哪些文件？" means nothing on the gaps page; the
+        # rewritten query carries the topic it was about (the rewrite only runs on follow-ups).
+        await flag_question(session, project, rewritten.strip() or question)
         return prepared(
             chunks=chunks,
             answer=refusal_text(resolved_locale),
