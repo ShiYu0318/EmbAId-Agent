@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
 
     database_url: str = "sqlite+aiosqlite:///./data/embaid.sqlite"
-    search_backend: Literal["sqlite_faiss", "postgres", "qdrant"] = "sqlite_faiss"
+    search_backend: Literal["sqlite_faiss", "sqlite_vec", "postgres", "qdrant"] = "sqlite_faiss"
     faiss_index_dir: str = "./data/indices"
     # SEARCH_BACKEND=qdrant (uv sync --extra qdrant); ":memory:" runs it in-process
     qdrant_url: str = "http://localhost:6333"
@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     openrouter_api_key: str | None = None
     groq_api_key: str | None = None
     gemini_api_key: str | None = None
+    mistral_api_key: str | None = None
     deepseek_api_key: str | None = None
     openai_compatible_base_url: str | None = None
     openai_compatible_api_key: str | None = None
@@ -72,6 +73,10 @@ class Settings(BaseSettings):
         "groq",
         "gemini",
         "deepseek",
+        "mistral",
+        "azure_openai",
+        "bedrock",
+        "vertex",
         "openai_compatible",
     ] = "anthropic"
     default_chat_model: str = "claude-sonnet-5"
@@ -86,10 +91,11 @@ class Settings(BaseSettings):
     # is always kept so the confidence gate still decides. 0 keeps every passage.
     rerank_min_score: float = Field(default=0.0, ge=0.0, le=1.0)
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
-    # local: the cross-encoder above (needs the rerank extra); cohere / jina: hosted APIs
-    rerank_provider: Literal["local", "cohere", "jina"] = "local"
+    # local: the cross-encoder above (needs the rerank extra); cohere / jina / voyage: hosted APIs
+    rerank_provider: Literal["local", "cohere", "jina", "voyage"] = "local"
     rerank_api_model: str | None = None
     cohere_api_key: str | None = None
+    voyage_api_key: str | None = None
     jina_api_key: str | None = None
     retrieval_candidates: int = 30
     retrieval_top_k: int = 6

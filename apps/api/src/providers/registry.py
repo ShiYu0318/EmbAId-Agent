@@ -32,6 +32,7 @@ COMPATIBLE_PROVIDERS: dict[str, CompatibleProvider] = {
     "gemini": CompatibleProvider(
         "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini_api_key", True
     ),
+    "mistral": CompatibleProvider("https://api.mistral.ai/v1", "mistral_api_key", False),
     "deepseek": CompatibleProvider("https://api.deepseek.com", "deepseek_api_key", False),
     # Anything else with an OpenAI-style API: vLLM, LM Studio, Together, Mistral, a gateway...
     "openai_compatible": CompatibleProvider(
