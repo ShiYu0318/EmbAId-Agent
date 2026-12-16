@@ -698,6 +698,27 @@ async def test_followup_echoed_back_keeps_the_previous_topic() -> None:
     )
 
 
+@pytest.mark.parametrize("question", ["資工系系辦幾點開門？", "Where is the department office?"])
+async def test_standalone_question_echoed_back_is_searched_alone(question: str) -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="Who is the current chair of the department?")]
+    model = FakeChatModel(reply=question)
+
+    assert await rewrite_query(model, question, history) == question
+
+
+async def test_short_followup_echoed_back_keeps_the_previous_topic() -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="計算機概論在哪裡上課？")]
+    model = FakeChatModel(reply="幾點開始？")
+
+    assert await rewrite_query(model, "幾點開始？", history) == "計算機概論在哪裡上課？ 幾點開始？"
+
+
 async def test_unusable_rewrite_falls_back_to_the_last_standalone_question() -> None:
     from src.rag.rewrite import rewrite_query
     from src.rag.types import ChatTurn
