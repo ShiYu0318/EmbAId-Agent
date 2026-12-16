@@ -1,12 +1,16 @@
 import asyncio
 import hashlib
+from collections import deque
 from collections.abc import Awaitable, Callable
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup
+from lxml import etree
+from lxml.html import HTMLParser, document_fromstring
 
 from ..config import get_settings
 from ..security.outbound import (
@@ -39,26 +43,13 @@ PROXY_BYPASS = "<-loopback>"
 # WebRTC can send UDP around an HTTP proxy; keep it on the proxied path only.
 BROWSER_ARGS = ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
 
-_CHROME_TAGS = (
-    "script",
-    "style",
-    "nav",
-    "footer",
-    "header",
-    "aside",
-    "form",
-    "noscript",
-    "iframe",
-    "svg",
-    "template",
-)
-
-_CHROME_SELECTORS = (
-    "[role=navigation]",
-    "[role=banner]",
-    "[role=contentinfo]",
-    "[role=search]",
-    "[aria-hidden=true]",
+# Site headers often contain navigation, but article headers carry the headline.
+_CHROME = (
+    "//*[self::script or self::style or self::nav or self::footer or "
+    "(self::header and not(ancestor::article or ancestor::main)) or "
+    "self::aside or self::form or self::noscript or self::iframe or self::svg or "
+    "self::template or @role='navigation' or @role='banner' or @role='contentinfo' "
+    "or @role='search' or @aria-hidden='true' or @hidden]"
 )
 
 _SKIP_SUFFIXES = (
@@ -160,7 +151,12 @@ def same_origin(first: str, second: str) -> bool:
 
 def normalize_url(url: str) -> str:
     cleaned, _ = urldefrag(url.strip())
-    return cleaned.rstrip("/") or cleaned
+    # Only the origin root is equivalent with or without its slash. Removing
+    # directory slashes changes both relative link resolution and robots matching.
+    parts = urlsplit(cleaned)
+    if parts.netloc and parts.path == "/" and not parts.query:
+        return origin_of(cleaned)
+    return cleaned
 
 
 def _is_crawlable(url: str) -> bool:
@@ -171,39 +167,46 @@ def _is_crawlable(url: str) -> bool:
 
 
 def extract_readable(html: str, url: str = "") -> FetchedPage:
-    soup = BeautifulSoup(html, "lxml")
+    # The HTTP layer already decoded the response. Ignore stale charset declarations.
+    try:
+        doc = document_fromstring(
+            html.encode("utf-8"), parser=HTMLParser(encoding="utf-8", no_network=True)
+        )
+    except etree.ParserError:
+        return FetchedPage(url, url or "Untitled", "")
 
-    title = ""
-    if soup.title and soup.title.string:
-        title = soup.title.string.strip()
-
-    links: list[str] = []
+    title = doc.findtext(".//title", "").strip()
+    links: dict[str, None] = {}
     if url:
-        for anchor in soup.find_all("a", href=True):
-            candidate = normalize_url(urljoin(url, anchor["href"]))
-            if candidate and _is_crawlable(candidate):
-                links.append(candidate)
+        base = url
+        base_tag = doc.find(".//base[@href]")
+        if base_tag is not None:
+            with suppress(ValueError):
+                base = urljoin(url, base_tag.get("href"))
+        # Follow navigation links even though the menu isn't useful as evidence.
+        for href in dict.fromkeys(doc.xpath("//a/@href", smart_strings=False)):
+            with suppress(ValueError):
+                candidate = normalize_url(urljoin(base, href))
+                if _is_crawlable(candidate):
+                    links[candidate] = None
 
-    for tag in soup.find_all(_CHROME_TAGS):
-        tag.decompose()
-    for selector in _CHROME_SELECTORS:
-        for element in soup.select(selector):
-            element.decompose()
+    for element in reversed(doc.xpath(_CHROME)):
+        if element is doc:
+            return FetchedPage(url, title or url or "Untitled", "", list(links))
+        element.drop_tree()
 
     if not title:
-        heading = soup.find("h1")
-        if heading:
-            title = heading.get_text(strip=True)
+        title = doc.xpath("normalize-space((//h1)[1])")
 
-    root = soup.find("main") or soup.find("article") or soup.body or soup
-    text = _collapse(root.get_text("\n"))
-
-    return FetchedPage(
-        url=url,
-        title=title or url or "Untitled",
-        text=text,
-        links=list(dict.fromkeys(links)),
+    roots = doc.xpath("//main[not(ancestor::main)]") or doc.xpath(
+        "//article[not(ancestor::article)]"
     )
+    if not roots and doc.body is not None:
+        roots = [doc.body]
+    text = _collapse(
+        "\n".join(node for root in roots for node in root.xpath(".//text()", smart_strings=False))
+    )
+    return FetchedPage(url, title or url or "Untitled", text, list(links))
 
 
 def _collapse(text: str) -> str:
@@ -271,8 +274,11 @@ async def fetch_page(
     allow_render: bool = True,
     on_step: Callable[[str], Awaitable[None]] | None = None,
 ) -> FetchedPage:
-    active = fetcher or HttpPageFetcher()
-    html = await active.fetch(url)
+    if fetcher is None:
+        async with aclosing(HttpPageFetcher()) as client:
+            html = await client.fetch(url)
+    else:
+        html = await fetcher.fetch(url)
     if html is None:
         raise FetchError(f"could not fetch {url}")
 
@@ -346,14 +352,27 @@ async def crawl_site(
     if max_pages <= 0:
         return []
 
-    active = fetcher or HttpPageFetcher()
+    if fetcher is None:
+        async with aclosing(HttpPageFetcher()) as client:
+            return await crawl_site(
+                start_url,
+                max_pages,
+                delay,
+                client,
+                respect_robots,
+                allow_render,
+                on_progress,
+                on_step,
+            )
     start = normalize_url(start_url)
     robots = (
-        await load_robots(origin_of(start), active) if respect_robots else RobotsPolicy(parser=None)
+        await load_robots(origin_of(start), fetcher)
+        if respect_robots
+        else RobotsPolicy(parser=None)
     )
     polite_delay = max(delay, robots.crawl_delay or 0.0)
 
-    queue: list[str] = [start]
+    queue = deque([start])
     seen: set[str] = {start}
     pages: list[FetchedPage] = []
     # Sites often serve one page at several addresses (/, /index.php, /app/index.php); keep
@@ -363,7 +382,7 @@ async def crawl_site(
     last_error: str | None = None
 
     while queue and len(pages) < max_pages:
-        url = queue.pop(0)
+        url = queue.popleft()
         if on_step is not None:
             await on_step("fetch")
         if not robots.allows(url):
@@ -380,7 +399,7 @@ async def crawl_site(
 
         try:
             page = await fetch_page(
-                url, fetcher=active, allow_render=allow_render, on_step=on_step
+                url, fetcher=fetcher, allow_render=allow_render, on_step=on_step
             )
         except FetchError as exc:
             if url == start:
@@ -419,8 +438,10 @@ async def expand_sitemap(
     max_urls: int = DEFAULT_MAX_PAGES,
     _depth: int = 0,
 ) -> list[str]:
-    active = fetcher or HttpPageFetcher()
-    body = await active.fetch(sitemap_url)
+    if fetcher is None:
+        async with aclosing(HttpPageFetcher()) as client:
+            return await expand_sitemap(sitemap_url, client, max_urls, _depth)
+    body = await fetcher.fetch(sitemap_url)
     if not body:
         raise FetchError(f"could not fetch sitemap {sitemap_url}")
 
@@ -440,7 +461,7 @@ async def expand_sitemap(
                 collected.extend(
                     await expand_sitemap(
                         child,
-                        fetcher=active,
+                        fetcher=fetcher,
                         max_urls=max_urls - len(collected),
                         _depth=_depth + 1,
                     )
