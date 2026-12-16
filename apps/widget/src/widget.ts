@@ -18,6 +18,7 @@ interface StoredExchange {
 // Each reported stage stays on screen at least this long, so fast pipelines still read as steps.
 const MIN_STEP_MS = 320;
 const TYPING_DELAY_MS = 250;
+const OFFICIAL_SITE = "https://embaid-agent.vercel.app";
 
 interface Stage {
   name: string;
@@ -403,8 +404,12 @@ export class ChatWidget {
   private buildBranding(): HTMLElement {
     const branding = this.el("div", "branding");
     branding.append(this.doc.createTextNode(`${this.t("poweredBy")} `));
-    const brand = this.doc.createElement("strong");
+    const brand = this.doc.createElement("a");
+    brand.className = "brand";
     brand.textContent = "EmbAId";
+    brand.setAttribute("href", OFFICIAL_SITE);
+    brand.setAttribute("target", "_blank");
+    brand.setAttribute("rel", "noopener noreferrer");
     branding.appendChild(brand);
     return branding;
   }

@@ -800,7 +800,22 @@ export const STYLES = `
   font-size: 11px;
   color: var(--paw-faint);
 }
-.branding strong { color: var(--paw-muted); font-weight: 600; }
+/* EmbAId's own brand colours, whatever accent the site chose. */
+.branding .brand {
+  font-weight: 700;
+  text-decoration: none;
+  color: oklch(0.485 0.291 264);
+  background: linear-gradient(90deg, oklch(0.485 0.291 264), oklch(0.62 0.22 263));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  transition: filter 150ms ease;
+}
+:host([data-theme="dark"]) .branding .brand {
+  background-image: linear-gradient(90deg, oklch(0.7 0.17 262), oklch(0.78 0.12 262));
+}
+.branding .brand:hover { filter: brightness(1.15); }
+.branding .brand:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: 2px; border-radius: 3px; }
 
 @media (max-width: 480px) {
   .root[data-position] { right: 12px; left: auto; bottom: 12px; }

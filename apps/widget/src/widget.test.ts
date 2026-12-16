@@ -366,3 +366,15 @@ describe("follow-up suggestions", () => {
     expect(panel.querySelectorAll("a.citation")).toHaveLength(3);
   });
 });
+
+describe("branding", () => {
+  it("links the EmbAId name to the official site in a new tab", async () => {
+    const { root } = await mount(async () => undefined);
+
+    const link = root.querySelector<HTMLAnchorElement>(".branding a.brand")!;
+    expect(link.textContent).toBe("EmbAId");
+    expect(link.getAttribute("href")).toBe("https://embaid-agent.vercel.app");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+});
