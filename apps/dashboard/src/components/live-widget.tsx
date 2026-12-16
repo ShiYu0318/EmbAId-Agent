@@ -20,6 +20,19 @@ export function toEmbedConfig(config: WidgetConfig, locale: Locale): Partial<Emb
     theme: config.theme ?? "auto",
     position: config.position ?? "bottom-right",
     locale,
+    panelBackground: config.panel_background ?? null,
+    launcher: {
+      kind: config.launcher_kind ?? "icon",
+      icon: config.launcher_icon ?? "chat",
+      emoji: config.launcher_emoji ?? "",
+      color: config.launcher_color ?? null,
+      mascotUrl: config.mascot_url ?? null,
+      mascotSize: config.mascot_size ?? DEFAULT_WIDGET_CONFIG.mascot_size,
+    },
+    windowSize: {
+      width: config.window_width ?? DEFAULT_WIDGET_CONFIG.window_width,
+      height: config.window_height ?? DEFAULT_WIDGET_CONFIG.window_height,
+    },
   };
 }
 

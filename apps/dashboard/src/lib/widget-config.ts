@@ -9,6 +9,15 @@ export const DEFAULT_WIDGET_CONFIG: WidgetConfig = {
   accent_color: "#0033ff",
   theme: "auto",
   position: "bottom-right",
+  panel_background: null,
+  launcher_kind: "icon",
+  launcher_icon: "chat",
+  launcher_emoji: "",
+  launcher_color: null,
+  mascot_url: null,
+  mascot_size: 120,
+  window_width: 400,
+  window_height: 640,
 };
 
 export function isWidgetCustomized(config: WidgetConfig): boolean {
