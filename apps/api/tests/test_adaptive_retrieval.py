@@ -94,9 +94,7 @@ async def scenario(
         return ranked
 
     monkeypatch.setattr("src.rag.pipeline.rerank", fake_rerank)
-    monkeypatch.setattr(
-        "src.api.routers.chat.build_embeddings", lambda *a, **k: FakeEmbeddings()
-    )
+    monkeypatch.setattr("src.api.routers.chat.build_embeddings", lambda *a, **k: FakeEmbeddings())
     return setup
 
 
@@ -127,9 +125,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
 
 
 async def _ask(client: AsyncClient, key: str) -> dict[str, list[dict]]:
-    response = await client.post(
-        "/v1/chat", json={"message": QUESTION}, headers={"X-API-Key": key}
-    )
+    response = await client.post("/v1/chat", json={"message": QUESTION}, headers={"X-API-Key": key})
     assert response.status_code == 200
     events: dict[str, list[dict]] = {}
     for name, data in parse_sse(response.text):
@@ -180,13 +176,21 @@ async def test_weak_first_round_is_rescued_by_a_reformulated_search(
     events = await _ask(authed_client, key)
 
     assert _stages(events) == [
-        "understand", "search", "rerank", "retry", "search", "rerank", "compose",
+        "understand",
+        "search",
+        "rerank",
+        "retry",
+        "search",
+        "rerank",
+        "compose",
     ]
     retry, second_search, second_rerank = events["status"][3:6]
     assert retry["round"] == 2
     assert retry["confidence"] < retry["threshold"]
     assert second_search == {
-        "stage": "search", "query": "Captain Hana brass whistle reward", "round": 2,
+        "stage": "search",
+        "query": "Captain Hana brass whistle reward",
+        "round": 2,
     }
     assert second_rerank["candidates"] == 2  # round 1's passage plus the new one
 
@@ -243,7 +247,7 @@ async def test_reformulated_query_cannot_pass_a_passage_unrelated_to_the_questio
     scenario.finds_strong_passage_when("never-matches")
     # Against the question the kite passage is irrelevant (0.05, below the 0.175 floor);
     # against the drifting query it looks perfect (0.95).
-    scenario.score = lambda query, content: (0.95 if query != QUESTION else 0.05)
+    scenario.score = lambda query, content: 0.95 if query != QUESTION else 0.05
 
     events = await _ask(authed_client, key)
 
@@ -366,6 +370,23 @@ async def test_one_round_setting_behaves_like_off(
 )
 async def test_reformulate_query_parsing(reply: str, expected: str | None) -> None:
     query = await reformulate_query(FakeChatModel(reply=reply), QUESTION, [QUESTION])
+
+    assert query == expected
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("學位考試 申請文件 口試", "學位考試 申請文件 口試"),
+        ("oral defense 申請表", "oral defense 申請表"),
+        ("what documents should be prepared", None),
+    ],
+)
+async def test_reformulate_query_keeps_a_chinese_question_in_chinese(
+    reply: str, expected: str | None
+) -> None:
+    question = "學位考試要準備哪些文件？"
+    query = await reformulate_query(FakeChatModel(reply=reply), question, [question])
 
     assert query == expected
 
