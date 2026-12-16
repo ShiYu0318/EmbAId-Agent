@@ -143,7 +143,6 @@ export interface Analytics {
   thumbs_up: number;
   thumbs_down: number;
   satisfaction_rate: number | null;
-  cache_hit_rate: number;
   average_confidence: number | null;
   prompt_tokens: number;
   completion_tokens: number;

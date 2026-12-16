@@ -38,6 +38,7 @@ def test_compatible_chat_models_point_at_their_service(
     model = build_chat_model(provider, "some-model")
     assert model.openai_api_base == base_url
     assert model.model_name == "some-model"
+    assert model.stream_usage is True  # streamed answers report their token usage
 
 
 def test_missing_key_names_the_setting(settings: Settings) -> None:

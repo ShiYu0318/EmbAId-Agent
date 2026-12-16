@@ -15,6 +15,8 @@ interface AuthContextValue {
   login: (body: LoginBody) => Promise<void>;
   signup: (body: SignupBody) => Promise<void>;
   establishSession: (access: string, refresh: string) => Promise<void>;
+  /** Keep the signed-in profile in step after the user edits it. */
+  updateUser: (user: AuthUser) => void;
   logout: () => void;
 }
 
@@ -67,6 +69,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const profile = await api.auth.me();
         store.setSession(access, refresh, profile);
         setUser(profile);
+      },
+      updateUser(next) {
+        store.setUser(next);
+        setUser(next);
       },
       logout() {
         store.clear();

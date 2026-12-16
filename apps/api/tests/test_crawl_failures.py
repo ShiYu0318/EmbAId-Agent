@@ -94,6 +94,7 @@ async def test_robots_denial_is_saved_and_returned_by_api(
     assert created.status_code == 201
     source = (await authed_client.get(f"/v1/projects/{project_id}/sources")).json()[0]
     assert source["status"] == "failed"
+    assert source["failed_step"] == "fetch"
     assert "robots.txt" in source["last_error"]
     assert "disallowed" in source["last_error"]
     assert fetcher.requested_urls == ["https://example.test/robots.txt"]
@@ -206,6 +207,36 @@ async def test_crawl_site_skips_failing_subpages_and_blocked_robots(
     assert "Useful home content" in pages[0].text
 
 
+async def test_crawl_site_keeps_one_copy_of_a_page_served_at_several_urls() -> None:
+    home = (
+        "<html><title>Home</title><main>"
+        '<a href="/index.php">Home</a><a href="/app/index.php">Home</a><a href="/news">News</a>'
+        + "Department home. " * 20
+        + "</main></html>"
+    )
+    news = "<html><title>News</title><main>" + "Latest news. " * 20 + "</main></html>"
+    fetcher = _StaticFetcher(
+        {
+            "https://example.test": home,
+            "https://example.test/index.php": home,
+            "https://example.test/app/index.php": home,
+            "https://example.test/news": news,
+        }
+    )
+
+    pages = await crawl_site(
+        "https://example.test/",
+        max_pages=2,
+        fetcher=fetcher,
+        respect_robots=False,
+        allow_render=False,
+        delay=0,
+    )
+
+    # The two duplicates do not use up the page limit, so the news page still fits.
+    assert [page.url for page in pages] == ["https://example.test", "https://example.test/news"]
+
+
 @pytest.mark.parametrize(
     ("status_code", "message"),
     [(401, "HTTP 401"), (403, "403 Forbidden"), (404, "HTTP 404"), (429, "HTTP 429"), (503, "503")],
@@ -287,10 +318,15 @@ async def test_crawl_progress_tracks_discovery_and_indexing(
         assert indexing["progress"]["phase"] == "indexing"
         assert indexing["progress"]["documents_total"] == 2
         assert indexing["progress"]["documents_indexed"] == 0
-        for job, args in queued_jobs:
-            assert job == "ingest_document"
+        documents = [args for job, args in queued_jobs if job == "ingest_document"]
+        assert len(documents) == 2
+        for args in documents:
             await jobs.ingest_document({}, *args)
             assert (await jobs.ingest_document({}, *args))["status"] == "skipped"
+        # The page that finished the crawl queued the starter questions, once.
+        assert [entry for entry in queued_jobs if entry[0] != "ingest_document"] == [
+            ("generate_starters", (project_id, source_id))
+        ]
 
     assert snapshots[0]["status"] == "processing"
     assert snapshots[0]["progress"]["phase"] == "crawling"
@@ -369,3 +405,37 @@ async def test_crawl_fetch_failure_keeps_existing_document_and_index(
     docs = (await authed_client.get(f"{base}/documents")).json()
     assert len(docs) == 1
     assert docs[0]["status"] == "ready"
+
+
+async def test_recovery_finishes_legacy_processing_crawl(
+    authed_client: AsyncClient,
+    ingestion_env: FakeSearchBackend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.db.models import IngestionSource
+    from src.db.session import session_scope
+    from src.ingestion import crawl_progress, status
+
+    async def queued(*args, **kwargs):
+        return "queued"
+
+    monkeypatch.setattr(jobs, "dispatch_source", queued)
+    project_id = await _project(authed_client)
+    created = await authed_client.post(
+        f"/v1/projects/{project_id}/sources",
+        json={"type": "url_crawl", "config": {"url": "https://example.test/"}},
+    )
+    source_id = created.json()["id"]
+    async with session_scope() as session:
+        assert await crawl_progress.start(session, source_id)
+        source = await session.get(IngestionSource, source_id)
+        assert source is not None
+        source.ingestion_deadline = None
+        source.ingestion_step = None
+
+    await status.recover_stale_jobs()
+    detail = (await authed_client.get(f"/v1/sources/{source_id}")).json()
+    assert detail["status"] == "failed"
+    assert detail["failed_step"] is None
+    assert detail["last_error"] == status.EXPIRED
+    assert detail["progress"]["phase"] == "finished"

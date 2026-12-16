@@ -39,8 +39,9 @@ class Citation:
 class RetrievalTrace:
     original_query: str
     rewritten_query: str | None = None
-    cache_hit: bool = False
-    cache_similarity: float | None = None
+    # None when routing is off; otherwise "direct" (no retrieval) or "retrieve"
+    route: str | None = None
+    route_method: str | None = None
     vector_hits: list[dict[str, Any]] = field(default_factory=list)
     lexical_hits: list[dict[str, Any]] = field(default_factory=list)
     fused_hits: list[dict[str, Any]] = field(default_factory=list)
@@ -50,13 +51,22 @@ class RetrievalTrace:
     answered: bool = True
     refusal_reason: str | None = None
     timings_ms: dict[str, float] = field(default_factory=dict)
+    # "provider/model" the project used for this answer, so history stays readable after the
+    # project switches models.
+    chat_model: str | None = None
+    embedding_model: str | None = None
+    # One entry per retrieval round when adaptive retrieval is on; empty otherwise.
+    rounds: list[dict[str, Any]] = field(default_factory=list)
+    # Time from starting the answer stream to its first text: the model reading the prompt.
+    # Kept outside timings_ms, which it is part of ("generate"), so durations add up.
+    first_token_ms: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "original_query": self.original_query,
             "rewritten_query": self.rewritten_query,
-            "cache_hit": self.cache_hit,
-            "cache_similarity": self.cache_similarity,
+            "route": self.route,
+            "route_method": self.route_method,
             "vector_hits": self.vector_hits,
             "lexical_hits": self.lexical_hits,
             "fused_hits": self.fused_hits,
@@ -65,23 +75,17 @@ class RetrievalTrace:
             "confidence_threshold": self.confidence_threshold,
             "answered": self.answered,
             "refusal_reason": self.refusal_reason,
-            "timings_ms": self.timings_ms,
+            "timings_ms": dict(self.timings_ms),
+            "first_token_ms": self.first_token_ms,
+            "models": {"chat": self.chat_model, "embedding": self.embedding_model},
+            "rounds": [dict(item) for item in self.rounds],
         }
-
-
-@dataclass(slots=True)
-class RetrievalResult:
-    chunks: list[RetrievedChunk]
-    trace: RetrievalTrace
-    cached_answer: str | None = None
-    cached_citations: list[Citation] = field(default_factory=list)
-
-    @property
-    def confidence(self) -> float:
-        return max((chunk.score for chunk in self.chunks), default=0.0)
 
 
 @dataclass(slots=True)
 class ChatTurn:
     role: str
     content: str
+    # For assistant turns: how the reply was produced ("direct" or "retrieve"), from its
+    # stored trace. None for user turns and for replies stored before routing existed.
+    route: str | None = None

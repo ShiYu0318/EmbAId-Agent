@@ -47,6 +47,7 @@ responsibilities and [SECURITY.md](SECURITY.md) for private vulnerability report
 - [Your first agent](#your-first-agent)
 - [Configuration](#configuration)
 - [Embedding the widget](#embedding-the-widget)
+- [Chrome Page Chat extension](#chrome-page-chat-extension)
 - [Troubleshooting](#troubleshooting)
 - [Using the SDK](#using-the-sdk)
 - [API reference](#api-reference)
@@ -69,10 +70,11 @@ you control. When a visitor asks something, the agent works through the question
 evidence is strong enough — and only then writes a grounded answer, streamed token by token and
 linked back to the passages it came from.
 
-The current implementation follows a predefined retrieval pipeline for every new question.
-A score threshold determines whether to generate an answer or decline. Model-selected
-tools, clarification, and repeated retrieval are planned; see the
-[roadmap](#roadmap-agentic-retrieval).
+The current implementation follows a predefined, bounded retrieval pipeline for every new
+question. A score threshold determines whether to generate an answer or decline. When enabled,
+small talk skips retrieval, and weak evidence triggers a few more rounds with a reformulated query,
+capped by code. Model-selected tools, clarification, and judging outdated or conflicting evidence
+are planned; see the [roadmap](#roadmap-agentic-retrieval).
 
 Pipeline progress is reported as it happens, such as "searching the knowledge base" or "comparing
 candidate passages." These are execution events, not the model's private reasoning. Operators can
@@ -120,8 +122,8 @@ runner, so a full instance starts with one command and no Docker.
 | --- | --- |
 | ![Landing page hero](.github/assets/screenshots/landing-hero.png) | ![Landing page introduction](.github/assets/screenshots/landing-intro.png) |
 | **Landing page.** A WebGL particle field morphs through ten shapes that tell the product story. | **One script tag.** The intro section, with the embed snippet and the RAG pipeline stages. |
-| ![Dashboard overview](.github/assets/screenshots/dashboard-overview.png) | ![Playground with reasoning steps](.github/assets/screenshots/dashboard-playground.png) |
-| **Dashboard overview.** Launch progress, suggested next steps, and KPIs with trends. | **Playground.** Test answers before going live and unfold the agent's reasoning steps. |
+| ![Dashboard overview](.github/assets/screenshots/dashboard-overview.png) | ![Test bot with reasoning steps](.github/assets/screenshots/dashboard-playground.png) |
+| **Dashboard overview.** Launch progress, suggested next steps, and KPIs with trends. | **Test bot.** Try answers from the dashboard's corner bot before going live and unfold the agent's reasoning steps. |
 | ![Embed settings with install verification](.github/assets/screenshots/dashboard-embed.png) | ![The agent declining a question it has no evidence for and logging a knowledge gap](.github/assets/screenshots/widget-demo.png) |
 | **Embed settings.** Keys, allowed sites, the snippet, and automatic install verification. | **On your site.** The agent shows its reasoning, answers from your documents, and cites them. |
 
@@ -198,7 +200,7 @@ flowchart TB
 | Component | Responsibility |
 | --- | --- |
 | **API** (`apps/api`) | The only writer of durable state. Owns auth, tenancy, ingestion orchestration, retrieval, and answer generation. |
-| **Dashboard** (`apps/dashboard`) | Operator console: launch checklist, knowledge base, playground with reasoning steps, widget studio, embed settings with install verification, conversations, analytics, knowledge gaps, ⌘K command palette. Talks to the API with a JWT. |
+| **Dashboard** (`apps/dashboard`) | Operator console: launch checklist, knowledge base, floating test bot with reasoning steps, widget studio, embed settings with install verification, conversations, analytics, knowledge gaps, ⌘K command palette. Talks to the API with a JWT. |
 | **Widget** (`apps/widget`) | The embedded agent visitors see on your site: presence states, live reasoning steps, paced streaming, citation chips. Reads its configuration from the API at boot using a publishable key. |
 | **SDK** (`packages/sdk-js`) | Typed client for both the chat surface and the management surface, with streaming helpers. |
 | **Landing** (`apps/landing`) | Static marketing site with a WebGL particle hero, a scripted reasoning demo, and the real widget embedded as a live demo. |
@@ -240,8 +242,10 @@ sequenceDiagram
 | Stage | Emitted when | Detail fields |
 | --- | --- | --- |
 | `understand` | The agent starts working on the question | — |
-| `search` | The rewritten query goes to hybrid retrieval | `query` |
-| `rerank` | Fused candidates are being reordered | `candidates` |
+| `direct` | Routing is on and the message is small talk; the agent replies without retrieval | `intent` |
+| `search` | The rewritten query goes to hybrid retrieval | `query`, `round` (retry rounds only) |
+| `rerank` | Fused candidates are being reordered | `candidates`, `round` (retry rounds only) |
+| `retry` | Adaptive retrieval is on, the evidence is below the threshold and a round is left; the agent searches again with a reformulated query | `round`, `confidence`, `threshold` |
 | `compose` | Evidence cleared the gate; the answer is being written | `sources`, `confidence` |
 | `abstain` | Evidence did not clear the gate | `confidence`, `threshold` |
 
@@ -249,11 +253,38 @@ The widget turns these events into a live "thinking" panel: each stage appears a
 spinner that ticks to a check mark, the panel folds into "thought for 2.4 s" once the answer starts,
 and the visitor can unfold it again. Because the steps come from the server rather than a canned
 animation, what the visitor sees is exactly what the agent did. The same stages appear in the
-dashboard playground and the built-in test bot.
+dashboard's built-in test bot.
 
-The loop is deliberately bounded today: one rewrite, one retrieval round, one decision. Multi-round
-retrieval and tool use are on the [roadmap](#roadmap-agentic-retrieval); the event protocol is already
-shaped for them, since a client renders whatever stages arrive.
+**Routing small talk (opt-in).** With `QUERY_ROUTING_ENABLED=true`, greetings, thanks, goodbyes and
+short reactions skip retrieval: `understand` is followed by `direct`, the model writes a one- or
+two-sentence reply from the persona alone, no sources are attached, `done` reports
+`confidence: null`, and nothing is logged as a knowledge gap. Phrase rules in English, Chinese and
+Japanese (greetings, thanks, goodbyes and common reactions such as "wow" or "哈哈") decide for free;
+a short message the rules don't recognise gets one tiny model check (`QUERY_ROUTING_MODEL_CHECK`).
+Every uncertain case — longer messages, anything with a question, digits or a link, replies to a
+question asked in a searched answer (such as a clarifying question), and model errors or timeouts —
+retrieves as usual. The trace records the decision in `route` and `route_method`.
+
+**Adaptive retrieval (opt-in).** With `ADAPTIVE_RETRIEVAL_ENABLED=true`, a question whose best passage
+is below the confidence threshold gets another round instead of an immediate refusal. The chat model
+writes one different search query (or replies `NONE` when no query would help), the agent retrieves
+again, pools the new candidates with the earlier ones, and scores the pool against the visitor's
+question and against the reformulated query. A passage's score against the question is computed once
+and reused, so each round reranks only its new candidates against the question, and only the passages
+still relevant to the question against the reformulated query. A passage may count with its score for the
+reformulated query (which rescues badly worded questions) only while it still scores at least half the
+threshold against the visitor's question, so a query that drifts off-topic cannot carry unrelated
+passages through the gate. The code, not the model,
+decides whether another round runs: only while the evidence is below the threshold and fewer than
+`MAX_RETRIEVAL_ROUNDS` rounds (default 2, at most 3, counting the first) have run. Questions that
+clear the threshold in the first round cost nothing extra; a question that is still below it after
+the last round is declined and logged as a knowledge gap once. Each extra round streams `retry`,
+`search` and `rerank` stages, and the trace lists every round in `rounds`.
+
+The loop is deliberately bounded: one rewrite, one retrieval round (or a capped few with adaptive
+retrieval), one decision. Open-ended multi-round reasoning and tool use are on the
+[roadmap](#roadmap-agentic-retrieval); the event protocol is already shaped for them, since a client
+renders whatever stages arrive.
 
 ---
 
@@ -486,10 +517,16 @@ vectors, so a crawl can be cleanly undone in one action.
 - Website crawling with same-origin BFS, `robots.txt` compliance, readable-content extraction, and
   an optional headless-browser fallback for JavaScript-rendered pages
 - Sitemap expansion with nested sitemap support
+- Optional OCR for scanned PDFs through a vision-capable model, up to 4 pages in parallel with a
+  page cap
 - Notion and Google Docs connectors
 - Recursive chunking tuned for mixed CJK and Latin text
 - Optional per-chunk contextual embedding
 - Background jobs via Redis and arq, with an inline runner when no queue is configured
+- Step-by-step ingestion tracking (fetch, parse, OCR, embed, store) that reports which step failed
+  and why
+- An opaque lease token gives each document a single worker; timed-out jobs are recovered
+- Versioned schema migrations with Alembic, applied when the API and worker start
 - Re-index a single source or an entire project
 - Cascading deletes across documents, chunks, and vectors
 
@@ -500,7 +537,12 @@ vectors, so a crawl can be cleanly undone in one action.
 - Conversation memory: follow-up questions are rewritten against recent turns before retrieval
 - Hybrid dense plus lexical retrieval, executed in parallel
 - Reciprocal rank fusion with normalized scores
-- Optional cross-encoder reranking
+- Optional cross-encoder reranking, with a minimum score (`RERANK_MIN_SCORE`) that drops weak
+  passages
+- Optional query routing: small talk is answered without retrieval, and when the rules cannot
+  decide, the model check runs alongside the search
+- Optional adaptive retrieval: weak evidence triggers a reformulated query, up to 3 rounds, and each
+  round reranks only the new candidates
 - Trust weighting and staleness penalties applied before the confidence gate
 - Citations resolved back to document title and URL
 - Per-project confidence threshold with multilingual refusal
@@ -510,7 +552,7 @@ vectors, so a crawl can be cleanly undone in one action.
 
 - Organizations, users, and projects
 - Three API key types with distinct capabilities and prefixes
-- Per-key origin allowlists and rate limits
+- Per-key allowlists of website origins or native app IDs, and rate limits
 - Per-project model providers, thresholds, staleness windows, and system prompt
 - Persona templates that seed a project's prompt and widget configuration
 - Document-level enable and disable, excluded from retrieval when off
@@ -524,7 +566,10 @@ vectors, so a crawl can be cleanly undone in one action.
 - Suggested next steps on the overview, derived from gaps, drafts, refusal rate, stale documents
   and key safety
 - ⌘K command palette for pages, actions and projects
-- Retrieval trace persisted per message and viewable in the dashboard
+- Retrieval trace persisted per message and viewable in the dashboard, with per-stage timings,
+  each retrieval round, and the models used
+- Per-message token usage (including routing, rewrite and reformulation calls made before the
+  answer), answering model, and duration
 - Analytics with period-over-period deltas: conversation and message volume, answered vs refused
   per day, confidence distribution against the project threshold, conversation channels,
   satisfaction, stale documents, token usage — each chart with a data-table view
@@ -548,12 +593,21 @@ vectors, so a crawl can be cleanly undone in one action.
 - Streaming answers with inline citations and Markdown rendering
 - Light, dark, and automatic themes; multilingual UI
 
+### Other clients and tools
+
+- Chrome Page Chat extension: ask about the page you are on, with a resizable panel and a
+  first-use notice saying where the data is sent
+- Environment Doctor (`tools/setup_cli`): checks a local deployment on macOS Apple Silicon and
+  Windows 10/11; the guided setup wizard currently supports macOS
+
 ---
 
 ## Roadmap: agentic retrieval
 
-The current agent follows a fixed, bounded path. The next stage — in active research and **not yet
-shipped** — makes retrieval agentic and evidence-aware:
+The current agent follows a fixed, bounded path. The first step has shipped as optional query
+routing and adaptive retrieval: the agent skips retrieval for small talk and retries weak evidence
+with a new query, with the number of rounds capped by code. The next stage — in active research and
+**not yet shipped** — makes retrieval agentic and evidence-aware:
 
 - **Tool use.** The agent decides for itself whether to search again, read a whole document, or ask
   the visitor a clarifying question, starting with read-only tools and referral drafts before any
@@ -606,10 +660,10 @@ EmbAId-Agent/
 │   │   ├── src/
 │   │   │   ├── main.py          App factory, middleware, router registration
 │   │   │   ├── config.py        Environment-backed settings
-│   │   │   ├── db/              SQLAlchemy models, async session, id helpers
+│   │   │   ├── db/              SQLAlchemy models, async session, Alembic migrations, ids
 │   │   │   ├── search/          Backend protocol + sqlite_faiss, postgres, factory
-│   │   │   ├── rag/             pipeline, retriever, rerank, rewrite, prompt
-│   │   │   ├── ingestion/       loaders, web crawl, connectors, chunking, contextual, jobs
+│   │   │   ├── rag/             pipeline, router, retriever, rerank, rewrite, prompt, usage
+│   │   │   ├── ingestion/       loaders, web crawl, connectors, chunking, contextual, ocr, jobs
 │   │   │   ├── providers/       Chat and embedding provider registry
 │   │   │   ├── security/        argon2, JWT, API key hashing, HMAC signing
 │   │   │   ├── api/             routers/, services/, deps, errors, middleware
@@ -617,9 +671,12 @@ EmbAId-Agent/
 │   │   └── tests/               Offline suite with fakes for search, embeddings, chat
 │   ├── dashboard/               Next.js management console
 │   ├── widget/                  Embeddable Shadow DOM widget + demo page
+│   ├── extension/               Chrome Page Chat extension
 │   └── landing/                 Static marketing site: WebGL particle hero, live agent demo
 ├── packages/
 │   └── sdk-js/                  @embaid/sdk-js official TypeScript client
+├── tools/
+│   └── setup_cli/               Environment Doctor and setup wizard
 ├── docker/                      docker-compose.yml and Dockerfiles
 └── .github/                     CI workflows and README screenshots
 ```
@@ -701,6 +758,16 @@ only two things are required.
 These are the defaults for **new** projects. A project keeps the models it was created with; change
 them later under **Settings** in the dashboard.
 
+**Start both with one command.** From the repository root, run:
+
+```bash
+pnpm dev
+```
+
+This runs steps 3 and 4 together in one terminal, prefixes each line with `[api]` or
+`[dashboard]`, and stops both services on Ctrl+C or when either one exits. To run them in separate
+terminals instead, follow steps 3 and 4.
+
 **3. Start the API** (first terminal):
 
 ```bash
@@ -730,6 +797,7 @@ to point it elsewhere, copy `apps/dashboard/.env.example` to `apps/dashboard/.en
 ```bash
 uv sync --extra dev --extra rerank    # cross-encoder reranking (downloads a model on first use)
 uv sync --extra dev --extra crawl     # headless-browser fallback for JavaScript-heavy websites
+uv sync --extra dev --extra ocr       # render scanned PDF pages for OCR (set OCR_ENABLED=true)
 uv run playwright install chromium    # once, after adding the crawl extra
 ```
 
@@ -896,6 +964,11 @@ the new size when the API restarts.
 
 Switching between SQLite and Postgres does not migrate data; re-upload or re-crawl your sources.
 
+The API and the worker apply database schema migrations (Alembic, in `apps/api/src/db/migrations`)
+on startup, so upgrading needs no manual step. A database created before versioned migrations is
+adopted in place. To add a schema change, edit the models and run
+`uv run alembic revision --autogenerate -m "..."` from `apps/api`.
+
 ### Retrieval tuning
 
 Retrieval defaults are tuned as the project evolves, so they are not repeated here: the current
@@ -906,11 +979,19 @@ values live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `RETRIEVAL_CANDIDATES` | Candidates pulled from each backend before fusion. Higher recall, higher cost. |
 | `RETRIEVAL_TOP_K` | Passages passed to the model after reranking. |
 | `CONFIDENCE_THRESHOLD` | Global default for the refusal gate; overridable per project. |
+| `QUERY_ROUTING_ENABLED` | Answer small talk (greetings, thanks, reactions) without retrieval or a knowledge-gap entry. Off by default; see [the agent loop](#the-agent-loop). |
+| `QUERY_ROUTING_MODEL_CHECK` | With routing on, ask the chat model about short messages the phrase rules don't recognise (one small call each). `false` keeps routing to the free rules only. |
+| `ADAPTIVE_RETRIEVAL_ENABLED` | When the first round is below the threshold, retrieve again with a model-reformulated query before declining. Off by default; see [the agent loop](#the-agent-loop). |
+| `MAX_RETRIEVAL_ROUNDS` | Retrieval rounds per question with adaptive retrieval on, counting the first (default 2, capped at 3). Each extra round costs one small model call, an embedding, a search, a rerank of the round's new candidates against the question and a rerank of the passages still relevant to the question against the new query. |
 | `RERANK_ENABLED` | Cross-encoder reranking. Requires the `rerank` extra; skipped without it. |
 | `RERANK_MODEL` | Cross-encoder used for reranking (multilingual by default). |
+| `RERANK_MIN_SCORE` | `0` keeps every retrieved passage. Above `0`, reranked passages scoring below it are left out of the prompt and the citations, so an answer drawn from one page cites that page instead of the whole top-k. The best passage is always kept, so the confidence gate still decides whether to answer. Has no effect without reranking. |
 | `RERANK_PROVIDER` | `local` (the cross-encoder above), or `cohere` / `jina` for their hosted rerank APIs with `COHERE_API_KEY` / `JINA_API_KEY`. Hosted reranking needs no extra install, but sends each question's candidate passages to that service. |
 | `RERANK_API_MODEL` | Model for the hosted reranker; defaults to `rerank-v3.5` (Cohere) or `jina-reranker-v2-base-multilingual` (Jina). |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | LLM-written locating sentence per chunk at index time: better retrieval, one model call per chunk. |
+| `OCR_ENABLED` | Transcribe PDF pages without a text layer (scanned PDFs) with a vision-capable chat model, one model call per page. Off by default; needs the `ocr` extra. When off, a fully scanned PDF fails with an explanation. |
+| `OCR_PROVIDER`, `OCR_MODEL` | Chat provider and model used for OCR; empty reuses the project's chat model. The model must accept images. Scanned pages are sent to that provider. |
+| `OCR_MAX_PAGES` | Upper limit of scanned pages OCR will process in one document (default `50`); larger documents fail instead of running up model costs. |
 | `DOCUMENT_STALENESS_DAYS` | Age after which a document is treated as stale and down-weighted. |
 
 ### Server, security, and sign-in
@@ -946,8 +1027,8 @@ or `--forwarded-allow-ips`), otherwise every visitor shares the proxy's address 
 
 ## Embedding the widget
 
-The [Chrome Page Chat prototype](apps/extension/README.md) lets readers ask about the page
-they have open using their own EmbAId instance. It can be loaded unpacked.
+To ask about pages on sites you don't own, use the
+[Chrome Page Chat extension](#chrome-page-chat-extension) instead.
 
 The dashboard's **Embed** page generates this snippet for you:
 
@@ -983,6 +1064,26 @@ dashboard test bot first. Then visit the published page and send a question to v
   generates points there instead of at `localhost`.
 - Set the key's allowed origins to your website. Any site can reach the widget's endpoints, and an
   origin-scoped key is rejected with `403` from anywhere else.
+
+---
+
+## Chrome Page Chat extension
+
+The widget is for websites you own. The Chrome Page Chat extension covers the other case: you want
+to ask about a page you are reading but cannot change, such as a course portal or someone else's
+documentation. It adds a question panel to the current tab and sends that page's readable text to
+your own EmbAId API. Nothing is installed on the website, and only you see the panel.
+
+| | Widget | Page Chat extension |
+| --- | --- | --- |
+| Installed by | The website owner, in the site's HTML | You, in your own Chrome |
+| Answers from | The project's knowledge base | The text of the page you have open |
+| Key | Publishable (`pub_…`) | Sandbox (`sbx_…`) with no allowed origins |
+| Who sees it | Every visitor to the site | Only you |
+
+The extension is an unpacked prototype with no build step. Follow the
+[install guide](apps/extension/README.md) ([繁體中文](apps/extension/README.zh-TW.md)) to load it
+in Chrome and connect it to your API.
 
 ---
 

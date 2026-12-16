@@ -30,6 +30,14 @@ export interface AuthUser {
   display_name: string | null;
   avatar_url: string | null;
   locale: string;
+  /** False for accounts created through Google that have not set a password. */
+  has_password?: boolean;
+}
+
+export interface Organization {
+  id: string;
+  name: string;
+  created_at: string;
 }
 
 export interface TokenResponse {
@@ -65,6 +73,11 @@ export interface Project {
   widget_config: WidgetConfig;
   confidence_threshold: number;
   staleness_days: number;
+  /** Retrieval overrides; null follows the server default in retrieval_defaults. */
+  retrieval_candidates?: number | null;
+  retrieval_top_k?: number | null;
+  rerank_min_score?: number | null;
+  retrieval_defaults?: { candidates: number; top_k: number; rerank_min_score: number };
   created_at: string;
 }
 
@@ -91,6 +104,15 @@ export interface ProjectUpdateBody {
   default_locale?: string;
   confidence_threshold?: number;
   staleness_days?: number;
+  retrieval_candidates?: number | null;
+  retrieval_top_k?: number | null;
+  rerank_min_score?: number | null;
+}
+
+/** Starter questions the API wrote from the crawled site, offered as drafts. */
+export interface GeneratedQuestions {
+  questions: string[];
+  generated_at: string | null;
 }
 
 export interface WidgetConfig {
@@ -131,16 +153,19 @@ export interface ApiKeyCreated extends ApiKey {
   key: string;
 }
 
+export type AllowedOriginType = "website" | "app";
+type AllowedOriginInput = string | { type: AllowedOriginType; value: string };
+
 export interface ApiKeyCreateBody {
   type: ApiKeyType;
   name: string;
-  allowed_origins?: string[];
+  allowed_origins?: AllowedOriginInput[];
   rate_limit_per_minute?: number;
 }
 
 export interface ApiKeyUpdateBody {
   name?: string;
-  allowed_origins?: string[];
+  allowed_origins?: AllowedOriginInput[];
   rate_limit_per_minute?: number;
 }
 
@@ -154,6 +179,8 @@ export interface CrawlProgress {
   documents_failed: number;
 }
 
+export type IngestionStep = "fetch" | "parse" | "ocr" | "embed" | "store";
+
 export interface Source {
   id: string;
   project_id: string;
@@ -163,6 +190,8 @@ export interface Source {
   status: string;
   last_run_at: string | null;
   last_error: string | null;
+  current_step?: IngestionStep | null;
+  failed_step?: IngestionStep | null;
   created_at: string;
   progress?: CrawlProgress | null;
 }
@@ -174,6 +203,8 @@ export interface SourceCreateBody {
 }
 
 export interface DocumentSummary {
+  current_step?: IngestionStep | null;
+  failed_step?: IngestionStep | null;
   id: string;
   project_id: string;
   source_id: string | null;
@@ -234,6 +265,12 @@ export interface ConversationMessage {
   feedback: FeedbackValue | null;
   prompt_tokens: number;
   completion_tokens: number;
+  /** "provider/model" that wrote the answer; absent for refusals and older messages. */
+  chat_model?: string | null;
+  refused?: boolean;
+  /** Sum of the pipeline's stage timings for this answer. */
+  duration_ms?: number | null;
+  thinking_ms?: number | null;
   created_at: string;
 }
 
@@ -297,11 +334,24 @@ export interface RerankedHit {
   rerank_score: number;
 }
 
+export interface RetrievalRound {
+  round: number;
+  query: string;
+  new_candidates: number;
+  pool: number;
+  confidence: number;
+  /** Retry rounds only: best score against the visitor's question and the reformulated query. */
+  question_confidence?: number;
+  query_confidence?: number;
+  timings_ms: Record<string, number>;
+}
+
 export interface RetrievalTrace {
   original_query: string;
   rewritten_query: string | null;
-  cache_hit: boolean;
-  cache_similarity: number | null;
+  /** Absent in traces stored before routing existed; null when routing is off. */
+  route?: "direct" | "retrieve" | null;
+  route_method?: "rule" | "model" | "default" | null;
   vector_hits: VectorHit[];
   lexical_hits: VectorHit[];
   fused_hits: FusedHit[];
@@ -311,6 +361,10 @@ export interface RetrievalTrace {
   answered: boolean;
   refusal_reason: string | null;
   timings_ms: Record<string, number>;
+  /** "provider/model" used for this answer; absent in traces stored before it was recorded. */
+  models?: { chat: string | null; embedding: string | null };
+  /** One entry per retrieval round when adaptive retrieval is on; absent in older traces. */
+  rounds?: RetrievalRound[];
 }
 
 export interface TracePayload {
@@ -366,8 +420,6 @@ export interface Analytics {
   thumbs_up: number;
   thumbs_down: number;
   satisfaction_rate: number | null;
-  cache_hits: number;
-  cache_hit_rate: number;
   average_confidence: number | null;
   prompt_tokens: number;
   completion_tokens: number;

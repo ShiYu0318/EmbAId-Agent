@@ -195,6 +195,41 @@ describe("turn isolation", () => {
 
     expect(transport.mock.calls.map(([, id]) => id)).toEqual([null, "first-conversation", null]);
   });
+
+  it("redraws the stored conversation after a reload", async () => {
+    const answer = async (text: string, _id: string | null, handlers: Parameters<Transport>[2]) => {
+      handlers.onConversation?.("kept-conversation", `message-${text}`);
+      handlers.onToken?.(`Answer to ${text}`);
+      handlers.onCitations?.([{ chunkId: "c1", documentId: "d1", title: "Fees page", url: null, snippet: "" }]);
+      handlers.onDone?.(done);
+    };
+    const before = await mount(answer, { persist: true, projectId: "reload" });
+    await before.widget.ask("Tuition?");
+    await before.widget.ask("Deadline?");
+
+    const after = await mount(answer, { persist: true, projectId: "reload" });
+    const log = after.root.querySelector(".log")?.textContent ?? "";
+
+    expect(log).toContain("Tuition?");
+    expect(log).toContain("Answer to Deadline?");
+    expect(log).toContain("Fees page");
+    expect(after.root.querySelectorAll(".tray button").length).toBe(0);
+  });
+
+  it("forgets the transcript when the conversation is reset", async () => {
+    const answer: Transport = async (_text, _id, handlers) => {
+      handlers.onConversation?.("reset-conversation", "message");
+      handlers.onToken?.("Old answer");
+      handlers.onDone?.(done);
+    };
+    const before = await mount(answer, { persist: true, projectId: "reset" });
+    await before.widget.ask("Old question");
+    before.widget.reset();
+
+    const after = await mount(answer, { persist: true, projectId: "reset" });
+
+    expect(after.root.querySelector(".log")?.textContent).not.toContain("Old answer");
+  });
 });
 
 describe("completed network replies", () => {
@@ -219,5 +254,43 @@ describe("completed network replies", () => {
     expect(onAnswer.mock.calls[0]![0].detail).toEqual({ projectId: "test-project" });
     expect(root.querySelector(".log")?.textContent).toContain("Full reply");
     expect(suggestions(root)).toEqual([]);
+  });
+});
+
+describe("thinking steps", () => {
+  it("labels a direct reply to small talk without the not-enough-evidence warning", async () => {
+    const { widget, root } = await mount(async (_text, _id, handlers) => {
+      handlers.onStatus?.("understand", {});
+      handlers.onStatus?.("direct", { intent: "greeting" });
+      handlers.onToken?.("Hi! What can I help you with?");
+      handlers.onDone?.(done);
+    });
+
+    await widget.ask("Hello");
+
+    const steps = Array.from(root.querySelectorAll(".step"), (step) => step.textContent);
+    expect(steps).toEqual(["Understanding your question", "Small talk, no search needed"]);
+    expect(root.querySelector(".thought")?.getAttribute("data-state")).toBe("done");
+  });
+
+  it("shows a retry round as its own step, without the not-enough-evidence warning", async () => {
+    const { widget, root } = await mount(async (_text, _id, handlers) => {
+      handlers.onStatus?.("understand", {});
+      handlers.onStatus?.("search", { query: "Sukayo reward" });
+      handlers.onStatus?.("rerank", { candidates: 4 });
+      handlers.onStatus?.("retry", { round: 2, confidence: 0.12, threshold: 0.35 });
+      handlers.onStatus?.("search", { query: "brass whistle Captain Hana", round: 2 });
+      handlers.onStatus?.("rerank", { candidates: 6, round: 2 });
+      handlers.onStatus?.("compose", { sources: 2, confidence: 0.81 });
+      handlers.onToken?.("A brass whistle from Captain Hana.");
+      handlers.onDone?.(done);
+    });
+
+    await widget.ask("What did Sukayo get?");
+
+    const steps = Array.from(root.querySelectorAll(".step"), (step) => step.textContent);
+    expect(steps[3]).toBe("Not enough yet, searching againBest match 0.12, below threshold 0.35");
+    expect(steps[4]).toContain("brass whistle Captain Hana");
+    expect(root.querySelector(".thought")?.getAttribute("data-state")).toBe("done");
   });
 });

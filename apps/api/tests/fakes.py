@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 from langchain_core.embeddings import Embeddings
@@ -33,17 +33,54 @@ class FakeEmbeddings(Embeddings):
         return self.embed_query(text)
 
 
+def reply_with_usage(content: str, usage: tuple[int, int] | None) -> AIMessageChunk:
+    """A non-streamed reply that reports (input, output) token usage, like real providers."""
+    message = AIMessageChunk(content=content)
+    if usage is not None:
+        message.usage_metadata = {
+            "input_tokens": usage[0],
+            "output_tokens": usage[1],
+            "total_tokens": usage[0] + usage[1],
+        }
+    return message
+
+
 class FakeChatModel:
-    def __init__(self, reply: str = "這是根據知識庫的回答。", tokens: int = 4) -> None:
+    def __init__(
+        self,
+        reply: str = "這是根據知識庫的回答。",
+        tokens: int = 4,
+        usage: tuple[int, int] | None = None,
+        running_totals: bool = False,
+    ) -> None:
         self.reply = reply
         self.tokens = tokens
+        # (input, output) tokens, reported like real providers: input on the first chunk,
+        # output on the last one.
+        self.usage = usage
+        # Like Gemini's OpenAI-compatible endpoint: every chunk carries the totals so far.
+        self.running_totals = running_totals
         self.prompts: list[list[BaseMessage]] = []
 
     async def astream(self, messages: list[BaseMessage], **kwargs: Any) -> AsyncIterator[Any]:
         self.prompts.append(messages)
         size = max(1, len(self.reply) // self.tokens)
-        for start in range(0, len(self.reply), size):
-            yield AIMessageChunk(content=self.reply[start : start + size])
+        starts = list(range(0, len(self.reply), size))
+        for index, start in enumerate(starts):
+            chunk = AIMessageChunk(content=self.reply[start : start + size])
+            if self.usage is not None:
+                if self.running_totals:
+                    input_tokens = self.usage[0]
+                    output_tokens = self.usage[1] * (index + 1) // len(starts)
+                else:
+                    input_tokens = self.usage[0] if index == 0 else 0
+                    output_tokens = self.usage[1] if index == len(starts) - 1 else 0
+                chunk.usage_metadata = {
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "total_tokens": input_tokens + output_tokens,
+                }
+            yield chunk
 
     async def ainvoke(self, messages: Any, **kwargs: Any) -> AIMessageChunk:
         self.prompts.append(messages)
@@ -55,6 +92,8 @@ class FakeSearchBackend:
         self.chunks: dict[str, IndexedChunk] = {}
         self.vector_results: list[SearchHit] | None = None
         self.lexical_results: list[SearchHit] | None = None
+        # Lexical results that depend on the (tokenized) query text.
+        self.lexical_for: Callable[[str], list[SearchHit]] | None = None
 
     async def upsert(self, chunks: list[IndexedChunk]) -> None:
         for chunk in chunks:
@@ -95,6 +134,8 @@ class FakeSearchBackend:
         return self._scored(project_id, limit)
 
     async def lexical_search(self, project_id: str, query: str, limit: int) -> list[SearchHit]:
+        if self.lexical_for is not None:
+            return self.lexical_for(query)
         if self.lexical_results is not None:
             return self.lexical_results
         return self._scored(project_id, limit)

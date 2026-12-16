@@ -77,3 +77,50 @@ async def test_api_key_origins_are_normalised_and_validated(authed_client: Async
         json={"type": "publishable", "allowed_origins": ["https://*.example.com"]},
     )
     assert rejected.status_code == 422
+
+
+async def test_typed_origins_preserve_legacy_values(authed_client: AsyncClient) -> None:
+    project_id = await _project(authed_client)
+    url = f"/v1/projects/{project_id}/api-keys"
+    created = await authed_client.post(
+        url, json={"type": "publishable", "allowed_origins": ["legacy-id"]}
+    )
+    key = created.json()
+    response = await authed_client.patch(
+        f"{url}/{key['id']}",
+        json={
+            "allowed_origins": [
+                *key["allowed_origins"],
+                {"type": "website", "value": "https://Shop.Example.com:443/"},
+                {"type": "app", "value": "com.example.app"},
+            ]
+        },
+    )
+    assert response.status_code == 200
+    expected = ["legacy-id", "https://shop.example.com", "com.example.app"]
+    assert response.json()["allowed_origins"] == expected
+    assert (await authed_client.get(url)).json()[0]["allowed_origins"] == expected
+
+
+@pytest.mark.parametrize(
+    ("origin_type", "value"),
+    [
+        ("website", "htt"),
+        ("website", "htt://example.com"),
+        ("website", "https://example.com/page"),
+        ("website", "https://example.com?"),
+        ("website", "https://*.example.com"),
+        ("app", "htt"),
+        ("app", "https://example.com"),
+    ],
+)
+async def test_typed_origins_reject_invalid_values(
+    authed_client: AsyncClient, origin_type: str, value: str
+) -> None:
+    project_id = await _project(authed_client)
+    response = await authed_client.post(
+        f"/v1/projects/{project_id}/api-keys",
+        json={"type": "publishable", "allowed_origins": [{"type": origin_type, "value": value}]},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body", "allowed_origins", 0]

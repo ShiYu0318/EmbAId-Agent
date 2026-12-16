@@ -58,11 +58,17 @@
   sheet.replaceSync([
     ":host { all: initial !important; position: fixed !important; z-index: 2147483647 !important; right: 1rem !important; bottom: 1rem !important; }",
     "* { box-sizing: border-box; }",
-    "section { width: min(23rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; border: 1px solid #64748b; border-radius: 16px; padding: 1rem; color: #f8fafc; background: #172033; box-shadow: 0 12px 40px #0007; font: 14px/1.5 system-ui, sans-serif; color-scheme: dark; }",
+    "section { position: relative; display: flex; flex-direction: column; width: min(23rem, calc(100vw - 2rem)); max-width: calc(100vw - 2rem); max-height: calc(100dvh - 2rem); overflow: hidden; border: 1px solid #64748b; border-radius: 16px; color: #f8fafc; background: #172033; box-shadow: 0 12px 40px #0007; font: 14px/1.5 system-ui, sans-serif; color-scheme: dark; }",
+    "#content { flex: 1; min-height: 0; overflow: auto; padding: 1rem; }",
     "header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }",
     "h2, p { margin: 0; }",
     "h2 { font-size: 1.05rem; }",
     "#disclosure { margin: .65rem 0; color: #cbd5e1; overflow-wrap: anywhere; }",
+    "#destination { border: none; padding: 0; color: #cbd5e1; text-align: start; text-decoration: underline dotted; }",
+    "#destination svg { width: 1em; height: 1em; margin-inline-end: .3em; vertical-align: -.125em; }",
+    "#acknowledge { margin-top: .4rem; }",
+    "#resize { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; padding: 0; border: none; border-radius: 13px 0 0 0; border-top: 2px solid #94a3b8; border-left: 2px solid #94a3b8; cursor: nwse-resize; touch-action: none; }",
+    "#resize:hover, #resize:focus-visible { border-color: #a4c5ff; }",
     "label { display: block; margin-bottom: .25rem; }",
     "input { width: 100%; font: inherit; background: #101727; color: inherit; border: 1px solid #64748b; border-radius: 8px; padding: .55rem; }",
     "button { font: inherit; color: inherit; background: none; border: 1px solid #64748b; border-radius: 8px; padding: .35rem .7rem; cursor: pointer; }",
@@ -83,12 +89,40 @@
     return node;
   }
 
+  function lockIcon() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    const attributes = {
+      viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2",
+      "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false",
+    };
+    for (const [name, value] of Object.entries(attributes)) svg.setAttribute(name, value);
+    const body = document.createElementNS(ns, "rect");
+    for (const [name, value] of Object.entries({ x: "5", y: "11", width: "14", height: "10", rx: "2" })) {
+      body.setAttribute(name, value);
+    }
+    const shackle = document.createElementNS(ns, "path");
+    shackle.setAttribute("d", "M8 11V7a4 4 0 0 1 8 0v4");
+    svg.append(body, shackle);
+    return svg;
+  }
+
   const panel = element("section", { "aria-labelledby": "title" });
   const header = element("header");
   const title = element("h2", { id: "title" }, "Ask this page");
   const close = element("button", { type: "button", "aria-label": "Close Page Chat" }, "×");
   header.append(title, close);
-  const disclosure = element("p", { id: "disclosure" }, "Checking your EmbAId connection…");
+  const resize = element("button", {
+    type: "button", id: "resize", title: "Drag to resize",
+    "aria-label": "Resize panel. Arrow keys change the size.",
+  });
+  const disclosure = element("div", { id: "disclosure" });
+  const destination = element("button", {
+    type: "button", id: "destination", "aria-expanded": "false", "aria-controls": "notice", hidden: "",
+  });
+  const notice = element("p", { id: "notice" }, "Checking your EmbAId connection…");
+  const acknowledge = element("button", { type: "button", id: "acknowledge", hidden: "" }, "Got it");
+  disclosure.append(destination, notice, acknowledge);
   const form = element("form");
   const question = element("input", { id: "question", maxlength: "2000", required: "" });
   const actions = element("div", { id: "actions" });
@@ -101,7 +135,10 @@
   const answer = element("p", { id: "answer" });
   const source = element("a", { target: "_blank", rel: "noreferrer" }, "Source page");
   result.append(answer, source);
-  panel.append(header, disclosure, form, status, result);
+  // Only the content scrolls, so the resize handle stays pinned to the panel frame.
+  const content = element("div", { id: "content" });
+  content.append(header, disclosure, form, status, result);
+  panel.append(resize, content);
   shadow.append(panel);
   let endpoint;
 
@@ -174,17 +211,105 @@
     }
   });
 
+  // The panel is pinned to the bottom-right corner, so the handle sits top-left: dragging up
+  // and left makes it larger. The size is clamped to the viewport and remembered.
+  const MIN_WIDTH = 320;
+  const MIN_HEIGHT = 220;
+  const MARGIN = 32;
+  const KEY_STEP = 24;
+
+  function applySize(width, height) {
+    const maxWidth = Math.max(MIN_WIDTH, innerWidth - MARGIN);
+    const maxHeight = Math.max(MIN_HEIGHT, innerHeight - MARGIN);
+    const w = Math.round(Math.min(Math.max(width, MIN_WIDTH), maxWidth));
+    const h = Math.round(Math.min(Math.max(height, MIN_HEIGHT), maxHeight));
+    panel.style.width = w + "px";
+    panel.style.height = h + "px";
+    return { width: w, height: h };
+  }
+
+  function saveSize(size) {
+    chrome.runtime.sendMessage({ type: "page-chat-panel-size", size }).catch(() => {});
+  }
+
+  let drag = null;
+  resize.addEventListener("pointerdown", (event) => {
+    if (!event.isTrusted || event.button !== 0) return;
+    const rect = panel.getBoundingClientRect();
+    drag = { x: event.clientX, y: event.clientY, width: rect.width, height: rect.height, size: null };
+    resize.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  resize.addEventListener("pointermove", (event) => {
+    if (!drag) return;
+    drag.size = applySize(
+      drag.width + (drag.x - event.clientX),
+      drag.height + (drag.y - event.clientY),
+    );
+  });
+  const endDrag = () => {
+    if (drag?.size) saveSize(drag.size);
+    drag = null;
+  };
+  resize.addEventListener("pointerup", endDrag);
+  resize.addEventListener("pointercancel", endDrag);
+  resize.addEventListener("keydown", (event) => {
+    const delta = {
+      ArrowLeft: [KEY_STEP, 0], ArrowRight: [-KEY_STEP, 0],
+      ArrowUp: [0, KEY_STEP], ArrowDown: [0, -KEY_STEP],
+    }[event.key];
+    if (!event.isTrusted || !delta) return;
+    event.preventDefault();
+    const rect = panel.getBoundingClientRect();
+    saveSize(applySize(rect.width + delta[0], rect.height + delta[1]));
+  });
+
+  chrome.runtime.sendMessage({ type: "page-chat-panel-size" }).then((reply) => {
+    if (reply?.size) applySize(reply.size.width, reply.size.height);
+  }).catch(() => {});
+
+  // The full notice shows until the user acknowledges it for this destination. After that a
+  // one-line summary keeps the destination visible before Send and expands to the full notice.
+  function showNotice(expanded) {
+    notice.hidden = !expanded;
+    destination.setAttribute("aria-expanded", String(expanded));
+  }
+
+  function collapseNotice() {
+    acknowledge.hidden = true;
+    destination.hidden = false;
+    showNotice(false);
+  }
+
+  destination.addEventListener("click", (event) => {
+    if (event.isTrusted) showNotice(notice.hidden);
+  });
+
+  acknowledge.addEventListener("click", async (event) => {
+    if (!event.isTrusted || !endpoint) return;
+    collapseNotice();
+    destination.focus();
+    try {
+      await chrome.runtime.sendMessage({ type: "page-chat-acknowledge", endpoint });
+    } catch {
+      // Not remembered; the full notice shows again next time.
+    }
+  });
+
   chrome.runtime.sendMessage({ type: "page-chat-config" }).then((reply) => {
     endpoint = reply.endpoint;
     if (endpoint) {
-      disclosure.textContent = "Send shares your question and this page’s readable text and URL with " +
+      notice.textContent = "Send shares your question and this page’s readable text and URL with " +
         endpoint + " and the project’s model provider.";
+      destination.replaceChildren(lockIcon(), "Sends to " + new URL(endpoint).origin);
+      if (reply.acknowledged) collapseNotice();
+      else acknowledge.hidden = false;
       send.disabled = false;
       if (shadow.activeElement === settings) focus();
     } else {
-      disclosure.textContent = reply.error;
+      notice.textContent = reply.error;
     }
   }).catch(() => {
-    disclosure.textContent = "Could not check the connection. Reopen Page Chat or check API settings.";
+    notice.textContent = "Could not check the connection. Reopen Page Chat or check API settings.";
   });
 })();

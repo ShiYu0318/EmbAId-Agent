@@ -54,7 +54,54 @@ class MessagePayload(BaseModel):
     feedback: str | None
     prompt_tokens: int
     completion_tokens: int
+    chat_model: str | None = None
+    refused: bool = False
+    duration_ms: float | None = None
+    # Time before the answer started streaming: what the widget shows as "thought for".
+    thinking_ms: float | None = None
     created_at: datetime
+
+
+def _chat_model(trace: dict[str, Any] | None) -> str | None:
+    """The chat model that wrote the answer, from the retrieval trace.
+
+    None for refusals, whose reply is a fixed template the model did not write (the model
+    may still have been called before the refusal, to route or rewrite the question; those
+    calls are in the message's token counts), and for messages stored before the model was
+    recorded.
+    """
+    if not trace or trace.get("answered") is False:
+        return None
+    models = trace.get("models")
+    if isinstance(models, dict) and isinstance(models.get("chat"), str):
+        return models["chat"]
+    return None
+
+
+def _duration_ms(trace: dict[str, Any] | None) -> float | None:
+    """Time the pipeline spent on the answer: the sum of its recorded stage timings."""
+    timings = (trace or {}).get("timings_ms")
+    if not isinstance(timings, dict):
+        return None
+    values = [value for value in timings.values() if isinstance(value, int | float)]
+    return round(sum(values), 1) if values else None
+
+
+def _thinking_ms(trace: dict[str, Any] | None) -> float | None:
+    """Time until the answer's first words, as the widget's "thought for" measures it.
+
+    The stages before generation, plus the model reading the prompt (first_token_ms). Traces
+    stored before first_token_ms was recorded leave that wait out.
+    """
+    total = _duration_ms(trace)
+    if total is None:
+        return None
+    generate = (trace or {}).get("timings_ms", {}).get("generate")
+    if not isinstance(generate, int | float):
+        return total
+    first_token = (trace or {}).get("first_token_ms")
+    waited = first_token if isinstance(first_token, int | float) else 0.0
+    return round(max(total - generate + min(waited, generate), 0.0), 1)
 
 
 class ConversationSummary(BaseModel):
@@ -300,6 +347,10 @@ async def get_conversation(
             feedback=message.feedback,
             prompt_tokens=message.prompt_tokens,
             completion_tokens=message.completion_tokens,
+            chat_model=_chat_model(message.retrieval_trace),
+            refused=(message.retrieval_trace or {}).get("answered") is False,
+            duration_ms=_duration_ms(message.retrieval_trace),
+            thinking_ms=_thinking_ms(message.retrieval_trace),
             created_at=message.created_at,
         )
         for message in result.scalars().all()

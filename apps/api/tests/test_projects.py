@@ -270,3 +270,49 @@ async def test_update_project_rejects_null_for_required_fields(
     assert cleared.status_code == 200
     assert cleared.json()["system_prompt"] is None
     assert cleared.json()["name"] == "Docs"
+
+
+async def test_retrieval_overrides_are_saved_and_cleared(authed_client: AsyncClient) -> None:
+    project = (await authed_client.post("/v1/projects", json={"name": "KB"})).json()
+    assert project["retrieval_top_k"] is None
+    defaults = project["retrieval_defaults"]
+    assert set(defaults) == {"candidates", "top_k", "rerank_min_score"}
+
+    updated = await authed_client.patch(
+        f"/v1/projects/{project['id']}",
+        json={"retrieval_candidates": 20, "retrieval_top_k": 4, "rerank_min_score": 0.1},
+    )
+    assert updated.status_code == 200
+    body = updated.json()
+    assert (body["retrieval_candidates"], body["retrieval_top_k"], body["rerank_min_score"]) == (
+        20,
+        4,
+        0.1,
+    )
+
+    reset = await authed_client.patch(
+        f"/v1/projects/{project['id']}", json={"retrieval_top_k": None}
+    )
+    assert reset.json()["retrieval_top_k"] is None
+    assert reset.json()["retrieval_candidates"] == 20
+
+
+async def test_retrieval_overrides_are_bounded(authed_client: AsyncClient) -> None:
+    project = (await authed_client.post("/v1/projects", json={"name": "KB"})).json()
+    response = await authed_client.patch(
+        f"/v1/projects/{project['id']}", json={"retrieval_top_k": 50}
+    )
+    assert response.status_code == 422
+
+
+def test_the_pipeline_falls_back_to_server_settings_per_field() -> None:
+    from src.config import get_settings
+    from src.db.models import Project
+    from src.rag.pipeline import retrieval_params
+
+    settings = get_settings()
+    params = retrieval_params(Project(retrieval_top_k=3))
+
+    assert params.top_k == 3
+    assert params.candidates == settings.retrieval_candidates
+    assert params.rerank_min_score == settings.rerank_min_score

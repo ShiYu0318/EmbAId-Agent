@@ -8,10 +8,16 @@ import { PageHeader, RequireProject } from "@/components/page";
 import { Badge, Button, Card, CardBody, InlineNotice, Input, LoadingBlock, StateBlock } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { conversationHref, conversationTraceHref } from "@/lib/conversation-links";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatNumber } from "@/lib/format";
 import { errorMessage, useAsyncData, useDebounced } from "@/lib/hooks";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type Locale } from "@/lib/i18n";
 import styles from "./conversations.module.css";
+
+/** Milliseconds as seconds with one decimal, the precision the widget uses. */
+function formatSeconds(ms: number, locale: Locale): string {
+  return formatNumber(Math.round(ms / 100) / 10, locale);
+}
+
 
 function downloadCsv(csv: string, projectId: string) {
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -130,10 +136,20 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
     return <StateBlock title={t("conversations.notAvailable")} />;
   }
 
+  const totalTokens = data.messages.reduce(
+    (sum, message) => sum + message.prompt_tokens + message.completion_tokens,
+    0,
+  );
+
   return (
     <Card>
       <CardBody>
         <h2 className={styles.title}>{data.title || data.id}</h2>
+        {totalTokens > 0 && (
+          <p className={styles.usage}>
+            {t("conversations.totalTokens", { count: formatNumber(totalTokens, locale) })}
+          </p>
+        )}
         {data.messages.length === 0 ? (
           <StateBlock title={t("conversations.noMessages")} />
         ) : (
@@ -149,6 +165,38 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
                     <Link className={styles.link} href={conversationTraceHref(message.id, data.id, query)}>
                       {t("conversations.viewTrace")}
                     </Link>
+                  )}
+                  {message.role === "assistant" &&
+                    message.prompt_tokens + message.completion_tokens > 0 && (
+                      <span className={styles.usage}>
+                        {t("conversations.tokens", {
+                          prompt: formatNumber(message.prompt_tokens, locale),
+                          completion: formatNumber(message.completion_tokens, locale),
+                        })}
+                      </span>
+                    )}
+                  {message.role === "assistant" && message.chat_model && (
+                    <span className={styles.usage}>
+                      {t("conversations.answeredBy", { model: message.chat_model })}
+                    </span>
+                  )}
+                  {message.role === "assistant" && message.duration_ms != null && (
+                    <span
+                      className={styles.usage}
+                      title={t("conversations.durationHint")}
+                    >
+                      {message.thinking_ms != null && message.thinking_ms < message.duration_ms
+                        ? t("conversations.thinkingAndDuration", {
+                            thinking: formatSeconds(message.thinking_ms, locale),
+                            seconds: formatSeconds(message.duration_ms, locale),
+                          })
+                        : t("conversations.duration", {
+                            seconds: formatSeconds(message.duration_ms, locale),
+                          })}
+                    </span>
+                  )}
+                  {message.role === "assistant" && message.refused && (
+                    <span className={styles.usage}>{t("conversations.refusedReply")}</span>
                   )}
                 </div>
                 <p className={styles.content}>{message.content || t("conversations.emptyMessage")}</p>

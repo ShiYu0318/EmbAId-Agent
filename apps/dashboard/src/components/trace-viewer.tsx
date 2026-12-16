@@ -1,7 +1,13 @@
 "use client";
 
 import { Badge, Card, CardBody, CardHeader } from "@/components/ui";
-import type { FusedHit, RerankedHit, RetrievalTrace, VectorHit } from "@/lib/api/types";
+import type {
+  FusedHit,
+  RerankedHit,
+  RetrievalRound,
+  RetrievalTrace,
+  VectorHit,
+} from "@/lib/api/types";
 import { useI18n, type TranslateFn } from "@/lib/i18n";
 
 function Score({ value }: { value: number | null }) {
@@ -22,7 +28,7 @@ function HitRows({ hits, t }: { hits: VectorHit[]; t: TranslateFn }) {
       <tbody>
         {hits.map((hit) => (
           <tr key={hit.chunk_id}>
-            <td>{hit.rank + 1}</td>
+            <td>{hit.rank}</td>
             <td>
               <code>{hit.chunk_id}</code>
             </td>
@@ -59,8 +65,8 @@ function FusedRows({ hits, t }: { hits: FusedHit[]; t: TranslateFn }) {
             <td>
               <Score value={hit.rrf_score} />
             </td>
-            <td>{hit.vector_rank === null ? "—" : hit.vector_rank + 1}</td>
-            <td>{hit.lexical_rank === null ? "—" : hit.lexical_rank + 1}</td>
+            <td>{hit.vector_rank ?? "—"}</td>
+            <td>{hit.lexical_rank ?? "—"}</td>
             <td>{hit.trust_score.toFixed(2)}</td>
           </tr>
         ))}
@@ -97,6 +103,33 @@ function RerankRows({ hits, t }: { hits: RerankedHit[]; t: TranslateFn }) {
   );
 }
 
+function RoundRows({ rounds, t }: { rounds: RetrievalRound[]; t: TranslateFn }) {
+  return (
+    <table className="data-table compact">
+      <thead>
+        <tr>
+          <th>{t("trace.round")}</th>
+          <th>{t("trace.roundQuery")}</th>
+          <th>{t("trace.newCandidates")}</th>
+          <th>{t("trace.confidence")}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rounds.map((entry) => (
+          <tr key={entry.round}>
+            <td>{entry.round}</td>
+            <td>{entry.query}</td>
+            <td>{entry.new_candidates}</td>
+            <td>
+              <Score value={entry.confidence} />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
   const { t } = useI18n();
 
@@ -115,17 +148,6 @@ export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
             <dd>{trace.original_query}</dd>
             <dt>{t("trace.rewrittenQuery")}</dt>
             <dd>{trace.rewritten_query ?? t("trace.noRewrite")}</dd>
-            <dt>{t("trace.cache")}</dt>
-            <dd>
-              {trace.cache_hit ? (
-                <Badge tone="accent">{t("trace.cacheHit")}</Badge>
-              ) : (
-                <Badge tone="neutral">{t("trace.cacheMiss")}</Badge>
-              )}
-              {trace.cache_hit && trace.cache_similarity !== null
-                ? ` ${t("trace.cacheSimilarity", { value: trace.cache_similarity.toFixed(3) })}`
-                : null}
-            </dd>
           </dl>
         </CardBody>
       </Card>
@@ -143,12 +165,20 @@ export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
             <span>
               {t("trace.threshold")}: <Score value={trace.confidence_threshold} />
             </span>
+            {trace.route === "direct" ? (
+              <Badge tone="accent">{t("trace.routedDirect")}</Badge>
+            ) : null}
             {trace.confidence_score !== null && trace.confidence_threshold !== null ? (
               <Badge tone={aboveThreshold ? "success" : "warning"}>
                 {aboveThreshold ? t("trace.aboveThreshold") : t("trace.belowThreshold")}
               </Badge>
             ) : null}
           </div>
+          {trace.route && trace.route_method ? (
+            <p className="muted">
+              {t("trace.routeMethod")}: {trace.route_method}
+            </p>
+          ) : null}
           {trace.refusal_reason ? (
             <p className="muted">
               {t("trace.refusalReason")}: {trace.refusal_reason}
@@ -156,6 +186,15 @@ export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
           ) : null}
         </CardBody>
       </Card>
+
+      {trace.rounds && trace.rounds.length > 1 ? (
+        <Card>
+          <CardHeader title={t("trace.rounds")} subtitle={t("trace.roundsSubtitle")} />
+          <CardBody>
+            <RoundRows rounds={trace.rounds} t={t} />
+          </CardBody>
+        </Card>
+      ) : null}
 
       <div className="trace-columns">
         <Card>

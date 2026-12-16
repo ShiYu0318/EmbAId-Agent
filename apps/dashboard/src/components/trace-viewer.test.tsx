@@ -8,17 +8,15 @@ import type { RetrievalTrace } from "@/lib/api/types";
 const baseTrace: RetrievalTrace = {
   original_query: "退貨政策是什麼",
   rewritten_query: "貴公司的退貨政策內容",
-  cache_hit: false,
-  cache_similarity: null,
-  vector_hits: [{ chunk_id: "chunk_a", document_id: "doc_a", score: 0.82, rank: 0 }],
-  lexical_hits: [{ chunk_id: "chunk_b", document_id: "doc_b", score: 0.4, rank: 0 }],
+  vector_hits: [{ chunk_id: "chunk_a", document_id: "doc_a", score: 0.82, rank: 1 }],
+  lexical_hits: [{ chunk_id: "chunk_b", document_id: "doc_b", score: 0.4, rank: 1 }],
   fused_hits: [
     {
       chunk_id: "chunk_a",
       document_id: "doc_a",
       rrf_score: 0.031,
       score: 0.82,
-      vector_rank: 0,
+      vector_rank: 1,
       lexical_rank: null,
       trust_score: 1,
       is_stale: false,
@@ -66,9 +64,59 @@ describe("TraceViewer", () => {
     expect(screen.getByText("低於門檻")).toBeInTheDocument();
   });
 
+  it("marks a direct reply to small talk that skipped retrieval", () => {
+    renderTrace({
+      ...baseTrace,
+      route: "direct",
+      route_method: "rule",
+      vector_hits: [],
+      lexical_hits: [],
+      fused_hits: [],
+      reranked_hits: [],
+      confidence_score: null,
+      timings_ms: { route: 0.2 },
+    });
+    expect(screen.getByText("已回答")).toBeInTheDocument();
+    expect(screen.getByText("閒聊，未查詢知識庫")).toBeInTheDocument();
+    expect(screen.getByText("路由方式: rule")).toBeInTheDocument();
+    expect(screen.queryByText("高於門檻")).not.toBeInTheDocument();
+  });
+
+  it("lists each retrieval round when the agent searched again", () => {
+    renderTrace({
+      ...baseTrace,
+      rounds: [
+        { round: 1, query: "退貨政策是什麼", new_candidates: 4, pool: 4, confidence: 0.12, timings_ms: {} },
+        { round: 2, query: "退貨 期限 天數", new_candidates: 2, pool: 6, confidence: 0.91, timings_ms: {} },
+      ],
+    });
+    expect(screen.getByText("檢索輪次")).toBeInTheDocument();
+    expect(screen.getByText("退貨 期限 天數")).toBeInTheDocument();
+    expect(screen.getByText("0.120")).toBeInTheDocument();
+  });
+
+  it("hides the rounds card when there was only one round", () => {
+    renderTrace({
+      ...baseTrace,
+      rounds: [{ round: 1, query: "退貨政策是什麼", new_candidates: 4, pool: 4, confidence: 0.91, timings_ms: {} }],
+    });
+    expect(screen.queryByText("檢索輪次")).not.toBeInTheDocument();
+  });
+
   it("renders per-stage timings", () => {
     renderTrace(baseTrace);
     expect(screen.getByText("embed")).toBeInTheDocument();
     expect(screen.getByText("rerank")).toBeInTheDocument();
+  });
+
+  it("shows search ranks as the API numbers them, starting at 1", () => {
+    renderTrace(baseTrace);
+
+    const rows = screen.getAllByRole("row").filter((row) => row.textContent?.includes("chunk_a"));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.textContent).not.toMatch(/(^|\D)2(\D|$)/);
+    }
+    expect(screen.getAllByRole("cell", { name: "1" }).length).toBeGreaterThanOrEqual(2);
   });
 });

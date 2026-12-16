@@ -44,6 +44,7 @@
 - [建立你的第一個 Agent](#建立你的第一個-agent)
 - [設定](#設定)
 - [嵌入 Agent](#嵌入-agent)
+- [Chrome 網頁問答擴充功能](#chrome-網頁問答擴充功能)
 - [疑難排解](#疑難排解)
 - [使用 SDK](#使用-sdk)
 - [API 參考](#api-參考)
@@ -62,8 +63,9 @@ EmbAId Agent 把你自己的內容變成一個住在你網站上的 AI Agent。�
 它會把內容切塊、嵌入，寫進一個由你掌控的向量資料庫。訪客提問時，Agent 會依序處理：理解並改寫問題、
 執行混合檢索、重新排序證據、判斷證據是否足夠，然後才依據證據寫出回答，逐字串流並附上來源段落。
 
-每個新問題都依照預先定義的檢索流程取證。系統根據分數門檻決定生成回答或婉拒。
-模型自主選擇工具、追問澄清與多輪檢索仍在規劃中，詳見[研發路線](#研發路線agentic-檢索)。
+每個新問題都依照預先定義、有上限的檢索流程取證。系統根據分數門檻決定生成回答或婉拒；開啟選用功能後，
+閒聊會略過檢索直接回覆，證據不足時則會換個查詢再檢索幾輪（輪數由程式限制）。
+模型自主選擇工具、追問澄清與判斷證據是否過期或衝突仍在規劃中，詳見[研發路線](#研發路線agentic-檢索)。
 
 系統會即時回報「搜尋知識庫」與「比對候選段落」等執行進度，這些是處理階段事件，不是模型的內部思考。
 營運者可以檢視檢索軌跡，低於門檻的問題則會進入知識缺口佇列。引用與門檻提供查核依據，但不保證回答正確。
@@ -96,8 +98,8 @@ EmbAId Agent 把你自己的內容變成一個住在你網站上的 AI Agent。�
 | --- | --- |
 | ![官網首頁](.github/assets/screenshots/landing-hero.png) | ![官網開場區](.github/assets/screenshots/landing-intro.png) |
 | **官網首頁。** WebGL 粒子在十個形狀之間變形，講述產品從匯入到回答的流程。 | **一段 script。** 開場區附上嵌入程式碼與 RAG 管線的階段。 |
-| ![儀表板總覽](.github/assets/screenshots/dashboard-overview.png) | ![對話測試與推理步驟](.github/assets/screenshots/dashboard-playground.png) |
-| **儀表板總覽。** 上線進度、建議下一步，以及附趨勢的關鍵指標。 | **對話測試。** 上線前試答，並展開 Agent 的推理步驟。 |
+| ![儀表板總覽](.github/assets/screenshots/dashboard-overview.png) | ![測試機器人與推理步驟](.github/assets/screenshots/dashboard-playground.png) |
+| **儀表板總覽。** 上線進度、建議下一步，以及附趨勢的關鍵指標。 | **測試機器人。** 在儀表板右下角上線前試答，並展開 Agent 的推理步驟。 |
 | ![嵌入設定與安裝驗證](.github/assets/screenshots/dashboard-embed.png) | ![證據不足時婉拒並記錄知識缺口的 Agent](.github/assets/screenshots/widget-demo.png) |
 | **嵌入設定。** 金鑰、允許網域、嵌入程式碼，以及自動安裝驗證。 | **在你的網站上。** Agent 顯示推理過程，依據你的文件回答並附上出處。 |
 
@@ -173,7 +175,7 @@ flowchart TB
 | 元件 | 職責 |
 | --- | --- |
 | **API**（`apps/api`） | 唯一會寫入持久化狀態的元件，負責驗證、多租戶、匯入排程、檢索與回答生成。 |
-| **儀表板**（`apps/dashboard`） | 營運主控台：上線檢查清單、知識庫、含推理步驟的對話測試、元件工作室、含安裝驗證的嵌入設定、對話紀錄、數據分析、知識缺口與 ⌘K 指令面板。以 JWT 呼叫 API。 |
+| **儀表板**（`apps/dashboard`） | 營運主控台：上線檢查清單、知識庫、含推理步驟的浮動測試機器人、元件工作室、含安裝驗證的嵌入設定、對話紀錄、數據分析、知識缺口與 ⌘K 指令面板。以 JWT 呼叫 API。 |
 | **Widget**（`apps/widget`） | 訪客在你網站上看到的嵌入式 Agent：狀態提示、即時推理步驟、有節奏的串流與引用標籤。啟動時以發佈用金鑰向 API 讀取設定。 |
 | **SDK**（`packages/sdk-js`） | 同時涵蓋對話與管理介面的型別化用戶端，附串流輔助工具。 |
 | **官網**（`apps/landing`） | 靜態行銷網站，包含 WebGL 粒子首頁、腳本化的推理示範，並嵌入真正的 Widget 作為現場示範。 |
@@ -215,16 +217,34 @@ sequenceDiagram
 | 階段 | 何時送出 | 附帶欄位 |
 | --- | --- | --- |
 | `understand` | Agent 開始處理問題 | — |
-| `search` | 改寫後的查詢送入混合檢索 | `query` |
-| `rerank` | 融合後的候選段落正在重新排序 | `candidates` |
+| `direct` | 已開啟路由且訊息是閒聊，Agent 不檢索直接回覆 | `intent` |
+| `search` | 改寫後的查詢送入混合檢索 | `query`、`round`（僅重試輪） |
+| `rerank` | 融合後的候選段落正在重新排序 | `candidates`、`round`（僅重試輪） |
+| `retry` | 已開啟自適應檢索、證據低於門檻且還有剩餘輪數，Agent 用重新改寫的查詢再搜尋一次 | `round`、`confidence`、`threshold` |
 | `compose` | 證據通過門檻，正在撰寫回答 | `sources`、`confidence` |
 | `abstain` | 證據未通過門檻 | `confidence`、`threshold` |
 
 Widget 會把這些事件轉成即時的「思考中」面板：每個階段以一個步驟呈現，轉圈的圖示會在完成後變成勾勾；
 回答開始時面板會收合成「已思考 2.4 秒」，訪客也可以再展開。因為步驟來自伺服器，而不是預錄的動畫，
-訪客看到的就是 Agent 實際做的事。儀表板的對話測試與內建測試機器人也會顯示相同的步驟。
+訪客看到的就是 Agent 實際做的事。儀表板內建的測試機器人也會顯示相同的步驟。
 
-目前的推理迴圈刻意保持有界：一次改寫、一輪檢索、一次決策。多輪檢索與工具調用在
+**閒聊路由（選用）。** 設定 `QUERY_ROUTING_ENABLED=true` 後，打招呼、道謝、道別與簡短的感嘆會略過檢索：
+`understand` 之後接著 `direct`，模型只依人設寫一兩句回覆，不附來源，`done` 回報 `confidence: null`，
+也不會記錄成知識缺口。英文、中文與日文的固定詞句規則（打招呼、道謝、道別，以及「wow」「哈哈」等常見感嘆）
+免費判斷；規則認不出的短訊息，會再請模型做一次很小的檢查（`QUERY_ROUTING_MODEL_CHECK`）。所有不確定的
+情況，包括較長的訊息、含有提問、數字或連結的訊息、回答檢索型回覆中提問（例如澄清問題）的訊息，以及模型錯誤或
+逾時，都照常檢索。Trace 會在 `route` 與 `route_method` 記錄這個決定。
+
+**自適應檢索（選用）。** 設定 `ADAPTIVE_RETRIEVAL_ENABLED=true` 後，最佳段落低於信心門檻的問題不會立刻被婉拒，
+而是再多一輪：聊天模型寫出一個不同的搜尋查詢（認為沒有更好的查詢時回覆 `NONE`），Agent 再檢索一次，把新的候選段落
+與先前的合併，再分別以「訪客的問題」與「改寫後的查詢」替候選池評分。段落對訪客問題的分數只算一次並重複使用，所以每一輪只把新的候選段落
+對訪客問題重排序，也只把仍與問題相關的段落對改寫查詢重排序。段落只有在對訪客問題的分數仍達門檻一半以上時，
+才能採用它對改寫查詢的分數（用來救回措辭不佳的問題），因此偏題的查詢無法把不相關的段落帶過門檻。是否再跑一輪由程式決定，不由模型決定：
+只有在證據仍低於門檻、且已跑的輪數少於 `MAX_RETRIEVAL_ROUNDS`（預設 2，最多 3，包含第一輪）時才會繼續。第一輪
+就通過門檻的問題不會多花成本；最後一輪仍低於門檻的問題會被婉拒，並只記錄一次知識缺口。每個額外的輪次都會串流
+`retry`、`search` 與 `rerank` 階段，Trace 也會在 `rounds` 列出每一輪。
+
+推理迴圈刻意保持有界：一次改寫、一輪檢索（開啟自適應檢索時為有上限的幾輪）、一次決策。開放式的多輪思考與工具調用在
 [研發路線](#研發路線agentic-檢索)上；事件協定已經為此設計好，用戶端會渲染任何送達的階段。
 
 ### 串流回應格式
@@ -381,12 +401,16 @@ flowchart LR
 ### 匯入與索引
 
 - 上傳 PDF、DOCX、Markdown、純文字，單檔 25 MB，依內容類型與副檔名雙重判斷格式
+- 選用的 OCR：以能讀圖的模型辨識掃描版 PDF，最多 4 頁並行，並有頁數上限
 - 同網域 BFS 網站爬取，遵守 `robots.txt`，擷取正文，可選無頭瀏覽器處理 JavaScript 渲染的頁面
 - Sitemap 展開，支援巢狀 Sitemap
 - Notion 與 Google Docs 連接器
 - 針對中英混排調校的遞迴切塊
 - 可選的 Contextual Retrieval
 - 以 Redis 與 arq 執行背景工作，未設定佇列時改用內建執行器
+- 匯入分步驟追蹤（擷取、解析、OCR、嵌入、儲存），失敗時顯示是哪一步與原因
+- 以 lease token 確保同一份文件只有一個 worker 處理，逾時的工作會自動恢復
+- 以 Alembic 版本化管理資料庫結構，API 與 worker 啟動時自動升級
 - 可重新索引單一來源或整個專案
 - 刪除時連帶清除文件、段落與向量
 
@@ -397,7 +421,9 @@ flowchart LR
 - 對話記憶：追問會先依最近幾輪對話改寫再檢索
 - Dense 與 BM25 混合檢索，並行執行
 - 正規化的 Reciprocal Rank Fusion
-- 可選的 Cross-encoder 重排序
+- 可選的 Cross-encoder 重排序，以及最低分數門檻（`RERANK_MIN_SCORE`）過濾弱段落
+- 選用的查詢路由：閒聊不檢索直接回覆，規則判斷不了時模型檢查與檢索同時進行
+- 選用的自適應檢索：證據不足時改寫查詢再檢索，最多 3 輪，每輪只重排序新的候選段落
 - 在信心門檻前套用可信度加權與過期懲罰
 - 引用對應回文件標題與網址
 - 每個專案各自的信心門檻，以訪客語言婉拒
@@ -407,7 +433,7 @@ flowchart LR
 
 - 組織、使用者與專案
 - 三種權限與前綴各不相同的 API 金鑰
-- 每把金鑰的允許網域與速率限制
+- 每把金鑰的允許來源（網站網域或原生 App ID）與速率限制
 - 每個專案各自的模型供應商、門檻、過期天數與 System Prompt
 - 用來快速建立專案提示詞與 Widget 設定的人格範本
 - 文件層級的啟用與停用，停用後不參與檢索
@@ -419,7 +445,8 @@ flowchart LR
 - 安裝驗證：嵌入設定頁會等待第一則來自真實網站的對話並確認上線（從儀表板發起的對話會另外標記，不列入計算）
 - 總覽頁的「建議下一步」，依知識缺口、待核准草稿、婉拒率、過期文件與金鑰安全推導
 - ⌘K 指令面板，快速前往頁面、執行動作與切換專案
-- 每則訊息保存檢索軌跡，可在儀表板檢視
+- 每則訊息保存檢索軌跡，可在儀表板檢視，包含各階段耗時、每一輪的檢索結果與使用的模型
+- 每則訊息記錄 token 用量（含路由、改寫查詢等回答前的模型呼叫）、回答模型與耗時
 - 附「與上期比較」的數據分析：對話與訊息量、每日已回答與婉拒、對照專案門檻的信心分布、對話來源、滿意度、
   過期文件、Token 用量，每張圖都能切換成資料表
 - 知識缺口佇列，含出現次數、LLM 草擬回答，以及一鍵寫回知識庫
@@ -440,12 +467,19 @@ flowchart LR
 - 串流回答，附行內引用與 Markdown 渲染
 - 淺色、深色與自動主題；多語系介面
 
+### 其他用戶端與工具
+
+- Chrome 網頁問答擴充功能：在任何頁面針對當前內容提問，可調整面板大小，首次使用時說明資料會送往哪裡
+- 環境診斷工具（`tools/setup_cli`）：檢查 macOS Apple Silicon 與 Windows 10／11 的本機部署環境；
+  引導式安裝精靈目前支援 macOS
+
 ---
 
 ## 研發路線：Agentic 檢索
 
-目前的 Agent 走的是固定且有界的路徑。下一階段正在研究中，**尚未上線**，目標是讓檢索更具自主性，並能判斷
-證據本身：
+目前的 Agent 走的是固定且有界的路徑。已上線的第一步是選用的查詢路由與自適應檢索：Agent 會略過閒聊的檢索，
+並在證據不足時換個查詢再試，輪數由程式限制。下一階段正在研究中，**尚未上線**，目標是讓檢索更具自主性，
+並能判斷證據本身：
 
 - **自主調用工具（Tool Use）。** Agent 自行判斷要再搜尋一次、閱讀整份文件，還是向訪客反問以釐清條件。
   先從唯讀工具與轉介草稿開始，再開放會改變外部狀態的操作。
@@ -493,10 +527,10 @@ EmbAId-Agent/
 │   │   ├── src/
 │   │   │   ├── main.py          App 工廠、中介層、路由註冊
 │   │   │   ├── config.py        以環境變數為基礎的設定
-│   │   │   ├── db/              SQLAlchemy 模型、async session、ID 工具
+│   │   │   ├── db/              SQLAlchemy 模型、async session、Alembic migrations、ID 工具
 │   │   │   ├── search/          後端介面 + sqlite_faiss、postgres、factory
-│   │   │   ├── rag/             pipeline、retriever、rerank、rewrite、prompt
-│   │   │   ├── ingestion/       loaders、web crawl、connectors、chunking、contextual、jobs
+│   │   │   ├── rag/             pipeline、router、retriever、rerank、rewrite、prompt、usage
+│   │   │   ├── ingestion/       loaders、web crawl、connectors、chunking、contextual、ocr、jobs
 │   │   │   ├── providers/       聊天與嵌入模型供應商註冊
 │   │   │   ├── security/        argon2、JWT、API 金鑰雜湊、HMAC 簽章
 │   │   │   ├── api/             routers/、services/、deps、errors、middleware
@@ -504,9 +538,12 @@ EmbAId-Agent/
 │   │   └── tests/               以假物件替代搜尋、嵌入與聊天的離線測試
 │   ├── dashboard/               Next.js 管理主控台
 │   ├── widget/                  嵌入式 Agent（Shadow DOM）+ 示範頁
+│   ├── extension/               Chrome 網頁問答擴充功能
 │   └── landing/                 靜態官網，含 WebGL 粒子首頁與現場示範
 ├── packages/
 │   └── sdk-js/                  @embaid/sdk-js 官方 TypeScript 用戶端
+├── tools/
+│   └── setup_cli/               環境診斷工具與安裝精靈
 ├── docker/                      docker-compose.yml 與 Dockerfile
 └── .github/                     CI 工作流程與 README 截圖
 ```
@@ -582,6 +619,15 @@ uv run python -m src.setup                    # 或加上 --preset ollama | anth
 
 這些是**新專案**的預設值。專案會沿用建立當下的模型設定，之後可以在儀表板的「設定」頁修改。
 
+**一個指令同時啟動。** 在 repo 根目錄執行：
+
+```bash
+pnpm dev
+```
+
+它會在同一個終端機裡同時執行第 3、4 步，每行輸出前面標上 `[api]` 或 `[dashboard]`。按 Ctrl+C，或其中一個服務
+結束時，兩個服務都會停止。想分開在兩個終端機啟動的話，照第 3、4 步操作即可。
+
 **3. 啟動 API**（第一個終端機）：
 
 ```bash
@@ -608,6 +654,7 @@ pnpm --filter @embaid/dashboard dev
 ```bash
 uv sync --extra dev --extra rerank    # Cross-encoder 重排序（第一次使用時會下載模型）
 uv sync --extra dev --extra crawl     # 爬取大量使用 JavaScript 的網站時，用無頭瀏覽器補抓
+uv sync --extra dev --extra ocr       # 把掃描版 PDF 頁面轉成圖片供 OCR 使用（需設定 OCR_ENABLED=true）
 uv run playwright install chromium    # 加了 crawl 之後執行一次
 ```
 
@@ -758,6 +805,10 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 
 在 SQLite 和 Postgres 之間切換不會搬移資料，要重新上傳檔案或重新爬取網站。
 
+API 與 worker 啟動時會自動套用資料庫 schema migration（Alembic，位於 `apps/api/src/db/migrations`），
+升級不需要手動步驟；在引入版本化 migration 之前建立的資料庫也會直接沿用。要修改 schema，先改 model，
+再到 `apps/api` 執行 `uv run alembic revision --autogenerate -m "..."`。
+
 ### 檢索調校
 
 檢索相關的預設值會隨專案演進而調整，因此不在這裡重複列出，目前的數值請見 `apps/api/src/config.py` 與
@@ -768,11 +819,19 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `RETRIEVAL_CANDIDATES` | 融合前從每個後端取回的候選數。越高召回越好，成本也越高。 |
 | `RETRIEVAL_TOP_K` | 重排序後交給模型的段落數。 |
 | `CONFIDENCE_THRESHOLD` | 拒答門檻的全域預設值，可在每個專案覆寫。 |
+| `QUERY_ROUTING_ENABLED` | 閒聊（打招呼、道謝、感嘆）不檢索也不記錄知識缺口，直接回覆。預設關閉，詳見[Agent 推理流程](#agent-推理流程)。 |
+| `QUERY_ROUTING_MODEL_CHECK` | 開啟路由時，對規則認不出的短訊息詢問聊天模型（每則一次小呼叫）。設為 `false` 則只用免費的規則。 |
+| `ADAPTIVE_RETRIEVAL_ENABLED` | 第一輪低於門檻時，先用模型改寫的查詢再檢索一次，再決定是否婉拒。預設關閉，詳見[Agent 推理流程](#agent-推理流程)。 |
+| `MAX_RETRIEVAL_ROUNDS` | 開啟自適應檢索時每個問題的檢索輪數上限，包含第一輪（預設 2，最多 3）。每多一輪要多一次小型模型呼叫、一次嵌入、一次搜尋，並把該輪新的候選段落對問題重排序、把仍與問題相關的段落對新查詢重排序。 |
 | `RERANK_ENABLED` | Cross-encoder 重排序。需要 `rerank` 選用功能，沒有安裝時會略過。 |
 | `RERANK_MODEL` | 重排序使用的 Cross-encoder（預設為多語模型）。 |
+| `RERANK_MIN_SCORE` | `0` 保留所有檢索到的段落。大於 `0` 時，重排序分數低於它的段落不會放進提示與引用，所以只用到一頁的答案只會引用那一頁，而不是整個 top-k。分數最高的段落一定保留，信心門檻仍照常決定要不要回答。沒有重排序時不起作用。 |
 | `RERANK_PROVIDER` | `local`（上面的 Cross-encoder），或用 `cohere`／`jina` 的託管重排序 API，搭配 `COHERE_API_KEY`／`JINA_API_KEY`。託管版不用額外安裝，但每次提問的候選段落都會送到該服務。 |
 | `RERANK_API_MODEL` | 託管重排序使用的模型，預設為 `rerank-v3.5`（Cohere）或 `jina-reranker-v2-base-multilingual`（Jina）。 |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | 建立索引時由 LLM 為每段寫一句定位說明。檢索更準，但每段都要呼叫一次模型。 |
+| `OCR_ENABLED` | 用能讀圖的聊天模型辨識沒有文字層的 PDF 頁面（掃描檔），每頁呼叫一次模型。預設關閉，需要 `ocr` extra。關閉時，整份都是掃描頁的 PDF 會失敗並說明原因。 |
+| `OCR_PROVIDER`、`OCR_MODEL` | OCR 使用的聊天供應商與模型，留空就沿用專案的聊天模型。模型必須能讀圖，掃描頁會傳給該供應商。 |
+| `OCR_MAX_PAGES` | 一份文件最多 OCR 幾頁（預設 `50`），超過就失敗，避免模型費用失控。 |
 | `DOCUMENT_STALENESS_DAYS` | 文件超過多久視為過時並降低權重。 |
 
 ### 伺服器、安全與登入
@@ -806,8 +865,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 
 ## 嵌入 Agent
 
-[Chrome 網頁問答原型](apps/extension/README.md)可在 Chrome 載入未封裝的擴充功能，
-讓讀者透過自己的 EmbAId 服務，針對目前開啟的網頁提問。
+想針對不屬於你的網站提問，請改用 [Chrome 網頁問答擴充功能](#chrome-網頁問答擴充功能)。
 
 儀表板的「嵌入設定」頁會幫你產生這段程式碼：
 
@@ -839,6 +897,24 @@ widget 啟動時會從 `GET /v1/widget-config` 讀取外觀與建議問題，所
 - 用 **https** 提供 API。https 的網頁無法載入 http 的 script，也無法呼叫 http 的 API。
 - 以 API 的公開網址設定 `NEXT_PUBLIC_API_URL` 再建置儀表板，產生的程式碼才會指向它，而不是 `localhost`。
 - 把金鑰的允許網域設成你的網站。任何網站都能連到 widget 的端點，但限定網域的金鑰從其他地方使用時會回傳 `403`。
+
+---
+
+## Chrome 網頁問答擴充功能
+
+Widget 適合用在你自己擁有的網站。Chrome 網頁問答擴充功能則是另一種情況：你想針對正在閱讀、
+但無法修改的網頁提問，例如課程平台或別人的文件網站。它會在目前分頁加一個提問面板，
+把該頁面的畫面文字送到你自己的 EmbAId API。不會在網站上安裝任何東西，也只有你看得到這個面板。
+
+| | Widget | 網頁問答擴充功能 |
+| --- | --- | --- |
+| 由誰安裝 | 網站擁有者，加在網站的 HTML 裡 | 你自己，裝在你的 Chrome |
+| 回答依據 | 專案的知識庫 | 你目前開啟的頁面文字 |
+| 金鑰 | 可公開金鑰（`pub_…`） | 「允許來源」留空的沙盒金鑰（`sbx_…`） |
+| 誰看得到 | 網站的所有訪客 | 只有你 |
+
+這個擴充功能是未封裝的原型，不需要建置。請依照[安裝說明](apps/extension/README.zh-TW.md)
+（[English](apps/extension/README.md)）在 Chrome 載入，並連接到你的 API。
 
 ---
 

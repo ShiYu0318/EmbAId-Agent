@@ -52,8 +52,6 @@ class AnalyticsPayload(BaseModel):
     thumbs_up: int
     thumbs_down: int
     satisfaction_rate: float | None
-    cache_hits: int
-    cache_hit_rate: float
     average_confidence: float | None
     prompt_tokens: int
     completion_tokens: int
@@ -132,6 +130,31 @@ def _totals(conversations: list[Conversation], messages: list[Message]) -> Perio
     )
 
 
+def _question_texts(messages: list[Message]) -> list[str]:
+    """Each visitor question as it was searched: a follow-up counts as its rewritten query.
+
+    The rewrite only runs on follow-ups ("那要準備哪些文件？"), so standalone questions keep
+    their own wording and repeated follow-ups about different topics stay apart.
+    """
+    ordered = sorted(messages, key=lambda message: (message.conversation_id, message.created_at))
+    texts: list[str] = []
+    for index, message in enumerate(ordered):
+        if message.role != "user":
+            continue
+        text = message.content.strip()
+        reply = ordered[index + 1] if index + 1 < len(ordered) else None
+        if (
+            reply is not None
+            and reply.role == "assistant"
+            and reply.conversation_id == message.conversation_id
+        ):
+            rewritten = (reply.retrieval_trace or {}).get("rewritten_query")
+            if isinstance(rewritten, str) and rewritten.strip():
+                text = rewritten.strip()
+        texts.append(text)
+    return texts
+
+
 def _histogram(values: list[float]) -> list[int]:
     buckets = [0] * CONFIDENCE_BUCKETS
     for value in values:
@@ -160,7 +183,6 @@ async def project_analytics(
     answers = [message for message in messages if message.role == "assistant"]
 
     refusals = sum(1 for message in answers if message.retrieval_trace.get("answered") is False)
-    cache_hits = sum(1 for message in answers if message.retrieval_trace.get("cache_hit") is True)
     thumbs_up = sum(1 for message in answers if message.feedback == "up")
     thumbs_down = sum(1 for message in answers if message.feedback == "down")
     rated = thumbs_up + thumbs_down
@@ -177,7 +199,7 @@ async def project_analytics(
         )
     )
 
-    counts = Counter(message.content.strip() for message in questions if message.content.strip())
+    counts = Counter(text for text in _question_texts(messages) if text)
 
     return AnalyticsPayload(
         project_id=project.id,
@@ -191,8 +213,6 @@ async def project_analytics(
         thumbs_up=thumbs_up,
         thumbs_down=thumbs_down,
         satisfaction_rate=_ratio(thumbs_up, rated) if rated else None,
-        cache_hits=cache_hits,
-        cache_hit_rate=_ratio(cache_hits, len(answers)),
         average_confidence=(round(sum(confidences) / len(confidences), 4) if confidences else None),
         prompt_tokens=sum(message.prompt_tokens for message in messages),
         completion_tokens=sum(message.completion_tokens for message in messages),

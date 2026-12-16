@@ -65,6 +65,8 @@ class SourcePayload(BaseModel):
     status: str
     last_run_at: datetime | None
     last_error: str | None
+    current_step: str | None = None
+    failed_step: str | None = None
     created_at: datetime
     progress: CrawlProgressPayload | None = None
 
@@ -79,6 +81,8 @@ def _payload(source: IngestionSource, progress: CrawlProgress | None = None) -> 
         status=source.status,
         last_run_at=source.last_run_at,
         last_error=source.last_error,
+        current_step=source.ingestion_step if source.status == "processing" else None,
+        failed_step=source.ingestion_step if source.status == "failed" else None,
         created_at=source.created_at,
         progress=CrawlProgressPayload.model_validate(progress) if progress else None,
     )
@@ -195,7 +199,7 @@ async def reindex_source(
                 IngestionSource.id == source_id,
                 IngestionSource.status.not_in({"pending", "processing"}),
             )
-            .values(status="pending", last_error=None)
+            .values(status="pending", last_error=None, ingestion_step=None, ingestion_deadline=None)
             .returning(IngestionSource.id)
         )
         if updated.scalar_one_or_none() is None:

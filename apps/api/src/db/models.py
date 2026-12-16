@@ -77,6 +77,10 @@ class Project(Base):
     widget_config: Mapped[dict[str, Any]] = mapped_column(default=dict)
     confidence_threshold: Mapped[float] = mapped_column(Float, default=0.35)
     staleness_days: Mapped[int] = mapped_column(Integer, default=180)
+    # Retrieval overrides; None follows the server's RETRIEVAL_* and RERANK_MIN_SCORE settings.
+    retrieval_candidates: Mapped[int | None] = mapped_column(Integer, default=None)
+    retrieval_top_k: Mapped[int | None] = mapped_column(Integer, default=None)
+    rerank_min_score: Mapped[float | None] = mapped_column(Float, default=None)
     created_at: Mapped[datetime] = _now_column()
 
     organization: Mapped[Organization] = relationship(back_populates="projects")
@@ -112,6 +116,10 @@ class IngestionSource(Base):
     status: Mapped[str] = mapped_column(String(20), default="pending")
     last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     last_error: Mapped[str | None] = mapped_column(Text, default=None)
+    ingestion_step: Mapped[str | None] = mapped_column(String(5), default=None)
+    ingestion_deadline: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
     created_at: Mapped[datetime] = _now_column()
 
 
@@ -158,6 +166,12 @@ class Document(Base):
     content_hash: Mapped[str | None] = mapped_column(String(64), default=None, index=True)
     status: Mapped[str] = mapped_column(String(20), default="pending")
     error: Mapped[str | None] = mapped_column(Text, default=None)
+    ingestion_step: Mapped[str | None] = mapped_column(String(5), default=None)
+    ingestion_deadline: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    # Opaque token of the job that claimed this document; the deadline only marks expiry.
+    ingestion_lease: Mapped[str | None] = mapped_column(String(32), default=None)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = _now_column()
@@ -261,22 +275,6 @@ class FlaggedQuestion(Base):
     status: Mapped[str] = mapped_column(String(20), default="open")
     created_at: Mapped[datetime] = _now_column()
     updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
-
-
-class SemanticCacheEntry(Base):
-    """Legacy records retained for upgrades and project deletion."""
-
-    __tablename__ = "semantic_cache"
-
-    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=ids.cache_entry_id)
-    project_id: Mapped[str] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), index=True
-    )
-    question: Mapped[str] = mapped_column(Text)
-    answer: Mapped[str] = mapped_column(Text)
-    citations: Mapped[dict[str, Any]] = mapped_column(default=dict)
-    hit_count: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = _now_column()
 
 
 class WebhookEndpoint(Base):

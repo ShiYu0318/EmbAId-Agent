@@ -1,6 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
+import { createTranslator } from "@/lib/i18n";
+
 import { formatSourceError } from "./crawl-error-messages";
 import { SourceStatus } from "./source-status";
 
@@ -25,6 +27,22 @@ describe("SourceStatus", () => {
 
     expect(screen.getByText("失敗")).toBeInTheDocument();
     expect(screen.getByText("網站拒絕存取（HTTP 403 Forbidden）。")).toBeInTheDocument();
+  });
+
+  it("renders a translated step alongside the error", () => {
+    render(
+      <SourceStatus
+        status="failed"
+        failedStep="embed"
+        lastError="Check the API key."
+        locale="zh-TW"
+        t={createTranslator("zh-TW")}
+      >
+        <span>失敗</span>
+      </SourceStatus>,
+    );
+    expect(screen.getByText("失敗步驟：產生嵌入向量")).toBeInTheDocument();
+    expect(screen.getByText("Check the API key.")).toBeInTheDocument();
   });
 
   it("hides the error message when status is not failed", () => {

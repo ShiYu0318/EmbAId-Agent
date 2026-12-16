@@ -5,6 +5,16 @@ import { STYLES } from "./styles";
 import type { Citation, DoneInfo, EmbedOptions, Transport, WidgetConfig } from "./types";
 
 const CONVERSATION_STORAGE_KEY = "embaid-conversation-id";
+// Enough to redraw a visit's conversation after a reload without growing sessionStorage forever.
+const MAX_STORED_EXCHANGES = 30;
+
+/** A finished question and answer, kept so a reload or a new page can draw it again. */
+interface StoredExchange {
+  question: string;
+  answer: string;
+  citations: Citation[];
+  messageId: string | null;
+}
 // Each reported stage stays on screen at least this long, so fast pipelines still read as steps.
 const MIN_STEP_MS = 320;
 const TYPING_DELAY_MS = 250;
@@ -114,6 +124,7 @@ export class ChatWidget {
     if (this.persist) {
       try {
         this.doc.defaultView?.sessionStorage.removeItem(this.conversationStorageKey());
+        this.doc.defaultView?.sessionStorage.removeItem(this.transcriptStorageKey());
       } catch {
         // storage unavailable: nothing to clear
       }
@@ -174,6 +185,57 @@ export class ChatWidget {
     return `${CONVERSATION_STORAGE_KEY}:${JSON.stringify(scope)}`;
   }
 
+  private transcriptStorageKey(): string {
+    return `${this.conversationStorageKey()}:transcript`;
+  }
+
+  private readTranscript(): StoredExchange[] {
+    if (!this.persist || !this.conversationId) return [];
+    try {
+      const raw = this.doc.defaultView?.sessionStorage.getItem(this.transcriptStorageKey());
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((item): item is StoredExchange =>
+          typeof item?.question === "string" && typeof item?.answer === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private storeExchange(exchange: StoredExchange): void {
+    if (!this.persist) return;
+    const transcript = [...this.readTranscript(), exchange].slice(-MAX_STORED_EXCHANGES);
+    try {
+      this.doc.defaultView?.sessionStorage.setItem(this.transcriptStorageKey(), JSON.stringify(transcript));
+    } catch {
+      // storage full or unavailable: the conversation still works, it just won't be redrawn
+    }
+  }
+
+  /** Draw the stored exchanges of the current conversation under the greeting. */
+  private replayTranscript(): void {
+    const transcript = this.readTranscript();
+    for (const exchange of transcript) {
+      const userRow = this.messageRow("user");
+      const question = this.el("div", "bubble");
+      question.textContent = exchange.question;
+      userRow.appendChild(question);
+      const answerRow = this.messageRow("assistant");
+      const answer = this.el("div", "bubble");
+      answer.appendChild(renderMarkdown(exchange.answer, this.doc));
+      answerRow.appendChild(answer);
+      this.log.append(userRow, answerRow);
+      this.renderCitations(answerRow, Array.isArray(exchange.citations) ? exchange.citations : []);
+      if (exchange.messageId) this.renderFeedback(answerRow, exchange.messageId);
+    }
+    if (transcript.length > 0) {
+      // Starters introduce a new conversation; this one is already under way.
+      this.remainingStarters = [];
+      this.showSuggestions([], "starter");
+    }
+  }
+
   private readStoredConversation(): string | null {
     try {
       return this.doc.defaultView?.sessionStorage.getItem(this.conversationStorageKey()) ?? null;
@@ -183,8 +245,11 @@ export class ChatWidget {
   }
 
   private storeConversation(id: string): void {
+    const previous = this.conversationId;
     this.conversationId = id;
     try {
+      // A new conversation (the stored one expired or was never there) starts a new transcript.
+      if (previous !== id) this.doc.defaultView?.sessionStorage.removeItem(this.transcriptStorageKey());
       this.doc.defaultView?.sessionStorage.setItem(this.conversationStorageKey(), id);
     } catch {
       return;
@@ -248,6 +313,7 @@ export class ChatWidget {
     this.shadow.appendChild(this.root);
 
     this.renderGreeting();
+    this.replayTranscript();
   }
 
   private buildHeader(): HTMLElement {
@@ -471,12 +537,6 @@ export class ChatWidget {
     switch (stage.name) {
       case "understand":
         return { label: this.t("stageUnderstand"), note: "", warn: false };
-      case "cache_hit":
-        return {
-          label: this.t("stageCacheHit"),
-          note: format(this.t(n("sources") === 1 ? "sourceCountOne" : "sourceCount"), { n: n("sources") }),
-          warn: false,
-        };
       case "search":
         return {
           label: this.t("stageSearch"),
@@ -487,6 +547,17 @@ export class ChatWidget {
         return { label: format(this.t(n("candidates") === 1 ? "stageRerankOne" : "stageRerank"), { n: n("candidates") }), note: "", warn: false };
       case "compose":
         return { label: format(this.t(n("sources") === 1 ? "stageComposeOne" : "stageCompose"), { n: n("sources") }), note: "", warn: false };
+      case "direct":
+        return { label: this.t("stageDirect"), note: "", warn: false };
+      case "retry":
+        return {
+          label: this.t("stageRetry"),
+          note: format(this.t("stageRetryDetail"), {
+            c: n("confidence").toFixed(2),
+            t: n("threshold").toFixed(2),
+          }),
+          warn: false,
+        };
       case "abstain":
         return {
           label: this.t("stageAbstain"),
@@ -656,6 +727,14 @@ export class ChatWidget {
       if (turn.messageId) this.renderFeedback(turn.container, turn.messageId);
     }
     const hasReply = Boolean(turn.received.trim());
+    if (hasReply && turn.done) {
+      this.storeExchange({
+        question: turn.question,
+        answer: turn.received,
+        citations: turn.citations,
+        messageId: turn.messageId,
+      });
+    }
     if (hasReply && turn.source !== "clarification") {
       this.remainingStarters = turn.source === "typed"
         ? []

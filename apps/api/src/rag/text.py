@@ -52,3 +52,18 @@ def tokenize(text: str) -> list[str]:
 
 def lexical_query(text: str) -> str:
     return " ".join(tokenize(text))
+
+
+def message_text(content: object) -> str:
+    """The text of a chat model message, whether it arrived as a string or as content blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") == "text":
+                parts.append(str(block.get("text", "")))
+        return "".join(parts)
+    return ""
