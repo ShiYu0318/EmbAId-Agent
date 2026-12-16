@@ -18,6 +18,7 @@ import {
   IconChart,
   IconChat,
   IconGap,
+  IconGrid,
   IconKey,
   IconLogOut,
   IconMenu,
@@ -31,8 +32,9 @@ import { CommandPalette, type Command } from "@/components/command-palette";
 import { DashboardBot } from "@/components/dashboard-bot";
 import { OnboardingBar } from "@/components/onboarding-bar";
 import { NEW_PROJECT_EVENT } from "@/components/page";
+import { ProjectSwitcher } from "@/components/project-switcher";
 import { ProjectWizard } from "@/components/project-wizard";
-import { IconButton, LoadingBlock, Select } from "@/components/ui";
+import { IconButton, LoadingBlock } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { LOCALES, useI18n } from "@/lib/i18n";
 import { isNavItemActive } from "@/lib/nav";
@@ -49,6 +51,7 @@ const NAV: { sectionKey: string; items: NavItem[] }[] = [
   {
     sectionKey: "nav.sectionMain",
     items: [
+      { href: "/projects", labelKey: "nav.projects", icon: <IconGrid size={17} /> },
       { href: "/", labelKey: "nav.overview", icon: <IconChart size={17} /> },
       { href: "/knowledge", labelKey: "nav.knowledge", icon: <IconBook size={17} /> },
     ],
@@ -283,32 +286,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             <span className="app-brand-sub">Agent</span>
           </div>
 
-          <div className="app-project-picker">
-            <Select
-              aria-label={t("project.picker")}
-              value={currentId ?? ""}
-              onChange={(e) => setCurrentId(e.target.value)}
-            >
-              {projects.length === 0 ? (
-                <option value="">{t("project.noProjects")}</option>
-              ) : (
-                projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))
-              )}
-            </Select>
-            <button
-              type="button"
-              className="app-project-new"
-              aria-label={t("project.newProject")}
-              title={t("project.newProject")}
-              onClick={() => setWizardOpen(true)}
-            >
-              +
-            </button>
-          </div>
+          <ProjectSwitcher onNew={() => setWizardOpen(true)} />
 
           <button type="button" className="app-search" onClick={() => setPaletteOpen(true)}>
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
