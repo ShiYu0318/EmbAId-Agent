@@ -104,7 +104,8 @@ async def test_chat_streams_answer_with_citations_and_trace(
 
     assert names[0] == "conversation"
     assert "token" in names
-    assert names[-1] == "done"
+    # Follow-up suggestions are the only event allowed after done.
+    assert names[names.index("done") + 1 :] in ([], ["follow_ups"])
     assert "citations" in names
     assert "trace" in names
 
@@ -129,6 +130,75 @@ async def test_chat_reports_thinking_stages_before_answering(
     assert stages == ["understand", "search", "rerank", "compose"]
     compose = [data for name, data in events if name == "status"][-1]
     assert compose["sources"] >= 1
+
+
+@pytest.fixture
+def follow_ups(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
+    calls: list[dict[str, object]] = []
+
+    async def fake(chat_model: object, **kwargs: object) -> list[str]:
+        calls.append(kwargs)
+        return ["退貨要多久退款？", "可以換貨嗎？"]
+
+    monkeypatch.setattr("src.api.routers.chat.suggest_follow_ups", fake)
+    return calls
+
+
+async def test_answer_is_followed_by_two_follow_up_suggestions(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,
+    stub_providers: FakeChatModel,
+    follow_ups: list[dict[str, object]],
+) -> None:
+    project_id, raw_key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+
+    response = await authed_client.post(
+        "/v1/chat", json={"message": "請問退貨政策是什麼？"}, headers={"X-API-Key": raw_key}
+    )
+    events = parse_sse(response.text)
+    names = [name for name, _ in events]
+
+    assert names[-2:] == ["done", "follow_ups"]
+    assert dict(events)["follow_ups"]["items"] == ["退貨要多久退款？", "可以換貨嗎？"]
+    assert follow_ups[0]["question"] == "請問退貨政策是什麼？"
+    assert follow_ups[0]["passages"]
+
+
+async def test_refusal_gets_no_follow_up_suggestions(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,
+    stub_providers: FakeChatModel,
+    follow_ups: list[dict[str, object]],
+) -> None:
+    _, raw_key = await _project_with_key(authed_client)
+    backend.vector_results = []
+    backend.lexical_results = []
+
+    response = await authed_client.post(
+        "/v1/chat", json={"message": "這個問題知識庫沒有答案"}, headers={"X-API-Key": raw_key}
+    )
+
+    assert "follow_ups" not in dict(parse_sse(response.text))
+    assert follow_ups == []
+
+
+async def test_clarification_options_get_no_follow_up_suggestions(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,
+    stub_providers: FakeChatModel,
+    follow_ups: list[dict[str, object]],
+) -> None:
+    project_id, raw_key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+    stub_providers.reply = "請問你是哪一種？\n[[options: 一般會員 | 企業客戶]]"
+
+    response = await authed_client.post(
+        "/v1/chat", json={"message": "可以延長保固嗎？"}, headers={"X-API-Key": raw_key}
+    )
+
+    assert "follow_ups" not in dict(parse_sse(response.text))
+    assert follow_ups == []
 
 
 async def test_low_confidence_reports_abstain_stage(
