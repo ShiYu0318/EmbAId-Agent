@@ -80,6 +80,24 @@ _CONTEXT_REFERENCE = re.compile(
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 
 
+# A follow-up that drops its subject ("在哪間教室？", "who do I send it to?") names no
+# reference word, but is short. With history, such a message is rewritten too; a question
+# that already stands on its own comes back verbatim from the rewrite.
+SHORT_FOLLOWUP_CJK_CHARS = 10
+SHORT_FOLLOWUP_WORDS = 6
+
+
+def needs_rewrite(question: str, history: Sequence[ChatTurn]) -> bool:
+    if not any(turn.role == "user" for turn in history):
+        return False
+    if _CONTEXT_REFERENCE.search(question):
+        return True
+    cjk = len(_CJK.findall(question))
+    if cjk:
+        return cjk <= SHORT_FOLLOWUP_CJK_CHARS
+    return len(question.split()) <= SHORT_FOLLOWUP_WORDS
+
+
 def _switched_away_from_cjk(original: str, candidate: str) -> bool:
     return bool(_CJK.search(original)) and not _CJK.search(candidate)
 
@@ -111,7 +129,7 @@ async def rewrite_query(
     question: str,
     history: Sequence[ChatTurn],
 ) -> str:
-    if not history or not _CONTEXT_REFERENCE.search(question):
+    if not needs_rewrite(question, history):
         return question
 
     prompt = (

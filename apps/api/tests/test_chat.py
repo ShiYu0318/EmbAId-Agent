@@ -660,6 +660,31 @@ async def test_chinese_followups_are_rewritten_in_chinese(
     assert len(model.prompts) == 1
 
 
+@pytest.mark.parametrize(
+    ("question", "rewritten"),
+    [
+        # Follow-ups that drop their subject name no reference word but are short.
+        ("在哪間教室？", True),
+        ("申請資料要交給誰？", True),
+        ("他的實驗室在哪裡？", True),
+        ("Which room?", True),
+        # A full question stands on its own and is searched as asked.
+        ("博士班資格考的報名期限到什麼時候？", False),
+        ("Which room is the PhD qualifying exam held in?", False),
+    ],
+)
+def test_short_followups_without_reference_words_are_rewritten(
+    question: str, rewritten: bool
+) -> None:
+    from src.rag.rewrite import needs_rewrite
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="博士班資格考什麼時候考？")]
+
+    assert needs_rewrite(question, history) is rewritten
+    assert needs_rewrite(question, []) is False
+
+
 async def test_unusable_rewrite_falls_back_to_the_last_standalone_question() -> None:
     from src.rag.rewrite import rewrite_query
     from src.rag.types import ChatTurn
