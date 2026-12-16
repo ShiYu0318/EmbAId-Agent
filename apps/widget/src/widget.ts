@@ -5,6 +5,9 @@ import { renderMarkdown } from "./markdown";
 import { STYLES } from "./styles";
 import type { Citation, DoneInfo, EmbedOptions, Transport, WidgetConfig } from "./types";
 
+/** Dispatched on the document to open a floating widget from outside, e.g. the extension. */
+export const OPEN_EVENT = "embaid:open";
+
 const CONVERSATION_STORAGE_KEY = "embaid-conversation-id";
 const PANEL_SIZE_STORAGE_KEY = "embaid-panel-size";
 const RESIZE_STEP = 20;
@@ -120,6 +123,9 @@ export class ChatWidget {
     );
     this.render();
     target.appendChild(this.host);
+    // The EmbAId browser extension cannot reach into the closed shadow root, so it asks
+    // a site's own widget to open with this event instead.
+    if (!this.inline) this.doc.addEventListener(OPEN_EVENT, this.onOpenRequest);
   }
 
   /** Apply new settings in place (the conversation starts over). */
@@ -143,6 +149,7 @@ export class ChatWidget {
   }
 
   destroy(): void {
+    this.doc.removeEventListener(OPEN_EVENT, this.onOpenRequest);
     this.generation += 1;
     this.cancelActiveTurn();
     this.host.remove();
@@ -166,6 +173,8 @@ export class ChatWidget {
     this.input.value = question;
     await this.submit();
   }
+
+  private readonly onOpenRequest = (): void => this.openPanel();
 
   /** Open the floating chat from a host control. */
   openPanel(): void {

@@ -1,5 +1,5 @@
 import { gzipSync } from "node:zlib";
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import * as esbuild from "esbuild";
 
 const watch = process.argv.includes("--watch");
@@ -29,4 +29,7 @@ if (watch) {
   const bytes = readFileSync(options.outfile);
   const kb = (n) => `${(n / 1024).toFixed(1)} kB`;
   console.log(`${options.outfile}  ${kb(bytes.length)} raw  ${kb(gzipSync(bytes).length)} gzip`);
+  // The browser extension injects this same bundle on sites without their own widget.
+  mkdirSync("../extension/vendor", { recursive: true });
+  copyFileSync(options.outfile, "../extension/vendor/widget.js");
 }

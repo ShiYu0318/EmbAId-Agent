@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EmbedOptions, StreamHandlers, Transport } from "./types";
-import { ChatWidget } from "./widget";
+import { ChatWidget, OPEN_EVENT } from "./widget";
 
 const done = { answered: true, confidence: null, flagged: false };
 const starters = ["Who wrote this?", "How do I get started?", "Where is the SDK?"];
@@ -141,6 +141,21 @@ describe("conversation starter questions", () => {
     widget.openPanel();
     expect(root.querySelector(".panel")?.getAttribute("data-open")).toBe("true");
     expect(root.querySelector(".launcher")?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("opens when the extension asks on the document, until it is destroyed", async () => {
+    const { widget, root } = await mount(async () => undefined, { mode: "floating" });
+    document.dispatchEvent(new Event(OPEN_EVENT));
+    expect(root.querySelector(".panel")?.getAttribute("data-open")).toBe("true");
+
+    const inline = await mount(async () => undefined, { mode: "inline" });
+    expect(() => document.dispatchEvent(new Event(OPEN_EVENT))).not.toThrow();
+    inline.widget.destroy();
+
+    widget.destroy();
+    root.querySelector(".panel")?.setAttribute("data-open", "false");
+    document.dispatchEvent(new Event(OPEN_EVENT));
+    expect(root.querySelector(".panel")?.getAttribute("data-open")).toBe("false");
   });
 });
 
