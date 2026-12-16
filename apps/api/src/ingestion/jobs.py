@@ -7,11 +7,13 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
 from ..db.models import (
+    CrawlIndexJob,
+    CrawlProgress,
     Document,
     DocumentChunk,
     IngestionSource,
@@ -109,7 +111,7 @@ async def ingest_document(
         return outcome
     finally:
         if not duplicate:
-            await _document_done(crawl_run_id, document_id, indexed)
+            await _document_done(ctx, crawl_run_id, document_id, indexed)
 
 
 async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -> dict[str, Any]:
@@ -459,7 +461,6 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 document_ids = await _store_crawled_pages(
                     ctx, session, project_id, source_id, pages
                 )
-                await _prune_missing_pages(ctx, session, project_id, source_id, document_ids)
                 await crawl_progress.start_indexing(session, source_id, run_id, document_ids)
     except asyncio.CancelledError:
         await crawl_progress.fail(run_id, "The crawl stopped before it could finish.")
@@ -482,7 +483,7 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 logger.info(
                     "Crawl page %s could not be dispatched (%s)", document_id, type(exc).__name__
                 )
-                await _document_done(run_id, document_id, False, dispatch_failed=True)
+                await _document_done(ctx, run_id, document_id, False, dispatch_failed=True)
     except asyncio.CancelledError:
         await crawl_progress.fail(run_id, "The crawl stopped before it could finish.")
         raise
@@ -517,33 +518,61 @@ async def _store_crawled_pages(
 
 
 async def _prune_missing_pages(
-    ctx: dict[str, Any],
-    session: AsyncSession,
-    project_id: str,
-    source_id: str,
-    kept: list[str],
+    ctx: dict[str, Any], project_id: str, source_id: str, run_id: str
 ) -> None:
-    """Drop this source's pages the latest crawl did not find: taken down, or now out of scope.
-
-    Runs only after a crawl that found readable pages, so a site that is briefly down keeps
-    its knowledge base.
-    """
-    stale = (
-        await session.scalars(
-            select(Document.id).where(
+    """Retire missing pages only after a complete discovery and successful indexing."""
+    async with session_scope() as session:
+        # Acquire the same lock as recovery before inspecting the run. A retry
+        # replaces the progress row and receipts, invalidating this cleanup.
+        current = await session.scalar(
+            update(CrawlProgress)
+            .where(
+                CrawlProgress.source_id == source_id,
+                CrawlProgress.run_id == run_id,
+                CrawlProgress.phase == "finished",
+                CrawlProgress.pages_failed == 0,
+                CrawlProgress.page_error.is_(None),
+                CrawlProgress.pages_fetched == CrawlProgress.documents_total,
+                CrawlProgress.documents_total > 0,
+                CrawlProgress.documents_indexed == CrawlProgress.documents_total,
+                CrawlProgress.documents_failed == 0,
+            )
+            .values(phase=CrawlProgress.phase)
+            .returning(CrawlProgress.documents_total)
+        )
+        if current is None:
+            return
+        kept = select(CrawlIndexJob.document_id).where(
+            CrawlIndexJob.run_id == run_id,
+            CrawlIndexJob.source_id == source_id,
+            CrawlIndexJob.completed.is_(True),
+        )
+        ready = await session.scalar(
+            select(func.count(Document.id)).where(
                 Document.project_id == project_id,
                 Document.source_id == source_id,
-                Document.id.not_in(kept),
+                Document.status == "ready",
+                Document.id.in_(kept),
             )
         )
-    ).all()
-    if not stale:
-        return
-    backend = runtime.search_backend(ctx)
-    for document_id in stale:
-        await backend.delete_document(project_id, document_id)
-    await session.execute(delete(DocumentChunk).where(DocumentChunk.document_id.in_(stale)))
-    await session.execute(delete(Document).where(Document.id.in_(stale)))
+        if ready != current:
+            return
+        stale = (
+            await session.scalars(
+                select(Document.id).where(
+                    Document.project_id == project_id,
+                    Document.source_id == source_id,
+                    Document.id.not_in(kept),
+                )
+            )
+        ).all()
+        if not stale:
+            return
+        backend = runtime.search_backend(ctx)
+        for document_id in stale:
+            await backend.delete_document(project_id, document_id)
+        await session.execute(delete(DocumentChunk).where(DocumentChunk.document_id.in_(stale)))
+        await session.execute(delete(Document).where(Document.id.in_(stale)))
     logger.info("Crawl %s removed %d pages no longer on the site", source_id, len(stale))
 
 
@@ -708,13 +737,22 @@ async def deliver_webhook(ctx: dict[str, Any], delivery_id: str) -> dict[str, An
 
 
 async def _document_done(
-    run_id: str, document_id: str, indexed: bool, *, dispatch_failed: bool = False
+    ctx: dict[str, Any],
+    run_id: str,
+    document_id: str,
+    indexed: bool,
+    *,
+    dispatch_failed: bool = False,
 ) -> None:
     finished = await crawl_progress.document_done(
         run_id, document_id, indexed, dispatch_failed=dispatch_failed
     )
     if finished is not None:
         project_id, source_id = finished
+        try:
+            await _prune_missing_pages(ctx, project_id, source_id, run_id)
+        except Exception:
+            logger.warning("could not prune stale pages for %s", source_id, exc_info=True)
         try:
             await dispatch_starter_questions(project_id, source_id)
         except Exception:
