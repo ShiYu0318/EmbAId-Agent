@@ -492,16 +492,21 @@ export const STYLES = `
 
 /* ---------- citations & feedback ---------- */
 
+/* Fill the message column instead of sizing to the chips: a nowrap title would otherwise set
+   the row's min-content width and push long chips past the panel edge. */
 .citations {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 4px;
+  justify-self: stretch;
+  min-width: 0;
 }
 .citation {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   max-width: 100%;
   padding: 4px 10px 4px 6px;
   border-radius: 9px;
