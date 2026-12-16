@@ -226,7 +226,7 @@ const en: LocaleMessages = {
     viewAll: "All projects",
     noMatch: "No matching projects",
     noMatchHint: "Try another keyword or clear the search.",
-    active: "Active",
+    active: "Receiving conversations",
     quiet: "No conversations yet",
     conversations: " conversations ({days} days)",
     refusalRate: " refusal rate",
