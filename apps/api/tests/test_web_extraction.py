@@ -72,3 +72,28 @@ async def test_owned_client_closed_on_failure(monkeypatch: pytest.MonkeyPatch) -
 @pytest.mark.parametrize("tag", ["html", "body"])
 def test_hidden_document_does_not_become_evidence(tag: str) -> None:
     assert web.extract_readable(f"<{tag} hidden>private</{tag}>").text == ""
+
+
+def test_site_specific_extraction_preserves_links_and_fallback(monkeypatch):
+    pytest.importorskip("scrapling")
+    monkeypatch.setattr(web.get_settings(), "crawl_content_selectors", {"example.org": ".notice"})
+    html = """<title>招生</title><nav><a href="/next">繼續</a></nav>
+        <main>一般資訊<div class="notice">簡章<span hidden>密</span></div>
+        <div class="notice">名額</div></main>"""
+    page = web.extract_readable(html, HOME)
+    assert page.text.split() == ["簡章", "名額"]
+    assert page.title == "招生"
+    assert page.links == [HOME + "/next"]
+    assert "一般資訊" in web.extract_readable(html, "https://other.example.org").text
+    assert "一般資訊" in web.extract_readable(html.replace("notice", "old"), HOME).text
+
+
+def test_selector_configuration(monkeypatch):
+    pytest.importorskip("scrapling")
+    from src.config import Settings
+
+    monkeypatch.setenv("CRAWL_CONTENT_SELECTORS", '{"Example.org":".notice"}')
+    assert Settings().crawl_content_selectors == {"example.org": ".notice"}
+    monkeypatch.setenv("CRAWL_CONTENT_SELECTORS", '{"Example.org":"["}')
+    with pytest.raises(ValueError, match="Invalid content selector"):
+        Settings()

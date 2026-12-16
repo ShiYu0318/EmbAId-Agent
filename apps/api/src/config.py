@@ -133,6 +133,27 @@ class Settings(BaseSettings):
     # targets. Enable only when the knowledge base lives on a trusted intranet.
     allow_private_network_targets: bool = False
     crawl_max_response_bytes: int = 5_000_000
+    crawl_content_selectors: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("crawl_content_selectors")
+    @classmethod
+    def _validate_selectors(cls, rules: dict[str, str]) -> dict[str, str]:
+        if not rules:
+            return {}
+        try:
+            from cssselect import SelectorError
+            from scrapling import Selector
+        except ImportError as exc:
+            raise ValueError("CRAWL_CONTENT_SELECTORS requires uv sync --extra scrapling") from exc
+        probe = Selector("<main>sample</main>")
+        for host, css in rules.items():
+            if not host.strip() or not css.strip() or "::" in css:
+                raise ValueError("Expected a hostname and an element selector")
+            try:
+                probe.css(css)
+            except (SelectorError, ValueError) as exc:
+                raise ValueError(f"Invalid content selector for {host}") from exc
+        return {host.strip().lower(): css for host, css in rules.items()}
 
     google_client_id: str | None = None
     google_client_secret: str | None = None

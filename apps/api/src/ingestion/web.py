@@ -203,6 +203,17 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
     if not title:
         title = doc.xpath("normalize-space((//h1)[1])")
 
+    # Only the cleaned DOM crosses into Scrapling. Transport, robots and link
+    # discovery stay identical even if a site's configured selector stops matching.
+    rules = get_settings().crawl_content_selectors
+    if rules and (css := rules.get(urlsplit(url).hostname or "")):
+        from scrapling import Selector
+
+        selected = Selector(root=doc).css(css)
+        body = _collapse("\n".join(node.get_all_text(strip=True) for node in selected))
+        if body:
+            return FetchedPage(url, title or url or "Untitled", body, list(links))
+
     roots = doc.xpath("//main[not(ancestor::main)]") or doc.xpath(
         "//article[not(ancestor::article)]"
     )

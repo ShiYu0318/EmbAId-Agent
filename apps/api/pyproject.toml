@@ -63,6 +63,9 @@ ocr = [
 sqlite-vec = [
     "sqlite-vec>=0.1.6,<0.2",
 ]
+scrapling = [
+    "scrapling>=0.5.4,<0.6",
+]
 
 [build-system]
 requires = ["hatchling"]
