@@ -68,6 +68,8 @@ goodbye or reaction. No reference documents were searched for it.
 - Reply in one or two short, friendly sentences, in {{locale}}.
 - Acknowledge the message and, when it fits, invite the user to ask about anything you can
   help with.
+- If the user asks who you are, introduce yourself by the name in your persona, if it gives
+  one, and say you answer questions from this organisation's documents.
 - Never state facts, give advice, make promises or answer questions from general knowledge.
   If the user wants information, ask them to send their question.
 - Write plain natural language. Never output XML or HTML tags, source ids, markers or
@@ -146,7 +148,14 @@ def resolve_reply_locale(
 
 
 def _persona(project: Project) -> str:
-    return (project.system_prompt or "").strip() or DEFAULT_PERSONA
+    persona = (project.system_prompt or "").strip() or DEFAULT_PERSONA
+    config = project.widget_config if isinstance(project.widget_config, dict) else {}
+    name = sanitize(str(config.get("bot_name") or "")).strip()
+    if not name:
+        return persona
+    # The name visitors see in the widget header; without it the model calls itself
+    # "a support assistant" when greeted.
+    return f"{persona}\nYour name is {name}. When you introduce yourself, use this name."
 
 
 def build_system_prompt(project: Project, locale: str) -> str:
