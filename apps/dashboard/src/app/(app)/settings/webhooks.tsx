@@ -166,7 +166,7 @@ function WebhookRow({ hook, onRemoved }: { hook: Webhook; onRemoved: () => void 
                             <td><Badge tone={deliveryTone[state]}>{t(deliveryLabels[state])}</Badge></td>
                             <td>{delivery.status_code ?? "—"}</td>
                             <td>{delivery.attempts}</td>
-                            <td><time dateTime={delivery.created_at}>{formatDateTime(delivery.created_at, locale)}</time></td>
+                            <td><time dateTime={delivery.created_at}>{formatDateTime(delivery.created_at)}</time></td>
                           </tr>
                         );
                       })}

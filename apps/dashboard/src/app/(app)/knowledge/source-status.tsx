@@ -1,9 +1,11 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
+
+import { IconChevronDown } from "@/components/icons";
 
 import type { IngestionStep } from "@/lib/api/types";
-import type { Locale, TranslateFn } from "@/lib/i18n";
+import { createTranslator, type Locale, type TranslateFn } from "@/lib/i18n";
 
 import { formatSourceError } from "./crawl-error-messages";
 import styles from "./source-status.module.css";
@@ -45,8 +47,31 @@ export function SourceStatus({
         </p>
       )}
       {status === "failed" && lastError ? (
-        <p className={styles.error}>{formatSourceError(lastError, locale)}</p>
+        <FailureDetail reason={formatSourceError(lastError, locale)} t={t ?? createTranslator(locale)} />
       ) : null}
     </div>
+  );
+}
+
+// A failure reason can run to several lines; folded, it keeps the table row one line tall.
+function FailureDetail({ reason, t }: { reason: string; t: TranslateFn }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <>
+      <button
+        type="button"
+        className={styles.detailToggle}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {t(open ? "knowledge.hideErrorDetail" : "knowledge.showErrorDetail")}
+        <IconChevronDown size={14} aria-hidden="true" />
+      </button>
+      <div id={id} className={styles.detail} data-open={open}>
+        <div>{open && <p className={styles.error}>{reason}</p>}</div>
+      </div>
+    </>
   );
 }

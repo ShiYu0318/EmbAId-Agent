@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04, macos-latest, windows-latest]
         python-version: ["3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
@@ -27,6 +27,17 @@ jobs:
           enable-cache: true
           cache-dependency-glob: tools/setup_cli/uv.lock
       - run: uv sync --project tools/setup_cli --locked --python ${{ matrix.python-version }}
+      - name: Verify the supported Ubuntu profile on the runner
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          uv run --project tools/setup_cli --no-sync python -B - <<'PY'
+          from setup_cli.platforms import get_platform_adapter
+
+          platform, result = get_platform_adapter().identify()
+          assert platform["distribution"] == "ubuntu", platform
+          assert platform["distribution_version"] == "24.04", platform
+          assert platform["supported"] and result.status == "PASS", result
+          PY
       - run: uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s tools/setup_cli/tests -v
 
   api:

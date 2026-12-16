@@ -192,6 +192,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
             query: t("widget.previewSampleQuery"),
             answer: t("widget.previewSampleAnswer"),
             source: t("widget.previewSampleSource"),
+            followUps: [t("widget.previewSampleFollowUp1"), t("widget.previewSampleFollowUp2")],
           }),
         },
     () => previewRef.current,
@@ -224,7 +225,11 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
       bot_name: tpl.bot_name,
       greeting: tpl.greeting,
       persona: tpl.persona,
-      suggested_questions: [...tpl.suggested_questions],
+      // Starter questions already in the list were written from this site; a generic
+      // template set only fills an empty list.
+      suggested_questions: prev.suggested_questions.some((q) => q.trim())
+        ? prev.suggested_questions
+        : [...tpl.suggested_questions],
     }));
     setAppliedSystemPrompt(tpl.system_prompt);
     setTemplateKey(tpl.key);

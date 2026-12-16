@@ -957,14 +957,14 @@ def _api_dependencies(
     script = (
         _API_VENV_IDENTITY_CODE
         + f"""
-import importlib.machinery, json
+import importlib.machinery, json, site
 if not identity_valid:
     print(json.dumps({{"venv_valid": False, "missing": []}}))
     sys.exit(2)
 paths = json.loads(sys.argv[3])
-version = f"python{{sys.version_info.major}}.{{sys.version_info.minor}}"
-paths = [p for p in paths if pathlib.Path(p).parent.name == version or
-         (sys.platform == "win32" and pathlib.Path(p).parent.name.lower() == "lib")]
+# Ask for the venv's site layout explicitly. Python 3.13 with -S keeps the base prefix.
+runtime_paths = {{pathlib.Path(p).resolve() for p in site.getsitepackages([str(venv)])}}
+paths = [p for p in paths if pathlib.Path(p).resolve() in runtime_paths]
 names = {names!r}
 missing = [n for n in names if importlib.machinery.PathFinder.find_spec(n, paths) is None]
 print(json.dumps({{"venv_valid": True, "missing": missing}}))

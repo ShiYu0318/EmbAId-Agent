@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Button, Field, InlineNotice, Input, Select, Textarea } from "@/components/ui";
 import type { ChatProvider, EmbeddingProvider, Project, ProjectUpdateBody } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/context";
+import { formatDateTime } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import type { TranslateFn } from "@/lib/i18n";
 import { useProjects } from "@/lib/project-context";
@@ -57,7 +58,7 @@ export function GeneralSection({ project, t }: SectionProps) {
   const [locale, setLocale] = useState(project.default_locale);
   const { state, save } = useProjectSave(project, t);
   const dirty = name.trim() !== project.name || locale !== project.default_locale;
-  const created = new Date(project.created_at).toLocaleString();
+  const created = formatDateTime(project.created_at);
 
   return (
     <SettingsCard

@@ -1834,7 +1834,7 @@ class DependencyTests(unittest.TestCase):
         self.assertIn("-B", command)
         self.assertEqual(json.loads(command[-1]), [str(site_packages)])
         probe = command[command.index("-c") + 1]
-        self.assertIn('sys.platform == "win32"', probe)
+        self.assertIn("site.getsitepackages([str(venv)])", probe)
 
     @unittest.skipUnless(
         sys.platform == "win32", "runs real Windows venv python.exe dependency probe"
@@ -2121,13 +2121,9 @@ class DependencyTests(unittest.TestCase):
         self.assertEqual(DoctorReport(info, checks).exit_code, 0)
 
     @unittest.skipUnless(os.name == "posix", "tests Linux lib/lib64 site-packages layouts")
-    def test_linux_api_probe_supports_separate_lib64_and_deduplicates_lib64_symlink(
-        self,
-    ):
+    def test_api_probe_deduplicates_lib64_symlink(self):
         version = f"python{sys.version_info.major}.{sys.version_info.minor}"
-        stale = "python3.9" if version != "python3.9" else "python3.8"
 
-        # Case 1: lib64 -> lib symlink must not produce duplicate site-packages entries.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             _api_venv_layout(root)
@@ -2149,8 +2145,12 @@ class DependencyTests(unittest.TestCase):
             passed_paths = json.loads(run.call_args.args[0][-1])
             self.assertEqual(passed_paths, [str(site_packages)])
 
-        # Case 2: separate lib and lib64 directories both matching current Python version pass,
-        # while stale Python version in lib64 is rejected.
+    @unittest.skipUnless(
+        os.name == "posix" and sys.platlibdir == "lib",
+        "requires an interpreter that only uses lib for Unix site-packages",
+    )
+    def test_api_probe_ignores_lib64_when_interpreter_only_searches_lib(self):
+        version = f"python{sys.version_info.major}.{sys.version_info.minor}"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             _api_venv_layout(root)
@@ -2162,14 +2162,14 @@ class DependencyTests(unittest.TestCase):
             lib_site.mkdir(parents=True)
             for name in ("fastapi", "uvicorn", "pydantic", "sqlalchemy"):
                 (lib_site / name).mkdir()
-            stale_lib64 = venv / "lib64" / stale / "site-packages"
-            stale_lib64.mkdir(parents=True)
-            (stale_lib64 / "faiss").mkdir()
-            self.assertEqual(_api_dependencies(root).status, Status.FAIL)
-
             matching_lib64 = venv / "lib64" / version / "site-packages"
             matching_lib64.mkdir(parents=True)
             (matching_lib64 / "faiss").mkdir()
+            missing = _api_dependencies(root)
+            self.assertEqual(missing.status, Status.FAIL)
+            self.assertEqual(missing.message_key, "dependencies.api.incomplete")
+
+            (matching_lib64 / "faiss").rename(lib_site / "faiss")
             complete = _api_dependencies(root)
             self.assertEqual(complete.status, Status.PASS)
             self.assertEqual(DoctorReport({}, [complete]).exit_code, 0)

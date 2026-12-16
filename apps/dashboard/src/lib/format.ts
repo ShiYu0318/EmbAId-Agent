@@ -6,28 +6,25 @@ export function parseTimestamp(value: string): Date {
   return new Date(zoned ? value : `${value}Z`);
 }
 
-export function formatDate(value: string | null, locale: Locale): string {
-  if (!value) return "—";
+const pad = (value: number) => String(value).padStart(2, "0");
+
+function validDate(value: string | null): Date | null {
+  if (!value) return null;
   const date = parseTimestamp(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat(locale, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  }).format(date);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
-export function formatDateTime(value: string | null, locale: Locale): string {
-  if (!value) return "—";
-  const date = parseTimestamp(value);
-  if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat(locale, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
+// One unambiguous format in every locale: 2026/12/17, 24-hour clock, local time.
+export function formatDate(value: string | null): string {
+  const date = validDate(value);
+  if (!date) return "—";
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
+}
+
+export function formatDateTime(value: string | null): string {
+  const date = validDate(value);
+  if (!date) return "—";
+  return `${formatDate(value)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export function formatRelative(value: string | null, locale: Locale, justNow: string): string {

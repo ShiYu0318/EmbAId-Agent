@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 
 from ..config import get_settings
+from .text import with_title
 from .timing import elapsed_ms
 from .types import RetrievalTrace, RetrievedChunk
 
@@ -147,6 +148,10 @@ async def _hosted_scores(provider: str, query: str, documents: list[str]) -> lis
     return scores
 
 
+def _passage(chunk: RetrievedChunk) -> str:
+    return with_title(chunk.document_title, chunk.content)
+
+
 async def rerank(
     query: str,
     chunks: list[RetrievedChunk],
@@ -161,14 +166,14 @@ async def rerank(
     started = time.perf_counter()
     provider = get_settings().rerank_provider
     if provider in HOSTED_RERANKERS:
-        scores = await _hosted_scores(provider, query, [chunk.content for chunk in chunks])
+        scores = await _hosted_scores(provider, query, [_passage(chunk) for chunk in chunks])
         if scores is None:
             return chunks
     else:
         encoder = await asyncio.to_thread(_load_encoder, model_name)
         if encoder is None:
             return chunks
-        pairs = [(query, chunk.content) for chunk in chunks]
+        pairs = [(query, _passage(chunk)) for chunk in chunks]
         try:
             raw_scores = await asyncio.to_thread(encoder.predict, pairs)
         except Exception as exc:

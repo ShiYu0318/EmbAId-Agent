@@ -138,9 +138,9 @@ outside this diagnostic subset. Secret values are never included in results.
 
 Frontend dependency checks resolve representative local workspace packages without installing
 anything. API dependency checks use `PathFinder` against the existing API virtual environment and
-restrict Unix package discovery to the selected interpreter's Python major/minor `site-packages`
-under `lib` / `lib64` (deduplicating `lib64 -> lib` symlinks), or the Windows venv
-`Lib/site-packages` directory. They do not import package code, evaluate `.pth`
+restrict discovery to the venv `site-packages` directories the selected interpreter uses by default.
+That layout can include `lib` / `lib64` on Unix or `Lib/site-packages` on Windows. Symlinked
+directories are deduplicated. The checks do not import package code, evaluate `.pth`
 files, or prove transitive/runtime compatibility. They report missing dependencies only after a
 completed probe confirms them; probe execution failures are reported as errors. The
 Ollama URL must be HTTP(S) loopback; proxy use and redirects are disabled. Ollama tags confirm only
@@ -827,9 +827,9 @@ API 專屬型別驗證及其他設定不在此診斷子集；
 敏感設定值不會加入診斷結果。
 
 前端依賴檢查只解析代表性的本機 workspace 套件，不安裝依賴。API 依賴檢查以 `PathFinder` 在既有
-API 虛擬環境中查找套件；Unix 僅搜尋所選解譯器相同 Python 主次版本於 `lib` / `lib64` 下的
-`site-packages`（並自動去除 `lib64 -> lib` 符號連結重複項目），Windows 使用
-venv 的 `Lib/site-packages`。它不匯入套件程式碼、不執行 `.pth` 檔，也不保證轉接依賴或執行階段相容性。
+API 虛擬環境中查找套件，只搜尋所選解譯器預設使用的 venv `site-packages` 目錄。
+Unix 可使用 `lib` / `lib64`，Windows 使用 `Lib/site-packages`，並去除符號連結的重複目錄。
+它不匯入套件程式碼、不執行 `.pth` 檔，也不保證轉接依賴或執行階段相容性。
 只有探測正常完成並確認套件缺失時才回報依賴缺失；探測執行失敗會回報錯誤。
 Ollama URL 僅接受 HTTP(S) loopback，停用 proxy 並拒絕 redirect。模型檢查只比對 Ollama tags 的正規化
 模型名稱與 tag。`/health` 僅代表存活狀態；服務檢查不代表應用程式完整就緒。

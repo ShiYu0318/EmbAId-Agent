@@ -110,7 +110,7 @@ function List({ projectId, initialQuery }: { projectId: string; initialQuery: st
                       </Badge>
                     </td>
                     <td>{conversation.message_count}</td>
-                    <td>{formatDateTime(conversation.started_at, locale)}</td>
+                    <td>{formatDateTime(conversation.started_at)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -160,7 +160,7 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
                   <strong>{t("conversations." + (
                     message.role === "assistant" || message.role === "user" ? message.role : "system"
                   ))}</strong>
-                  <time dateTime={message.created_at}>{formatDateTime(message.created_at, locale)}</time>
+                  <time dateTime={message.created_at}>{formatDateTime(message.created_at)}</time>
                   {message.role === "assistant" && (
                     <Link className={styles.link} href={conversationTraceHref(message.id, data.id, query)}>
                       {t("conversations.viewTrace")}
