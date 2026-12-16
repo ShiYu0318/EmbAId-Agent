@@ -70,3 +70,9 @@ async def test_a_model_failure_yields_nothing() -> None:
         locale="en",
     )
     assert items == []
+
+
+def test_only_questions_count_and_echoed_prompt_tags_are_dropped() -> None:
+    # llama3 has answered with the prompt's own tags instead of questions.
+    text = "<locale>zh-TW</locale>\n<question>\nHere are two questions:\n系辦電話是多少？\n"
+    assert parse_follow_ups(text, "系辦在哪裡？") == ["系辦電話是多少？"]

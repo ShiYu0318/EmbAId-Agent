@@ -30,6 +30,13 @@ Rules:
 
 _LEADER = re.compile(r"^\s*(?:[-*•]|\d+[.)、]|Q\d*[:：])\s*")
 _QUOTES = "\"'“”‘’「」『』"
+_QUESTION_END = ("?", "？")
+
+# Repeated after the data: small local models otherwise echo the prompt's tags back.
+REMINDER = (
+    "Now write the two follow-up questions, one per line, in the language of <locale>, "
+    "each ending with a question mark. Output nothing else."
+)
 
 
 def parse_follow_ups(text: str, question: str) -> list[str]:
@@ -37,7 +44,9 @@ def parse_follow_ups(text: str, question: str) -> list[str]:
     items: list[str] = []
     for line in text.splitlines():
         item = _LEADER.sub("", line).strip().strip(_QUOTES).strip()
-        if not item or item.upper() == "NONE" or len(item) > MAX_FOLLOW_UP_CHARS:
+        if not item.endswith(_QUESTION_END) or "<" in item or ">" in item:
+            continue
+        if len(item) > MAX_FOLLOW_UP_CHARS:
             continue
         if item.casefold() == asked or item in items:
             continue
@@ -71,7 +80,7 @@ async def suggest_follow_ups(
         f"<locale>{locale}</locale>\n\n"
         f"<question>\n{question}\n</question>\n\n"
         f"<answer>\n{answer}\n</answer>\n\n"
-        f"<passages>\n{_passages_text(passages)}\n</passages>"
+        f"<passages>\n{_passages_text(passages)}\n</passages>\n\n{REMINDER}"
     )
     messages = [SystemMessage(SYSTEM_PROMPT), HumanMessage(prompt)]
     try:

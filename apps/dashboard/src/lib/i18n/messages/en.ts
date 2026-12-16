@@ -588,6 +588,8 @@ const en: LocaleMessages = {
     previewSampleQuery: "return deadline",
     previewSampleAnswer: "This is a sample answer for the preview. Real answers come from your knowledge base and cite their sources.",
     previewSampleSource: "Sample document",
+    previewSampleFollowUp1: "How long does a refund take?",
+    previewSampleFollowUp2: "Can I exchange instead?",
     poweredBy: "Powered by",
     saveConfig: "Save appearance",
     savedConfig: "Appearance saved.",

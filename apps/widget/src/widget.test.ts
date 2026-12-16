@@ -294,3 +294,75 @@ describe("thinking steps", () => {
     expect(root.querySelector(".thought")?.getAttribute("data-state")).toBe("done");
   });
 });
+
+describe("follow-up suggestions", () => {
+  const citation = (n: number) => ({
+    chunkId: `c${n}`,
+    documentId: `d${n}`,
+    title: `Source ${n}`,
+    url: `https://example.test/${n}`,
+    snippet: "",
+  });
+
+  it("offer the next two questions in place of the starters, folding while a reply is written", async () => {
+    let release = (): void => undefined;
+    const { widget, root } = await mount(async (text, _id, handlers) => {
+      handlers.onToken?.(`Reply to: ${text}`);
+      if (text === "Next A?") await new Promise<void>((resolve) => { release = resolve; });
+      handlers.onDone?.(done);
+      handlers.onFollowUps?.(text === "First" ? ["Next A?", "Next B?"] : ["Then C?", "Then D?"]);
+    });
+
+    await widget.ask("First");
+    expect(suggestions(root)).toEqual(["Next A?", "Next B?"]);
+    const box = root.querySelector(".suggestions")!;
+    expect(box.getAttribute("data-folded")).toBe("false");
+
+    click(root, ".starter", "Next A?");
+    expect(box.getAttribute("data-folded")).toBe("true");
+    release();
+    await vi.waitFor(() => expect(suggestions(root)).toEqual(["Then C?", "Then D?"]));
+    expect(box.getAttribute("data-folded")).toBe("false");
+  });
+
+  it("ignore suggestions that arrive after a newer question was sent", async () => {
+    const late: Array<() => void> = [];
+    const { widget, root } = await mount(async (text, _id, handlers) => {
+      handlers.onToken?.("Reply");
+      handlers.onDone?.(done);
+      late.push(() => handlers.onFollowUps?.([`After ${text}?`, "Other?"]));
+    });
+
+    await widget.ask("One");
+    await widget.ask("Two");
+    late[0]!();
+    expect(suggestions(root)).not.toContain("After One?");
+    late[1]!();
+    expect(suggestions(root)).toEqual(["After Two?", "Other?"]);
+  });
+
+  it("gather confidence, folded sources and feedback in one footer row", async () => {
+    const { widget, root } = await mount(async (_text, _id, handlers) => {
+      handlers.onConversation?.("conv-1", "msg-1");
+      handlers.onToken?.("Answer");
+      handlers.onCitations?.([citation(1), citation(2), citation(3)]);
+      handlers.onDone?.({ answered: true, confidence: 0.86, flagged: false });
+    });
+
+    await widget.ask("Question");
+
+    const footer = root.querySelector(".meta-row")!;
+    expect(footer.querySelector(".confidence")?.textContent).toContain("86%");
+    const toggle = footer.querySelector<HTMLButtonElement>("button.sources-toggle")!;
+    expect(toggle.textContent).toContain("3 sources");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(footer.querySelectorAll(".feedback button")).toHaveLength(2);
+
+    const panel = root.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(panel.hasAttribute("inert")).toBe(true);
+    toggle.click();
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(panel.hasAttribute("inert")).toBe(false);
+    expect(panel.querySelectorAll("a.citation")).toHaveLength(3);
+  });
+});

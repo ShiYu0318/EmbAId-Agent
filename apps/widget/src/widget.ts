@@ -24,7 +24,7 @@ interface Stage {
   detail: Record<string, unknown>;
 }
 
-type QuestionSource = "typed" | "starter" | "clarification";
+type QuestionSource = "typed" | "starter" | "clarification" | "follow-up";
 type SuggestionSource = Exclude<QuestionSource, "typed">;
 
 interface Turn {
@@ -52,6 +52,7 @@ interface Turn {
   messageId: string | null;
   done: DoneInfo | null;
   quickReplies: string[];
+  followUps: string[];
 }
 
 type IconKind = "chat" | "close" | "up" | "down" | "send";
@@ -82,8 +83,13 @@ export class ChatWidget {
   private presence!: HTMLElement;
   private starterTray!: HTMLElement;
   private clarificationTray!: HTMLElement;
+  private followUpTray!: HTMLElement;
+  private suggestionBox!: HTMLElement;
   private remainingStarters: string[] = [];
   private activeTurn: Turn | null = null;
+  /** The most recent turn; follow-ups arriving for any older one are dropped. */
+  private latestTurn: Turn | null = null;
+  private footerSeq = 0;
 
   constructor(options: EmbedOptions, doc: Document = document) {
     this.doc = doc;
@@ -226,8 +232,12 @@ export class ChatWidget {
       answer.appendChild(renderMarkdown(exchange.answer, this.doc));
       answerRow.appendChild(answer);
       this.log.append(userRow, answerRow);
-      this.renderCitations(answerRow, Array.isArray(exchange.citations) ? exchange.citations : []);
-      if (exchange.messageId) this.renderFeedback(answerRow, exchange.messageId);
+      this.renderFooter(
+        answerRow,
+        Array.isArray(exchange.citations) ? exchange.citations : [],
+        null,
+        exchange.messageId ?? null,
+      );
     }
     if (transcript.length > 0) {
       // Starters introduce a new conversation; this one is already under way.
@@ -293,10 +303,17 @@ export class ChatWidget {
     this.panel.appendChild(this.status);
 
     const footer = this.el("div", "composer-footer");
+    // The outer box folds (grid rows 1fr -> 0fr) while a reply is written; the inner one scrolls.
     const suggestions = this.el("div", "suggestions");
+    suggestions.setAttribute("data-folded", "false");
+    const trays = this.el("div", "suggestions-inner");
+    this.followUpTray = this.el("div", "tray tray--follow");
     this.starterTray = this.el("div", "tray");
-    this.clarificationTray = this.el("div", "tray");
-    suggestions.append(this.starterTray, this.clarificationTray);
+    this.clarificationTray = this.el("div", "tray tray--clarify");
+    trays.append(this.followUpTray, this.starterTray, this.clarificationTray);
+    suggestions.appendChild(trays);
+    this.suggestionBox = suggestions;
+    this.latestTurn = null;
     footer.append(suggestions, this.buildComposer(), this.buildBranding());
     this.panel.appendChild(footer);
 
@@ -404,13 +421,14 @@ export class ChatWidget {
   }
 
   private showSuggestions(items: string[], source: SuggestionSource): void {
-    const tray = source === "starter" ? this.starterTray : this.clarificationTray;
+    const tray = { starter: this.starterTray, clarification: this.clarificationTray, "follow-up": this.followUpTray }[source];
     tray.replaceChildren();
     tray.removeAttribute("aria-label");
     tray.removeAttribute("role");
     if (items.length === 0) return;
     tray.setAttribute("role", "group");
-    tray.setAttribute("aria-label", this.t(source === "starter" ? "startersLabel" : "quickRepliesLabel"));
+    const labels = { starter: "startersLabel", clarification: "quickRepliesLabel", "follow-up": "followUpsLabel" } as const;
+    tray.setAttribute("aria-label", this.t(labels[source]));
     items.forEach((text, index) => {
       const chip = this.doc.createElement("button");
       chip.className = "starter";
@@ -515,9 +533,10 @@ export class ChatWidget {
   private setBusy(busy: boolean): void {
     this.busy = busy;
     this.status.textContent = busy ? this.t("thinking") : "";
-    for (const tray of [this.starterTray, this.clarificationTray]) {
+    for (const tray of [this.followUpTray, this.starterTray, this.clarificationTray]) {
       for (const button of tray.querySelectorAll("button")) button.disabled = busy;
     }
+    this.suggestionBox.setAttribute("data-folded", String(busy));
     this.syncComposer();
   }
 
@@ -722,9 +741,7 @@ export class ChatWidget {
     this.settleThought(turn);
     if (turn.container && turn.bubble) {
       this.paint(turn, false);
-      this.renderCitations(turn.container, turn.citations);
-      if (turn.done) this.renderConfidence(turn.container, turn.done);
-      if (turn.messageId) this.renderFeedback(turn.container, turn.messageId);
+      this.renderFooter(turn.container, turn.citations, turn.done, turn.messageId);
     }
     const hasReply = Boolean(turn.received.trim());
     if (hasReply && turn.done) {
@@ -742,6 +759,7 @@ export class ChatWidget {
       this.showSuggestions(this.remainingStarters, "starter");
     }
     this.showSuggestions(turn.quickReplies, "clarification");
+    this.showFollowUps(hasReply ? turn.followUps : []);
     this.setPresence("presenceOnline");
     this.setBusy(false);
     this.scroll();
@@ -791,16 +809,87 @@ export class ChatWidget {
     this.scroll();
   }
 
-  private renderCitations(target: HTMLElement, citations: Citation[]): void {
-    if (citations.length === 0) return;
+  /** Follow-up suggestions take the starters' place; without them the starters come back. */
+  private showFollowUps(items: string[]): void {
+    this.showSuggestions(items, "follow-up");
+    this.starterTray.hidden = items.length > 0;
+  }
 
+  /**
+   * One quiet row under an answer: confidence, a sources toggle and feedback. The sources
+   * list folds open below it, so a long list never pushes the next question away.
+   */
+  private renderFooter(
+    target: HTMLElement,
+    citations: Citation[],
+    done: DoneInfo | null,
+    messageId: string | null,
+  ): void {
+    const row = this.el("div", "meta-row");
+
+    if (done?.confidence !== null && done?.confidence !== undefined) {
+      const value = Math.max(0, Math.min(1, done.confidence));
+      const pill = this.el("span", "confidence");
+      pill.setAttribute("data-level", !done.answered ? "low" : value >= 0.7 ? "high" : "mid");
+      pill.title = `${this.t("confidence")} ${value.toFixed(2)}`;
+      pill.append(this.el("i", "confidence-dot"), `${this.t("confidence")} ${Math.round(value * 100)}%`);
+      row.appendChild(pill);
+    }
+
+    let panel: HTMLElement | null = null;
+    if (citations.length > 0) {
+      this.footerSeq += 1;
+      const panelId = `paw-sources-${this.footerSeq}`;
+      const toggle = this.doc.createElement("button");
+      toggle.type = "button";
+      toggle.className = "sources-toggle";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-controls", panelId);
+      toggle.append(
+        citations.length === 1 ? this.t("sourcesOne") : format(this.t("sourcesMany"), { n: citations.length }),
+        this.el("span", "chev"),
+      );
+
+      panel = this.el("div", "fold sources");
+      panel.id = panelId;
+      panel.setAttribute("data-open", "false");
+      panel.setAttribute("inert", "");
+      const inner = this.el("div", "fold-inner");
+      inner.appendChild(this.citationList(citations));
+      panel.appendChild(inner);
+
+      toggle.addEventListener("click", () => {
+        const open = toggle.getAttribute("aria-expanded") !== "true";
+        toggle.setAttribute("aria-expanded", String(open));
+        panel?.setAttribute("data-open", String(open));
+        panel?.toggleAttribute("inert", !open);
+        if (open) this.later(() => this.scrollIntoViewIfLast(target), 220);
+      });
+      row.appendChild(toggle);
+    }
+
+    if (messageId) row.appendChild(this.feedbackButtons(messageId));
+    if (row.childElementCount > 0) target.appendChild(row);
+    if (panel) target.appendChild(panel);
+
+    if (done?.flagged) {
+      const note = this.el("div", "gap-note");
+      note.textContent = this.t("gapLogged");
+      target.appendChild(note);
+    }
+  }
+
+  private scrollIntoViewIfLast(row: HTMLElement): void {
+    if (row === this.log.lastElementChild) this.scroll();
+  }
+
+  private citationList(citations: Citation[]): HTMLElement {
     const block = this.el("div", "citations");
     block.setAttribute("aria-label", this.t("citationsLabel"));
-
     citations.forEach((citation, index) => {
       const chip = citation.url ? this.doc.createElement("a") : this.doc.createElement("span");
       chip.className = "citation";
-      chip.style.animationDelay = `${index * 60}ms`;
+      chip.style.setProperty("--i", String(index));
       if (citation.url) {
         chip.setAttribute("href", citation.url);
         chip.setAttribute("target", "_blank");
@@ -814,34 +903,11 @@ export class ChatWidget {
       chip.append(number, label);
       block.appendChild(chip);
     });
-
-    target.appendChild(block);
+    return block;
   }
 
-  private renderConfidence(target: HTMLElement, done: DoneInfo): void {
-    if (done.confidence !== null) {
-      const row = this.el("div", "confidence");
-      row.setAttribute("data-low", String(!done.answered));
-      const label = this.el("span", "confidence-label");
-      label.textContent = this.t("confidence");
-      const bar = this.el("i", "confidence-bar");
-      bar.style.setProperty("--w", `${Math.round(Math.max(0, Math.min(1, done.confidence)) * 100)}%`);
-      const value = this.el("span", "confidence-value");
-      value.textContent = done.confidence.toFixed(2);
-      row.append(label, bar, value);
-      target.appendChild(row);
-    }
-    if (done.flagged) {
-      const note = this.el("div", "gap-note");
-      note.textContent = this.t("gapLogged");
-      target.appendChild(note);
-    }
-  }
-
-  private renderFeedback(target: HTMLElement, messageId: string): void {
-    const meta = this.el("div", "meta-row");
+  private feedbackButtons(messageId: string): HTMLElement {
     const row = this.el("div", "feedback");
-
     for (const value of ["up", "down"] as const) {
       const button = this.doc.createElement("button");
       button.type = "button";
@@ -858,9 +924,7 @@ export class ChatWidget {
       });
       row.appendChild(button);
     }
-
-    meta.appendChild(row);
-    target.appendChild(meta);
+    return row;
   }
 
   // ---------- send ----------
@@ -906,9 +970,11 @@ export class ChatWidget {
       messageId: null,
       done: null,
       quickReplies: [],
+      followUps: [],
     };
 
     this.activeTurn = turn;
+    this.latestTurn = turn;
     turn.typingTimer = this.later(() => {
       if (this.activeTurn !== turn || turn.thought || turn.container) return;
       const typing = this.el("div", "typing");
@@ -948,6 +1014,12 @@ export class ChatWidget {
         onQuickReplies: live((items) => {
           turn.quickReplies = items;
         }),
+        onFollowUps: (items) => {
+          // Sent after done, so it bypasses the live() gate; a newer turn or a reset wins.
+          if (this.latestTurn !== turn) return;
+          turn.followUps = items.slice(0, 2);
+          if (this.activeTurn !== turn && turn.received.trim()) this.showFollowUps(turn.followUps);
+        },
         onDone: live((info) => {
           turn.done = info;
           turn.streamDone = true;

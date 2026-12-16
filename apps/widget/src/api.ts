@@ -131,6 +131,9 @@ export class ApiClient {
       } else if (event === "quick_replies") {
         const items = (payload as { items?: unknown }).items;
         if (Array.isArray(items)) handlers.onQuickReplies?.(items.map(String).filter(Boolean));
+      } else if (event === "follow_ups") {
+        const items = (payload as { items?: unknown }).items;
+        if (Array.isArray(items)) handlers.onFollowUps?.(items.map(String).filter(Boolean));
       } else if (event === "done") {
         const record = (payload ?? {}) as Record<string, unknown>;
         handlers.onDone?.({
