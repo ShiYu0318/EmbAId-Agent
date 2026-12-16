@@ -1,3 +1,6 @@
+import sys
+import types
+
 import pytest
 
 from src.rag import rerank as rerank_module
@@ -90,3 +93,31 @@ def test_passages_without_rerank_scores_are_left_alone() -> None:
     chunks = [scored("a", None), scored("b", None), scored("c", None)]
 
     assert rerank_module.drop_weak_passages(chunks, 0.5) == chunks
+
+
+@pytest.mark.parametrize(("platform", "expected"), [("darwin", "TRUE"), ("linux", None)])
+def test_importing_the_encoder_allows_a_second_openmp_runtime_on_macos(
+    monkeypatch: pytest.MonkeyPatch, platform: str, expected: str | None
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.delenv("KMP_DUPLICATE_LIB_OK", raising=False)
+    fake = types.ModuleType("sentence_transformers")
+    fake.CrossEncoder = FakeEncoder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+
+    assert rerank_module._import_cross_encoder() is FakeEncoder
+    assert rerank_module.os.environ.get("KMP_DUPLICATE_LIB_OK") == expected
+
+
+def test_importing_the_encoder_keeps_an_explicit_openmp_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("KMP_DUPLICATE_LIB_OK", "FALSE")
+    fake = types.ModuleType("sentence_transformers")
+    fake.CrossEncoder = FakeEncoder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+
+    rerank_module._import_cross_encoder()
+
+    assert rerank_module.os.environ["KMP_DUPLICATE_LIB_OK"] == "FALSE"

@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import math
+import os
+import sys
 import time
 from typing import Any
 
@@ -16,6 +18,11 @@ _ENCODER_CACHE: dict[str, Any] = {}
 
 
 def _import_cross_encoder() -> Any:
+    if sys.platform == "darwin":
+        # faiss and torch each ship their own libomp on macOS. Once faiss has run a search,
+        # loading torch aborts the whole process with "OMP: Error #15" unless duplicates are
+        # allowed. Respect an explicit value from the environment.
+        os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
     from sentence_transformers import CrossEncoder
 
     return CrossEncoder
