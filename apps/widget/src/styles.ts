@@ -61,15 +61,15 @@ export const STYLES = `
   height: 56px;
   border-radius: 18px;
   border: none;
-  background: var(--paw-primary);
-  color: var(--paw-on-primary);
+  background: var(--paw-launcher, var(--paw-primary));
+  color: var(--paw-on-launcher, var(--paw-on-primary));
   cursor: pointer;
   display: grid;
   place-items: center;
   pointer-events: auto;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 12px 32px -10px color-mix(in srgb, var(--paw-primary) 75%, transparent);
+    0 12px 32px -10px color-mix(in srgb, var(--paw-launcher, var(--paw-primary)) 75%, transparent);
   transition: transform 180ms var(--paw-ease), box-shadow 240ms ease;
 }
 .launcher:active { transform: scale(0.94); }
@@ -79,6 +79,67 @@ export const STYLES = `
   transition: transform 300ms var(--paw-ease), opacity 200ms ease;
 }
 .launcher .icon-close { opacity: 0; transform: rotate(-90deg) scale(0.6); }
+.launcher-emoji {
+  position: absolute;
+  font-size: 28px;
+  line-height: 1;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  transition: transform 300ms var(--paw-ease), opacity 200ms ease;
+}
+
+/* A mascot stands on the page edge itself: no button shape, no swap to a close icon. */
+.root[data-launcher="mascot"][data-position^="bottom"] { bottom: 0; }
+.launcher.mascot {
+  width: auto;
+  height: var(--paw-mascot, 120px);
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  transform-origin: bottom center;
+  filter: drop-shadow(0 10px 14px rgba(20, 20, 40, 0.22));
+  transition: transform 260ms var(--paw-ease), filter 200ms ease;
+}
+.launcher.mascot img, .launcher.mascot canvas {
+  position: static;
+  height: 100%;
+  width: auto;
+  max-width: 40vw;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.launcher.mascot:active { transform: scale(0.96); }
+.launcher.mascot[aria-expanded="true"] { transform: translateY(4px) scale(0.94); }
+@media (hover: hover) and (pointer: fine) {
+  .launcher.mascot:hover { transform: translateY(-4px) rotate(-2deg); }
+}
+
+/* The grip sits on the panel corner away from the launcher. */
+.resize-handle {
+  position: absolute;
+  z-index: 3;
+  width: 18px;
+  height: 18px;
+  touch-action: none;
+  opacity: 0.45;
+  transition: opacity 150ms ease;
+}
+.resize-handle::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border: solid var(--paw-faint);
+  border-width: 2px 0 0 2px;
+  border-radius: 3px 0 0 0;
+}
+.resize-handle:hover, .resize-handle:focus-visible, .panel[data-resizing] .resize-handle { opacity: 1; }
+.resize-handle:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: -2px; border-radius: 6px; }
+.root[data-position="bottom-right"] .resize-handle { top: 0; left: 0; cursor: nwse-resize; }
+.root[data-position="bottom-left"] .resize-handle { top: 0; right: 0; cursor: nesw-resize; transform: scaleX(-1); }
+.root[data-position="top-right"] .resize-handle { bottom: 0; left: 0; cursor: nesw-resize; transform: scaleY(-1); }
+.root[data-position="top-left"] .resize-handle { bottom: 0; right: 0; cursor: nwse-resize; transform: scale(-1); }
+.panel[data-resizing] { transition: none; user-select: none; }
 .launcher[aria-expanded="true"] .icon-chat { opacity: 0; transform: rotate(90deg) scale(0.6); }
 .launcher[aria-expanded="true"] .icon-close { opacity: 1; transform: none; }
 @media (hover: hover) and (pointer: fine) {
@@ -93,8 +154,9 @@ export const STYLES = `
 /* ---------- panel ---------- */
 
 .panel {
-  width: min(400px, calc(100vw - 32px));
-  height: min(640px, calc(100vh - 120px));
+  position: relative;
+  width: min(var(--paw-w, 400px), calc(100vw - 32px));
+  height: min(var(--paw-h, 640px), calc(100vh - 120px));
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 120px),
     var(--paw-surface);
@@ -820,6 +882,8 @@ export const STYLES = `
 @media (max-width: 480px) {
   .root[data-position] { right: 12px; left: auto; bottom: 12px; }
   .panel { width: calc(100vw - 24px); height: calc(100dvh - 96px); }
+  .resize-handle { display: none; }
+  .launcher.mascot { height: min(var(--paw-mascot, 120px), 96px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
