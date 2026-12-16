@@ -46,7 +46,10 @@ class CIPlanTests(unittest.TestCase):
             "new-component/file.py",
         ):
             with self.subTest(path=path):
-                self.assertEqual(build_plan(["tools/setup_cli/tests/test_doctor.py", path]), full)
+                plan = build_plan(["tools/setup_cli/tests/test_doctor.py", path])
+                self.assertTrue(all(plan[check] for check in CHECKS))
+                self.assertEqual(len(plan["doctor_matrix"]), 6)
+                self.assertNotIn("macos-latest", {item["os"] for item in plan["doctor_matrix"]})
         self.assertTrue(all(full[check] for check in CHECKS))
         self.assertEqual(len(full["doctor_matrix"]), 8)
 
@@ -59,10 +62,15 @@ class CIPlanTests(unittest.TestCase):
                 ("ubuntu-24.04", "3.13"),
                 ("ubuntu-24.04", "3.14"),
                 ("windows-latest", "3.13"),
-                ("macos-latest", "3.14"),
             },
         )
-        self.assertEqual(full_doctor["doctor_matrix"], build_plan(None)["doctor_matrix"])
+        # Platform code gets one macOS job on top of the Linux and Windows matrix; nightly gets both.
+        self.assertEqual(
+            [(item["os"], item["python-version"]) for item in full_doctor["doctor_matrix"]
+             if item["os"] == "macos-latest"],
+            [("macos-latest", "3.14")],
+        )
+        self.assertEqual(len(full_doctor["doctor_matrix"]), 7)
         self.assertEqual({check for check in CHECKS if full_doctor[check]}, {"doctor"})
 
     def test_git_diff_reports_both_sides_of_rename_and_uses_merge_parent(self):

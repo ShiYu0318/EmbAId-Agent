@@ -12,14 +12,17 @@ PR_DOCTOR = (
     ("ubuntu-24.04", "3.13"),
     ("ubuntu-24.04", "3.14"),
     ("windows-latest", "3.13"),
-    ("macos-latest", "3.14"),
 )
 FULL_DOCTOR = PR_DOCTOR + (
     ("ubuntu-latest", "3.13"),
     ("ubuntu-latest", "3.14"),
     ("windows-latest", "3.14"),
-    ("macos-latest", "3.13"),
 )
+# Hosted macOS runners are scarce: queued jobs are often never picked up and GitHub cancels them
+# after about 15 minutes, failing the gate for changes that never touch macOS. So a pull request
+# or push asks for one macOS job only when platform code changes; the nightly run covers both.
+PLATFORM_MACOS = (("macos-latest", "3.14"),)
+NIGHTLY_MACOS = PLATFORM_MACOS + (("macos-latest", "3.13"),)
 DOCS = frozenset(
     {
         "CODE_OF_CONDUCT.md",
@@ -91,20 +94,24 @@ def build_plan(paths):
     # Scheduled/manual runs and unclassifiable changes use every check and matrix entry.
     checks = set(CHECKS) if paths is None else set()
     full_doctor = paths is None
+    platform_change = False
     for path in paths or ():
-        selected = checks_for_path(path)
-        checks.update(selected)
-        if selected == CHECKS:
-            full_doctor = True
-            break
         if any(
             path == item or (item.endswith("/") and path.startswith(item))
             for item in FULL_DOCTOR_INPUTS
         ):
+            full_doctor = platform_change = True
+        selected = checks_for_path(path)
+        checks.update(selected)
+        if selected == CHECKS:
             full_doctor = True
     doctor_pairs = ()
     if "doctor" in checks:
         doctor_pairs = FULL_DOCTOR if full_doctor else PR_DOCTOR
+        if paths is None:
+            doctor_pairs += NIGHTLY_MACOS
+        elif platform_change:
+            doctor_pairs += PLATFORM_MACOS
     return {
         **{check: check in checks for check in sorted(CHECKS)},
         "doctor_matrix": [

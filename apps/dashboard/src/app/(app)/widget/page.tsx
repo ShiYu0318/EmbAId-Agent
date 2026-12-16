@@ -79,13 +79,16 @@ function GeneratedSuggestions({
   const [drafts, setDrafts] = useState<GeneratedQuestions | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set once drafts are written on request: a slower first load must not replace them.
+  const regenerated = useRef(false);
 
   useEffect(() => {
     let active = true;
+    regenerated.current = false;
     api.projects
       .generatedQuestions(projectId)
       .then((result) => {
-        if (active) setDrafts(result);
+        if (active && !regenerated.current) setDrafts(result);
       })
       .catch(() => undefined);
     return () => {
@@ -97,7 +100,9 @@ function GeneratedSuggestions({
     setBusy(true);
     setError(null);
     try {
-      setDrafts(await api.projects.regenerateQuestions(projectId));
+      const result = await api.projects.regenerateQuestions(projectId);
+      regenerated.current = true;
+      setDrafts(result);
     } catch (err) {
       setError(errorMessage(t, err));
     } finally {
@@ -237,7 +242,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
   );
 
   if (loading) return <LoadingBlock label={t("common.loading")} />;
-  if (error) return <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />;
+  if (error) return <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />;
 
   async function uploadAsset(file: File): Promise<string> {
     return (await api.projects.uploadAsset(projectId, file)).url;

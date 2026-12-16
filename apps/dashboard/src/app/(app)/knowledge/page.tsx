@@ -152,7 +152,7 @@ function ChunkViewer({
       {loading ? (
         <SkeletonLines count={6} />
       ) : error ? (
-        <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />
+        <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />
       ) : !data || data.chunks.length === 0 ? (
         <StateBlock title={t("knowledge.noChunks")} />
       ) : (
@@ -1085,7 +1085,7 @@ function KnowledgeBase({
           {loading ? (
             <SkeletonTable rows={5} cols={6} />
           ) : error ? (
-            <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />
+            <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />
           ) : (
             <>
               {documents.length > 0 && (
