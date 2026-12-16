@@ -1,5 +1,7 @@
 import type { ApiClient } from "./client";
 import type {
+  AuthUser,
+  Organization,
   Analytics,
   ApiKey,
   ApiKeyCreateBody,
@@ -41,6 +43,13 @@ export function createApi(client: ApiClient) {
       signup: (body: SignupBody) => client.post<TokenResponse>("/auth/signup", body),
       login: (body: LoginBody) => client.post<TokenResponse>("/auth/login", body),
       me: () => client.get<TokenResponse["user"]>("/auth/me"),
+      updateMe: (body: { display_name?: string; locale?: string }) =>
+        client.patch<AuthUser>("/auth/me", body),
+      changePassword: (body: { current_password?: string; new_password: string }) =>
+        client.post<void>("/auth/password", body),
+      organization: () => client.get<Organization>("/auth/organization"),
+      renameOrganization: (name: string) =>
+        client.patch<Organization>("/auth/organization", { name }),
     },
 
     system: {
