@@ -322,6 +322,8 @@ const en: LocaleMessages = {
     stepEmbed: "Embed",
     stepStore: "Store",
     failedStep: "Failed step: {step}",
+    showErrorDetail: "Show details",
+    hideErrorDetail: "Hide details",
     currentStep: "Current step: {step}",
     statusFailed: "Failed",
     sourceTypeUrlCrawl: "Web crawl",

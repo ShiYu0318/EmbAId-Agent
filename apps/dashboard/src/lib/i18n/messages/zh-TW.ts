@@ -319,6 +319,8 @@ const zhTW = {
     stepEmbed: "產生嵌入向量",
     stepStore: "儲存",
     failedStep: "失敗步驟：{step}",
+    showErrorDetail: "查看詳情",
+    hideErrorDetail: "收合詳情",
     currentStep: "目前步驟：{step}",
     statusFailed: "失敗",
     sourceTypeUrlCrawl: "網站爬取",
