@@ -71,6 +71,47 @@ beforeEach(() => {
   auth.api.projects.getWidgetConfig.mockResolvedValue(config);
 });
 
+const template = {
+  key: "shop",
+  name: "Online shop",
+  description: "",
+  system_prompt: "You help shoppers.",
+  greeting: "Hi!",
+  suggested_questions: ["How do I return an item?"],
+  bot_name: "Shopbot",
+  persona: "Friendly",
+};
+
+async function applyShopTemplate() {
+  auth.api.projects.generatedQuestions.mockResolvedValue({ questions: [], generated_at: null });
+  auth.api.projects.templates.mockResolvedValue([template]);
+  renderStudio();
+  const picker = await screen.findByRole("combobox", { name: /Persona template/ }, wait);
+  await screen.findByRole("option", { name: "Online shop" }, wait);
+  fireEvent.change(picker, { target: { value: "shop" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Overwrite" }, wait));
+}
+
+describe("persona templates", { timeout: 20000 }, () => {
+  it("keep the starter questions already written", async () => {
+    await applyShopTemplate();
+
+    expect(await screen.findByDisplayValue("Shopbot", {}, wait)).toBeVisible();
+    expect(screen.getByDisplayValue("系辦在哪裡？")).toBeVisible();
+    expect(screen.queryByDisplayValue("How do I return an item?")).toBeNull();
+  });
+
+  it("fill starter questions when there are none", async () => {
+    auth.api.projects.getWidgetConfig.mockResolvedValue({ ...config, suggested_questions: [] });
+    auth.api.projects.list.mockResolvedValue([
+      { ...project, widget_config: { ...config, suggested_questions: [] } },
+    ]);
+    await applyShopTemplate();
+
+    expect(await screen.findByDisplayValue("How do I return an item?", {}, wait)).toBeVisible();
+  });
+});
+
 // Each wait below may take up to 5s on a slow runner, so the test needs more than the 5s default.
 describe("suggestions written from the website", { timeout: 20000 }, () => {
   it("offers drafts not yet in the list and adds a tapped one", async () => {

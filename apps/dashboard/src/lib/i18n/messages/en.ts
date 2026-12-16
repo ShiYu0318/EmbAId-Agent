@@ -581,7 +581,7 @@ const en: LocaleMessages = {
     questionPlaceholder: "A question users can tap to ask",
     templateHint: "Applying a template overwrites the current appearance with its settings.",
     templateOverwriteTitle: "Apply template",
-    templateOverwriteConfirm: "Overwrite the current appearance with this template?",
+    templateOverwriteConfirm: "Overwrite the current appearance with this template? Starter questions you already have are kept.",
     templateOverwriteCta: "Overwrite",
     preview: "Live preview",
     previewGreetingFallback: "Hi, how can I help you today?",

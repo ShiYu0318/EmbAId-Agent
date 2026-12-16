@@ -578,7 +578,7 @@ const zhTW = {
     questionPlaceholder: "使用者可一鍵點選的問題",
     templateHint: "套用範本會以其設定覆蓋目前外觀。",
     templateOverwriteTitle: "套用範本",
-    templateOverwriteConfirm: "將以範本覆蓋目前外觀設定？",
+    templateOverwriteConfirm: "將以範本覆蓋目前外觀設定？已有的開場建議會保留。",
     templateOverwriteCta: "覆蓋",
     preview: "即時預覽",
     previewGreetingFallback: "嗨，有什麼可以幫你的嗎？",
