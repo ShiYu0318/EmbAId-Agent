@@ -136,6 +136,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      # Docker Hub's token service on hosted runners fails or rate-limits often; pull the base
+      # images from Google's public Docker Hub mirror and tag them, so the builds never ask Hub.
+      - name: Pull base images from a mirror
+        run: |
+          for image in $(grep -hoE '^FROM [^ ]+' docker/*.Dockerfile | awk '{print $2}' | sort -u); do
+            for attempt in 1 2 3; do
+              docker pull "mirror.gcr.io/library/$image" && break
+              sleep $((attempt * 10))
+            done
+            docker tag "mirror.gcr.io/library/$image" "$image"
+          done
       - name: Build and verify the API image
         if: fromJSON(needs.scope.outputs.plan).api_image
         run: |
