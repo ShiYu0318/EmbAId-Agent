@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
     ollama_base_url: str = "http://localhost:11434"
+    # Context window requested from Ollama. Its server default (2048 tokens on many installs)
+    # silently drops the start of a longer prompt, which holds the answering rules and the
+    # best-ranked passage; a grounded prompt with six passages needs about 3000-5000.
+    ollama_num_ctx: int = Field(default=8192, ge=2048, le=131072)
     # OpenAI-compatible services (see providers/registry.py)
     openrouter_api_key: str | None = None
     groq_api_key: str | None = None

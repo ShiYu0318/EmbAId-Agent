@@ -103,3 +103,53 @@ async def test_login_rejects_oversized_password(client: AsyncClient) -> None:
         "/auth/login", json={"email": "nobody@example.com", "password": "x" * 5000}
     )
     assert response.status_code == 422
+
+
+async def test_the_display_name_can_be_changed_and_cleared(authed_client: AsyncClient) -> None:
+    renamed = await authed_client.patch("/auth/me", json={"display_name": "  王小明  "})
+    assert renamed.status_code == 200
+    assert renamed.json()["display_name"] == "王小明"
+
+    cleared = await authed_client.patch("/auth/me", json={"display_name": ""})
+    assert cleared.json()["display_name"] is None
+    assert (await authed_client.get("/auth/me")).json()["display_name"] is None
+
+
+async def test_changing_the_password_needs_the_current_one(authed_client: AsyncClient) -> None:
+    wrong = await authed_client.post(
+        "/auth/password",
+        json={"current_password": "not-the-password", "new_password": "an0ther-long-pass"},
+    )
+    assert wrong.status_code == 400
+
+    changed = await authed_client.post(
+        "/auth/password",
+        json={"current_password": "sup3r-secret-pass", "new_password": "an0ther-long-pass"},
+    )
+    assert changed.status_code == 204
+
+    old = await authed_client.post(
+        "/auth/login", json={"email": "owner@example.com", "password": "sup3r-secret-pass"}
+    )
+    new = await authed_client.post(
+        "/auth/login", json={"email": "owner@example.com", "password": "an0ther-long-pass"}
+    )
+    assert old.status_code == 401
+    assert new.status_code == 200
+
+
+async def test_a_new_password_must_be_strong(authed_client: AsyncClient) -> None:
+    response = await authed_client.post(
+        "/auth/password",
+        json={"current_password": "sup3r-secret-pass", "new_password": "abcdefghijkl"},
+    )
+    assert response.status_code == 400
+
+
+async def test_the_organization_name_can_be_changed(authed_client: AsyncClient) -> None:
+    current = await authed_client.get("/auth/organization")
+    assert current.status_code == 200
+    assert current.json()["name"] == "owner workspace"
+
+    renamed = await authed_client.patch("/auth/organization", json={"name": "中央大學資工系"})
+    assert renamed.json() == {**current.json(), "name": "中央大學資工系"}

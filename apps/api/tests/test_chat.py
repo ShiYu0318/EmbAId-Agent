@@ -512,7 +512,8 @@ async def test_similar_followup_runs_retrieval_and_generation_again(
     assert [turn.type for turn in prompt[1:-1]] == ["human", "ai"]
     assert str(prompt[-1].content).endswith(
         "</user_question>\n\n"
-        "Answer only the latest question. Include only facts needed to answer it."
+        "Answer only the latest question. Include only facts needed to answer it. "
+        "Write your answer in English."
     )
 
 
@@ -625,11 +626,115 @@ async def test_rewrite_uses_history_only_for_followups() -> None:
     assert not model.prompts
 
     followup = "What about exchanges?"
-    assert await rewrite_query(model, followup, history) == followup
+    # Echoing a history turn is unusable, so the search keeps the previous question's topic.
+    assert await rewrite_query(model, followup, history) == f"{previous} {followup}"
     assert len(model.prompts) == 1
 
     model.reply = "How do I start an exchange?"
     assert await rewrite_query(model, followup, history) == model.reply
+
+
+@pytest.mark.parametrize(
+    ("followup", "reply", "expected"),
+    [
+        ("那要準備哪些文件？", "學位考試申請要準備哪些文件？", "學位考試申請要準備哪些文件？"),
+        ("那申請資格是什麼？", "健鼎獎學金的申請資格是什麼？", "健鼎獎學金的申請資格是什麼？"),
+        (
+            "那要準備哪些文件？",
+            "What documents are needed for the oral defense?",
+            "研究生學位考試申請什麼時候截止？ 那要準備哪些文件？",
+        ),
+        ("那要準備哪些文件？", "", "研究生學位考試申請什麼時候截止？ 那要準備哪些文件？"),
+    ],
+)
+async def test_chinese_followups_are_rewritten_in_chinese(
+    followup: str, reply: str, expected: str
+) -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="研究生學位考試申請什麼時候截止？")]
+    model = FakeChatModel(reply=reply)
+
+    assert await rewrite_query(model, followup, history) == expected
+    assert len(model.prompts) == 1
+
+
+@pytest.mark.parametrize(
+    ("question", "rewritten"),
+    [
+        # Follow-ups that drop their subject name no reference word but are short.
+        ("在哪間教室？", True),
+        ("申請資料要交給誰？", True),
+        ("他的實驗室在哪裡？", True),
+        ("Which room?", True),
+        # A full question stands on its own and is searched as asked.
+        ("博士班資格考的報名期限到什麼時候？", False),
+        ("Which room is the PhD qualifying exam held in?", False),
+    ],
+)
+def test_short_followups_without_reference_words_are_rewritten(
+    question: str, rewritten: bool
+) -> None:
+    from src.rag.rewrite import needs_rewrite
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="博士班資格考什麼時候考？")]
+
+    assert needs_rewrite(question, history) is rewritten
+    assert needs_rewrite(question, []) is False
+
+
+async def test_followup_echoed_back_keeps_the_previous_topic() -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="范國清教授是哪個實驗室的？")]
+    model = FakeChatModel(reply="他的實驗室在哪裡？")
+
+    assert (
+        await rewrite_query(model, "他的實驗室在哪裡？", history)
+        == "范國清教授是哪個實驗室的？ 他的實驗室在哪裡？"
+    )
+
+
+@pytest.mark.parametrize("question", ["資工系系辦幾點開門？", "Where is the department office?"])
+async def test_standalone_question_echoed_back_is_searched_alone(question: str) -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="Who is the current chair of the department?")]
+    model = FakeChatModel(reply=question)
+
+    assert await rewrite_query(model, question, history) == question
+
+
+async def test_short_followup_echoed_back_keeps_the_previous_topic() -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="計算機概論在哪裡上課？")]
+    model = FakeChatModel(reply="幾點開始？")
+
+    assert await rewrite_query(model, "幾點開始？", history) == "計算機概論在哪裡上課？ 幾點開始？"
+
+
+async def test_unusable_rewrite_falls_back_to_the_last_standalone_question() -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [
+        ChatTurn(role="user", content="研究生學位考試申請什麼時候截止？"),
+        ChatTurn(role="assistant", content="115年12月24日前提出申請。"),
+        ChatTurn(role="user", content="那要準備哪些文件？"),
+        ChatTurn(role="assistant", content="抱歉，目前沒有足夠的資料。"),
+    ]
+    model = FakeChatModel(reply="What documents are needed?")
+
+    assert (
+        await rewrite_query(model, "那可以線上申請嗎？", history)
+        == "研究生學位考試申請什麼時候截止？ 那可以線上申請嗎？"
+    )
 
 
 @pytest.mark.parametrize(
@@ -775,6 +880,8 @@ async def test_conversation_history_shows_which_model_answered(
     # The stage timings (rewrite, retrieval, generate ...) add up to the answer's duration.
     assert assistant["duration_ms"] is not None
     assert assistant["duration_ms"] >= 0
+    # The streamed answer recorded when its first words arrived.
+    assert 0 <= assistant["thinking_ms"] <= assistant["duration_ms"]
 
 
 async def test_a_refusal_is_marked_as_not_written_by_a_model(
@@ -788,3 +895,91 @@ async def test_a_refusal_is_marked_as_not_written_by_a_model(
 
     assert assistant["chat_model"] is None
     assert assistant["refused"] is True
+
+
+@pytest.mark.parametrize("builder", ["direct", "grounded"])
+def test_the_widget_name_is_part_of_the_persona(builder: str) -> None:
+    from src.db.models import Project
+    from src.rag.prompt import build_direct_messages, build_messages
+
+    project = Project(
+        system_prompt=None, default_locale="zh-TW", widget_config={"bot_name": "中央資工小幫手"}
+    )
+    messages = (
+        build_direct_messages(project, "你是誰？", [], "zh-TW")
+        if builder == "direct"
+        else build_messages(project, [], "你是誰？", [], "zh-TW")
+    )
+
+    assert "Your name is 中央資工小幫手." in messages[0].content
+    # Introducing itself in every answer pulled small models into English.
+    assert "do not open answers to questions with a self-introduction" in messages[0].content
+
+
+@pytest.mark.parametrize(
+    ("locale", "language"),
+    [("zh-TW", "Traditional Chinese (繁體中文)"), ("en", "English"), ("ja", "Japanese (日本語)")],
+)
+@pytest.mark.parametrize("builder", ["direct", "grounded"])
+def test_the_answer_language_is_repeated_after_the_question(
+    builder: str, locale: str, language: str
+) -> None:
+    from src.db.models import Project
+    from src.rag.prompt import build_direct_messages, build_messages
+
+    project = Project(system_prompt=None, default_locale="zh-TW", widget_config={})
+    messages = (
+        build_direct_messages(project, "畢業要修幾學分？", [], locale)
+        if builder == "direct"
+        else build_messages(project, [], "畢業要修幾學分？", [], locale)
+    )
+
+    assert str(messages[-1].content).endswith(f"Write your answer in {language}.")
+
+
+def test_a_project_without_a_widget_name_keeps_the_plain_persona() -> None:
+    from src.db.models import Project
+    from src.rag.prompt import DEFAULT_PERSONA, build_direct_messages
+
+    project = Project(system_prompt=None, default_locale="en", widget_config={})
+
+    system = build_direct_messages(project, "hi", [], "en")[0].content
+
+    assert DEFAULT_PERSONA in system
+    assert "Your name is" not in system
+
+
+async def test_an_unanswered_followup_is_flagged_with_its_topic(
+    authed_client: AsyncClient, backend: FakeSearchBackend, stub_providers: FakeChatModel
+) -> None:
+    from sqlalchemy import select
+
+    from src.db.models import FlaggedQuestion
+    from src.db.session import session_scope
+
+    project_id, raw_key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+    headers = {"X-API-Key": raw_key}
+    stub_providers.reply = "Returns are allowed within 30 days."
+    first = await authed_client.post(
+        "/v1/chat", json={"message": "How long do I have to return an item?"}, headers=headers
+    )
+    conversation_id = dict(parse_sse(first.text))["conversation"]["conversation_id"]
+
+    backend.vector_results = []
+    backend.lexical_results = []
+    stub_providers.reply = "What documents do I need to return an item?"
+    second = await authed_client.post(
+        "/v1/chat",
+        json={"message": "What about documents?", "conversation_id": conversation_id},
+        headers=headers,
+    )
+    assert dict(parse_sse(second.text))["done"]["flagged"] is True
+
+    async with session_scope() as session:
+        flagged = (
+            await session.execute(
+                select(FlaggedQuestion).where(FlaggedQuestion.project_id == project_id)
+            )
+        ).scalar_one()
+    assert flagged.question_text == "What documents do I need to return an item?"

@@ -153,6 +153,48 @@ async def test_analytics_reports_refusals_and_satisfaction(authed_client: AsyncC
     assert body["previous"]["conversations"] == 0
 
 
+async def test_popular_questions_count_a_followup_by_its_topic(authed_client: AsyncClient) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    project_id, _, _ = await _project_with_keys(authed_client)
+    now = datetime.now(UTC)
+    exchanges = [
+        [("學位考試什麼時候截止？", None), ("那要準備哪些文件？", "學位考試要準備哪些文件？")],
+        [("獎學金怎麼申請？", None), ("那要準備哪些文件？", "獎學金申請要準備哪些文件？")],
+    ]
+    async with session_scope() as session:
+        for exchange in exchanges:
+            conversation = Conversation(project_id=project_id, channel="widget")
+            session.add(conversation)
+            await session.flush()
+            for turn, (question, rewritten) in enumerate(exchange):
+                at = now - timedelta(minutes=10 - 2 * turn)
+                trace = {"answered": True, "rewritten_query": rewritten or question}
+                session.add_all(
+                    [
+                        Message(
+                            conversation_id=conversation.id,
+                            role="user",
+                            content=question,
+                            created_at=at,
+                        ),
+                        Message(
+                            conversation_id=conversation.id,
+                            role="assistant",
+                            content="回答",
+                            retrieval_trace=trace,
+                            created_at=at + timedelta(seconds=5),
+                        ),
+                    ]
+                )
+
+    response = await authed_client.get(f"/v1/projects/{project_id}/analytics")
+
+    questions = {item["question"] for item in response.json()["top_questions"]}
+    assert "那要準備哪些文件？" not in questions
+    assert {"學位考試要準備哪些文件？", "獎學金申請要準備哪些文件？"} <= questions
+
+
 async def test_knowledge_gap_listing_ranks_by_occurrence(authed_client: AsyncClient) -> None:
     project_id, _, _ = await _project_with_keys(authed_client)
 

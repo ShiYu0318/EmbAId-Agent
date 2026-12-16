@@ -25,6 +25,7 @@ def _job_functions() -> list[Any]:
         jobs.ingest_document,
         jobs.reindex_project,
         jobs.deliver_webhook,
+        jobs.generate_starters,
     ]
 
 

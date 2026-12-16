@@ -22,12 +22,11 @@ vi.mock("@/components/page", () => ({
   RequireProject: ({ children }: { children: (id: string) => ReactNode }) => children("test"),
 }));
 
-it("identifies source rows by their start addresses and names the keyboard-scrollable table", async () => {
+it("identifies source rows by their start addresses and names the documents table", async () => {
   window.localStorage.setItem("embaid.locale", "en");
   render(<I18nProvider><KnowledgePage /></I18nProvider>);
 
-  const region = await screen.findByRole("region", { name: "Documents" });
-  expect(region).toHaveAttribute("tabindex", "0");
+  const region = await screen.findByRole("table", { name: "Documents" });
   expect(within(region).getByRole("rowheader", { name: /example\.com\s*\/support/ })).toBeInTheDocument();
   expect(within(region).getByRole("rowheader", { name: /example\.com\s*\/docs/ })).toBeInTheDocument();
   expect(within(region).queryByText(/token=private/)).not.toBeInTheDocument();

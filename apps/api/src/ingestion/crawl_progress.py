@@ -157,7 +157,12 @@ async def document_done(
     indexed: bool,
     *,
     dispatch_failed: bool = False,
-) -> None:
+) -> tuple[str, str] | None:
+    """Record one crawled page as indexed or failed.
+
+    Returns (project_id, source_id) when this page finished the crawl with at least one page
+    indexed, so the caller can start the work that follows a successful crawl.
+    """
     async with session_scope() as session:
         claimed = await session.execute(
             update(CrawlIndexJob)
@@ -171,7 +176,7 @@ async def document_done(
         )
         source_id = claimed.scalar_one_or_none()
         if source_id is None:
-            return
+            return None
 
         field = CrawlProgress.documents_indexed if indexed else CrawlProgress.documents_failed
         incremented = await session.execute(
@@ -186,7 +191,7 @@ async def document_done(
         )
         counts = incremented.one_or_none()
         if counts is None:
-            return
+            return None
         if not indexed:
             error = (
                 "Could not queue this page for indexing. Check the job queue and retry."
@@ -205,7 +210,7 @@ async def document_done(
                 .where(IngestionSource.id == source_id)
                 .values(ingestion_deadline=status.deadline())
             )
-            return
+            return None
 
         failure = None
         if not indexed_count:
@@ -235,3 +240,9 @@ async def document_done(
                 last_run_at=datetime.now(UTC),
             )
         )
+        if not indexed_count:
+            return None
+        project_id = await session.scalar(
+            select(IngestionSource.project_id).where(IngestionSource.id == source_id)
+        )
+        return (project_id, source_id) if project_id else None

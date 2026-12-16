@@ -1,272 +1,113 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { PageHeader, RequireProject } from "@/components/page";
-import {
-  Button,
-  Card,
-  CardBody,
-  CardHeader,
-  Field,
-  InlineNotice,
-  InlineSuccess,
-  Input,
-  Select,
-  Tabs,
-} from "@/components/ui";
-import type { ChatProvider, EmbeddingProvider, Project } from "@/lib/api/types";
-import { CHAT_PROVIDER_OPTIONS, EMBEDDING_PROVIDER_OPTIONS, useApiHealth } from "@/lib/providers";
-import { errorMessage } from "@/lib/hooks";
+import { PageHeader } from "@/components/page";
 import { useI18n, type TranslateFn } from "@/lib/i18n";
 import { useProjects } from "@/lib/project-context";
+import {
+  AppearanceSection,
+  OrganizationSection,
+  PasswordSection,
+  ProfileSection,
+} from "./account-sections";
+import {
+  AnswersSection,
+  DangerSection,
+  GeneralSection,
+  ModelSection,
+  RetrievalSection,
+} from "./project-sections";
 import { Webhooks } from "./webhooks";
 
-type Tab = "general" | "webhooks";
+const PROJECT_SECTIONS = ["general", "model", "answers", "retrieval", "webhooks", "danger"] as const;
+const ACCOUNT_SECTIONS = ["profile", "password", "organization", "appearance"] as const;
+type Section = (typeof PROJECT_SECTIONS)[number] | (typeof ACCOUNT_SECTIONS)[number];
+const ALL: readonly string[] = [...PROJECT_SECTIONS, ...ACCOUNT_SECTIONS];
 
-function General({ project, t }: { project: Project; t: TranslateFn }) {
-  const { update, remove } = useProjects();
-  const [name, setName] = useState(project.name);
-  const [chatProvider, setChatProvider] = useState<ChatProvider>(project.chat_provider);
-  const [embeddingProvider, setEmbeddingProvider] = useState<EmbeddingProvider>(
-    project.embedding_provider,
-  );
-  const [chatModel, setChatModel] = useState(project.chat_model);
-  const [embeddingModel, setEmbeddingModel] = useState(project.embedding_model);
-  const health = useApiHealth();
-  const providerStatus = health?.providers ?? null;
-  // Only the pgvector column has a fixed size, so a mismatch breaks uploads there.
-  const dimensionMismatch =
-    health?.search_backend === "postgres" && health.embeddings?.status === "mismatch"
-      ? health.embeddings
-      : null;
-  const embeddingChanged =
-    embeddingProvider !== project.embedding_provider || embeddingModel !== project.embedding_model;
-  const providerLabel = (label: string | null, id: string) => {
-    const name = label ?? t("project.providerCompatible");
-    return providerStatus && providerStatus[id] === false
-      ? t("project.providerMissing", { name })
-      : name;
-  };
-  const chatExample = CHAT_PROVIDER_OPTIONS.find((o) => o.id === chatProvider)?.example ?? "";
-  const embeddingExample =
-    EMBEDDING_PROVIDER_OPTIONS.find((o) => o.id === embeddingProvider)?.example ?? "";
-  const [threshold, setThreshold] = useState(project.confidence_threshold);
-  const [staleness, setStaleness] = useState(project.staleness_days);
-  const [systemPrompt, setSystemPrompt] = useState(project.system_prompt ?? "");
-  const [saved, setSaved] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+function sectionFromHash(): Section | null {
+  const hash = typeof window === "undefined" ? "" : window.location.hash.slice(1);
+  return ALL.includes(hash) ? (hash as Section) : null;
+}
 
-  const draftMatchesProject = name === project.name
-    && chatProvider === project.chat_provider
-    && chatModel === project.chat_model
-    && embeddingProvider === project.embedding_provider
-    && embeddingModel === project.embedding_model
-    && threshold === project.confidence_threshold
-    && staleness === project.staleness_days
-    && systemPrompt === (project.system_prompt ?? "");
-
-  async function save() {
-    setBusy(true);
-    setSaved(false);
-    setSaveError(null);
-    try {
-      const updated = await update(project.id, {
-        name: name.trim() || project.name,
-        chat_provider: chatProvider,
-        chat_model: chatModel.trim() || project.chat_model,
-        embedding_provider: embeddingProvider,
-        embedding_model: embeddingModel.trim() || project.embedding_model,
-        confidence_threshold: threshold,
-        staleness_days: staleness,
-        system_prompt: systemPrompt || null,
-      });
-      setName((current) => current === name ? updated.name : current);
-      setChatModel((current) => current === chatModel ? updated.chat_model : current);
-      setEmbeddingModel((current) => current === embeddingModel ? updated.embedding_model : current);
-      setSaved(true);
-    } catch (err) {
-      setSaveError(errorMessage(t, err));
-    } finally {
-      setBusy(false);
-    }
+function SectionBody({ section, t }: { section: Section; t: TranslateFn }) {
+  const { current } = useProjects();
+  switch (section) {
+    case "profile":
+      return <ProfileSection t={t} />;
+    case "password":
+      return <PasswordSection t={t} />;
+    case "organization":
+      return <OrganizationSection t={t} />;
+    case "appearance":
+      return <AppearanceSection t={t} />;
   }
-
-  async function onDelete() {
-    if (!window.confirm(t("project.deleteConfirm"))) return;
-    setDeleting(true);
-    try {
-      await remove(project.id);
-    } finally {
-      setDeleting(false);
-    }
+  if (!current) return <p className="set-empty">{t("settings.noProject")}</p>;
+  // Keyed on the project so switching projects resets every draft.
+  switch (section) {
+    case "general":
+      return <GeneralSection key={current.id} project={current} t={t} />;
+    case "model":
+      return <ModelSection key={current.id} project={current} t={t} />;
+    case "answers":
+      return <AnswersSection key={current.id} project={current} t={t} />;
+    case "retrieval":
+      return <RetrievalSection key={current.id} project={current} t={t} />;
+    case "webhooks":
+      return <Webhooks key={current.id} projectId={current.id} />;
+    case "danger":
+      return <DangerSection key={current.id} project={current} t={t} />;
   }
-
-  return (
-    <div className="stack">
-    <Card>
-      <CardHeader title={t("settings.general")} />
-      <CardBody>
-        <Field label={t("project.projectName")}>
-          <Input value={name} onChange={(e) => setName(e.target.value)} />
-        </Field>
-        <Field label={t("project.chatProvider")}>
-          <Select
-            value={chatProvider}
-            onChange={(e) => {
-              const next = e.target.value as ChatProvider;
-              setChatProvider(next);
-              // a model name belongs to its provider: suggest one for the new provider
-              setChatModel(
-                next === project.chat_provider
-                  ? project.chat_model
-                  : (CHAT_PROVIDER_OPTIONS.find((o) => o.id === next)?.example ?? ""),
-              );
-            }}
-          >
-            {CHAT_PROVIDER_OPTIONS.map((option) => (
-              <option key={option.id} value={option.id}>
-                {providerLabel(option.label, option.id)}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label={t("project.chatModel")}>
-          <Input
-            value={chatModel}
-            placeholder={t("project.modelPlaceholder", { example: chatExample })}
-            onChange={(e) => setChatModel(e.target.value)}
-          />
-        </Field>
-        <Field label={t("project.embeddingProvider")}>
-          <Select
-            value={embeddingProvider}
-            onChange={(e) => {
-              const next = e.target.value as EmbeddingProvider;
-              setEmbeddingProvider(next);
-              setEmbeddingModel(
-                next === project.embedding_provider
-                  ? project.embedding_model
-                  : (EMBEDDING_PROVIDER_OPTIONS.find((o) => o.id === next)?.example ?? ""),
-              );
-            }}
-          >
-            {EMBEDDING_PROVIDER_OPTIONS.map((option) => (
-              <option key={option.id} value={option.id}>
-                {providerLabel(option.label, option.id)}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        {dimensionMismatch && (
-          <InlineNotice>
-            {t("project.dimensionMismatch", {
-              configured: dimensionMismatch.configured_dimensions ?? "?",
-              actual: dimensionMismatch.actual_dimensions ?? "?",
-              model: dimensionMismatch.model ?? "",
-            })}
-          </InlineNotice>
-        )}
-        <Field
-          label={t("project.embeddingModel")}
-          hint={embeddingChanged ? t("project.embeddingChangeHint") : undefined}
-        >
-          <Input
-            value={embeddingModel}
-            placeholder={t("project.modelPlaceholder", { example: embeddingExample })}
-            onChange={(e) => setEmbeddingModel(e.target.value)}
-          />
-        </Field>
-        <Field label={t("project.confidenceThreshold")} info={t("project.confidenceThresholdHint")}>
-          <Input
-            type="number"
-            step="0.05"
-            min="0"
-            max="1"
-            value={threshold}
-            onChange={(e) => setThreshold(Number(e.target.value))}
-          />
-        </Field>
-        <Field label={t("project.stalenessDays")} info={t("project.stalenessDaysHint")}>
-          <Input
-            type="number"
-            min="1"
-            value={staleness}
-            onChange={(e) => setStaleness(Number(e.target.value))}
-          />
-        </Field>
-        <Field label={t("project.systemPrompt")}>
-          <Input
-            value={systemPrompt}
-            placeholder={t("project.systemPromptPlaceholder")}
-            onChange={(e) => setSystemPrompt(e.target.value)}
-          />
-        </Field>
-        <div role="status">
-          {saved && draftMatchesProject && <InlineSuccess>{t("settings.generalSaved")}</InlineSuccess>}
-        </div>
-        {saveError && <div role="alert"><InlineNotice>{saveError}</InlineNotice></div>}
-        <Button variant="primary" loading={busy} onClick={() => void save()}>
-          {t("common.save")}
-        </Button>
-      </CardBody>
-    </Card>
-
-    <Card>
-      <CardHeader title={t("settings.dangerZone")} subtitle={t("project.deleteConfirm")} />
-      <CardBody>
-        <Button variant="dangerSolid" loading={deleting} onClick={() => void onDelete()}>
-          {t("project.deleteProject")}
-        </Button>
-      </CardBody>
-    </Card>
-    </div>
-  );
 }
 
 export default function SettingsPage() {
   const { t } = useI18n();
-  const [tab, setTab] = useState<Tab>("general");
+  const { current } = useProjects();
+  // Null until the hash is read, so a deep link never flashes the general section first.
+  const [section, setSection] = useState<Section | null>(null);
+
+  useEffect(() => {
+    const sync = () => setSection((prev) => sectionFromHash() ?? prev ?? "general");
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+
+  const go = (next: Section) => {
+    setSection(next);
+    window.history.replaceState(null, "", `#${next}`);
+  };
+
+  const group = (title: string, items: readonly Section[], note?: string) => (
+    <div className="set-nav__group">
+      <span className="set-nav__heading">{title}</span>
+      {note ? <span className="set-nav__note">{note}</span> : null}
+      {items.map((item) => (
+        <button
+          key={item}
+          type="button"
+          className={item === "danger" ? "set-nav__item set-nav__item--danger" : "set-nav__item"}
+          aria-current={section === item ? "page" : undefined}
+          onClick={() => go(item)}
+        >
+          {t(`settings.nav_${item}`)}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <>
       <PageHeader title={t("settings.title")} subtitle={t("settings.subtitle")} />
-      <RequireProject>
-        {(projectId) => (
-          <ProjectSettings projectId={projectId} tab={tab} setTab={setTab} t={t} />
-        )}
-      </RequireProject>
-    </>
-  );
-}
-
-function ProjectSettings({
-  projectId,
-  tab,
-  setTab,
-  t,
-}: {
-  projectId: string;
-  tab: Tab;
-  setTab: (tab: Tab) => void;
-  t: TranslateFn;
-}) {
-  const { current } = useProjects();
-
-  return (
-    <>
-      <Tabs
-        value={tab}
-        onChange={setTab}
-        options={[
-          { value: "general", label: t("settings.tabGeneral") },
-          { value: "webhooks", label: t("settings.tabWebhooks") },
-        ]}
-      />
-      {tab === "general" && current && <General key={current.id} project={current} t={t} />}
-      {tab === "webhooks" && <Webhooks key={projectId} projectId={projectId} />}
+      <div className="set-layout">
+        <nav className="set-nav" aria-label={t("settings.title")}>
+          {group(t("settings.groupProject"), PROJECT_SECTIONS, current?.name)}
+          {group(t("settings.groupAccount"), ACCOUNT_SECTIONS)}
+        </nav>
+        <div className="set-main">
+          {section ? <SectionBody section={section} t={t} /> : null}
+        </div>
+      </div>
     </>
   );
 }
