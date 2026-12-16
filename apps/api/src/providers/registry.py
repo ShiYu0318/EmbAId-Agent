@@ -150,7 +150,11 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
         from langchain_ollama import ChatOllama
 
         return ChatOllama(
-            model=model, base_url=settings.ollama_base_url, num_ctx=settings.ollama_num_ctx
+            model=model,
+            base_url=settings.ollama_base_url,
+            num_ctx=settings.ollama_num_ctx,
+            reasoning=settings.ollama_reasoning,
+            temperature=settings.ollama_temperature,
         )
 
     if provider in COMPATIBLE_PROVIDERS:

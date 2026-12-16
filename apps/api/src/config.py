@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     # silently drops the start of a longer prompt, which holds the answering rules and the
     # best-ranked passage; a grounded prompt with six passages needs about 3000-5000.
     ollama_num_ctx: int = Field(default=8192, ge=2048, le=131072)
+    ollama_reasoning: bool | None = None
+    ollama_temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     # OpenAI-compatible services (see providers/registry.py)
     openrouter_api_key: str | None = None
     groq_api_key: str | None = None
