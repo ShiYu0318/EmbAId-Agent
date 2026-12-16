@@ -14,6 +14,46 @@
   overflow-wrap: anywhere;
 }
 
+.detailToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.detailToggle:hover {
+  color: var(--text);
+}
+
+.detailToggle svg {
+  transition: transform 180ms ease;
+}
+
+.detailToggle[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+/* Grid rows animate from 0fr to 1fr, so the reason unfolds to its natural height. */
+.detail {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 200ms ease;
+}
+
+.detail[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+
+.detail > div {
+  overflow: hidden;
+}
+
 .progress {
   display: grid;
   justify-items: start;
@@ -76,5 +116,9 @@
 @media (prefers-reduced-motion: reduce) {
   .activity, .completion {
     animation: none;
+  }
+
+  .detail, .detailToggle svg {
+    transition: none;
   }
 }

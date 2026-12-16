@@ -701,7 +701,7 @@ function DocRow({
         </SourceStatus>
       </td>
       <td className="kb-type-cell">{doc.source_id ? "—" : t("knowledge.sourceTypeUpload")}</td>
-      <td className="kb-time">{formatDateTime(doc.created_at, locale)}</td>
+      <td className="kb-time">{formatDateTime(doc.created_at)}</td>
       <td className="kb-num kb-chunks">{formatNumber(doc.chunk_count, locale)}</td>
       <td className="kb-num kb-tokens">{formatNumber(doc.token_count, locale)}</td>
       <td className="kb-actions-cell">
@@ -847,7 +847,7 @@ function SourceRow({
         </SourceStatus>
       </td>
       <td className="kb-type-cell">{typeLabel}</td>
-      <td className="kb-time">{formatDateTime(source.created_at, locale)}</td>
+      <td className="kb-time">{formatDateTime(source.created_at)}</td>
       <td className="kb-num kb-chunks">{formatNumber(chunkTotal, locale)}</td>
       <td className="kb-num kb-tokens">{formatNumber(tokenTotal, locale)}</td>
       <td className="kb-actions-cell">
