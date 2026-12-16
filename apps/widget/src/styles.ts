@@ -368,7 +368,19 @@ export const STYLES = `
 .bubble p { margin: 0 0 8px; }
 .bubble p:last-child { margin-bottom: 0; }
 .bubble ul, .bubble ol { margin: 4px 0 8px; padding-left: 20px; }
-.bubble a { color: color-mix(in srgb, var(--paw-primary) 70%, var(--paw-text)); }
+/* Links in answers: accent text and a hairline that grows in, never the browser's underline. */
+.bubble a {
+  color: color-mix(in srgb, var(--paw-primary) 70%, var(--paw-text));
+  font-weight: 550;
+  text-decoration: none;
+  background-image: linear-gradient(currentColor, currentColor);
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  background-size: 0% 1.5px;
+  transition: background-size 220ms var(--paw-ease);
+}
+.bubble a:hover, .bubble a:focus-visible { background-size: 100% 1.5px; }
+.message[data-role="user"] .bubble a { color: inherit; }
 .bubble code {
   font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
   font-size: 12.5px;
