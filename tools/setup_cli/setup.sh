@@ -1,5 +1,6 @@
 #!/bin/bash
-# Minimal macOS Apple Silicon bootstrap for the existing setup CLI.
+# Minimal macOS Apple Silicon and native Debian/Ubuntu LTS (x86_64) bootstrap
+# for the existing setup CLI.
 # Keep this script compatible with the Bash 3.2 shipped with macOS.
 
 # Bash 3.2 treats an empty array expansion as unset under `set -u`; this script
@@ -8,10 +9,17 @@ umask 077
 
 UV_BOOTSTRAP_VERSION="0.13.13"
 UV_BOOTSTRAP_SHA256="9e859ab62a9ad9a37ad8f33bb6982fd1529f1d6cd166355b77eb30fec703a5e5"
+LINUX_UV_BOOTSTRAP_SHA256="f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"
+UV_ARCHIVE_PREFIX="uv-aarch64-apple-darwin"
 UV_ARCHIVE_NAME="uv-aarch64-apple-darwin.tar.gz"
 UV_ARCHIVE_MEMBER="uv-aarch64-apple-darwin/uv"
 APPLE_PYTHON_SHIM_PATH="/usr/bin/python3"
 XCODE_SELECT_PATH="/usr/bin/xcode-select"
+LINUX_OS_RELEASE_PATH="/etc/os-release"
+LINUX_PROC_VERSION_PATH="/proc/version"
+PLATFORM_FAMILY="darwin"
+PLATFORM_LABEL_EN="macOS Apple Silicon"
+PLATFORM_LABEL_ZH="Apple Silicon macOS"
 EXIT_SUCCESS=0
 EXIT_FAILED=1
 EXIT_INCOMPLETE=2
@@ -48,10 +56,11 @@ Options:
   --verbose             Show safe diagnostic details / 顯示安全診斷資訊
   --help                Show this help / 顯示說明
 
-Bootstrap only supports macOS Apple Silicon. It never installs Homebrew,
-changes shell profiles, or grants authorization to the Installation Wizard.
-Bootstrap 僅支援 Apple Silicon macOS；不安裝 Homebrew、不修改 shell 設定，
-也不會替後續安裝精靈授權。
+Bootstrap supports macOS Apple Silicon and native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64).
+It never installs Homebrew, invokes sudo, modifies system Python or shell profiles,
+or grants authorization to the Installation Wizard.
+Bootstrap 支援 Apple Silicon macOS 與原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）；
+不安裝 Homebrew、不使用 sudo、不修改系統 Python 或 shell 設定，也不會替後續安裝精靈授權。
 HELP
 }
 
@@ -242,9 +251,113 @@ safe_regular_file() {
     [ ! -L "$candidate" ] && [ -f "$candidate" ]
 }
 
+stat_dir_id() {
+    if [ "$PLATFORM_FAMILY" = "linux" ]; then
+        /usr/bin/stat -c '%d:%i' "$1" 2>/dev/null
+    else
+        /usr/bin/stat -f '%d:%i' "$1" 2>/dev/null
+    fi
+}
+
+stat_dir_snapshot() {
+    if [ "$PLATFORM_FAMILY" = "linux" ]; then
+        /usr/bin/stat -c '%d:%i:%a:%Y' "$1" 2>/dev/null
+    else
+        /usr/bin/stat -f '%d:%i:%Lp:%m' "$1" 2>/dev/null
+    fi
+}
+
+stat_path_identity() {
+    if [ "$PLATFORM_FAMILY" = "linux" ]; then
+        /usr/bin/stat -c '%d:%i:%a:%s:%Y' "$1" 2>/dev/null
+    else
+        /usr/bin/stat -f '%d:%i:%Lp:%z:%m' "$1" 2>/dev/null
+    fi
+}
+
+stat_link_count() {
+    if [ "$PLATFORM_FAMILY" = "linux" ]; then
+        /usr/bin/stat -c '%h' "$1" 2>/dev/null
+    else
+        /usr/bin/stat -f '%l' "$1" 2>/dev/null
+    fi
+}
+
+sha256_tool_available() {
+    if [ "$PLATFORM_FAMILY" = "linux" ]; then
+        [ -x /usr/bin/sha256sum ] || [ -x /usr/bin/shasum ]
+    else
+        [ -x /usr/bin/shasum ]
+    fi
+}
+
+sha256_file() {
+    if [ "$PLATFORM_FAMILY" = "linux" ] && [ -x /usr/bin/sha256sum ]; then
+        /usr/bin/sha256sum "$1" 2>/dev/null
+    else
+        /usr/bin/shasum -a 256 "$1" 2>/dev/null
+    fi
+}
+
+contains_wsl_marker() {
+    case "$1" in
+        *[Mm][Ii][Cc][Rr][Oo][Ss][Oo][Ff][Tt]*|*[Ww][Ss][Ll]*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+is_linux_wsl() {
+    kernel_release=$(/usr/bin/uname -r 2>/dev/null || true)
+    if [ -n "$kernel_release" ] && contains_wsl_marker "$kernel_release"; then
+        return 0
+    fi
+    if [ -n "${WSL_DISTRO_NAME:-}" ] || [ -n "${WSL_INTEROP:-}" ]; then
+        return 0
+    fi
+    if [ -f "$LINUX_PROC_VERSION_PATH" ] && [ -r "$LINUX_PROC_VERSION_PATH" ]; then
+        proc_version=$(/bin/cat "$LINUX_PROC_VERSION_PATH" 2>/dev/null || true)
+        if [ -n "$proc_version" ] && contains_wsl_marker "$proc_version"; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
+strip_os_release_quotes() {
+    val=$1
+    case "$val" in
+        \"*\") val=${val#\"}; val=${val%\"} ;;
+        \'*\') val=${val#\'}; val=${val%\'} ;;
+    esac
+    printf '%s\n' "$val"
+}
+
+parse_linux_os_release() {
+    LINUX_DISTRO_ID=""
+    LINUX_DISTRO_VERSION=""
+    os_release_file=$LINUX_OS_RELEASE_PATH
+    if [ ! -f "$os_release_file" ] && [ "$os_release_file" = "/etc/os-release" ] \
+        && [ -f "/usr/lib/os-release" ]; then
+        os_release_file="/usr/lib/os-release"
+    fi
+    [ -f "$os_release_file" ] && [ -r "$os_release_file" ] || return 1
+    while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+        case "$raw_line" in
+            ID=*)
+                LINUX_DISTRO_ID=$(strip_os_release_quotes "${raw_line#ID=}")
+                ;;
+            VERSION_ID=*)
+                LINUX_DISTRO_VERSION=$(strip_os_release_quotes "${raw_line#VERSION_ID=}")
+                ;;
+        esac
+    done < "$os_release_file"
+    LINUX_DISTRO_ID=$(printf '%s' "$LINUX_DISTRO_ID" | /usr/bin/tr '[:upper:]' '[:lower:]' 2>/dev/null || printf '%s' "$LINUX_DISTRO_ID")
+    [ -n "$LINUX_DISTRO_ID" ] && [ -n "$LINUX_DISTRO_VERSION" ]
+}
+
 directory_identity() {
     [ -d "$1" ] && [ ! -L "$1" ] || return 1
-    /usr/bin/stat -f '%d:%i' "$1" 2>/dev/null
+    stat_dir_id "$1"
 }
 
 managed_python_dir_snapshot() {
@@ -255,11 +368,11 @@ managed_python_dir_snapshot() {
         printf '%s\n' missing
         return 0
     fi
-    root_identity=$(/usr/bin/stat -f '%d:%i:%Lp:%m' "$managed_root" 2>/dev/null) || return 1
+    root_identity=$(stat_dir_snapshot "$managed_root") || return 1
     managed_bin="$managed_root/bin"
     safe_directory_or_missing "$managed_bin" || return 1
     if [ -e "$managed_bin" ]; then
-        bin_identity=$(/usr/bin/stat -f '%d:%i:%Lp:%m' "$managed_bin" 2>/dev/null) || return 1
+        bin_identity=$(stat_dir_snapshot "$managed_bin") || return 1
     else
         bin_identity=missing
     fi
@@ -287,8 +400,35 @@ fi
 
 OS_NAME=$(/usr/bin/uname -s 2>/dev/null) || fail "$EXIT_FAILED" "Platform cannot be verified." "無法確認執行平台。"
 ARCH_NAME=$(/usr/bin/uname -m 2>/dev/null) || fail "$EXIT_FAILED" "Platform architecture cannot be verified." "無法確認平台架構。"
-if [ "$OS_NAME" != "Darwin" ] || [ "$ARCH_NAME" != "arm64" ]; then
-    fail "$EXIT_INCOMPLETE" "Unsupported platform. Bootstrap requires macOS Apple Silicon; no changes were made." "平台不支援。Bootstrap 僅支援 Apple Silicon macOS；未執行任何變更。"
+if [ "$OS_NAME" = "Darwin" ] && [ "$ARCH_NAME" = "arm64" ]; then
+    PLATFORM_FAMILY="darwin"
+    PLATFORM_LABEL_EN="macOS Apple Silicon"
+    PLATFORM_LABEL_ZH="Apple Silicon macOS"
+elif [ "$OS_NAME" = "Linux" ]; then
+    linux_supported=0
+    case "$ARCH_NAME" in
+        x86_64|amd64)
+            if ! is_linux_wsl && parse_linux_os_release; then
+                case "$LINUX_DISTRO_ID:$LINUX_DISTRO_VERSION" in
+                    debian:12|debian:13|ubuntu:22.04|ubuntu:24.04)
+                        linux_supported=1
+                        ;;
+                esac
+            fi
+            ;;
+    esac
+    if [ "$linux_supported" -ne 1 ]; then
+        fail "$EXIT_INCOMPLETE" "Unsupported platform. Bootstrap supports macOS Apple Silicon and native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64); no changes were made." "平台不支援。Bootstrap 僅支援 Apple Silicon macOS 與原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）；未執行任何變更。"
+    fi
+    PLATFORM_FAMILY="linux"
+    UV_BOOTSTRAP_SHA256=$LINUX_UV_BOOTSTRAP_SHA256
+    UV_ARCHIVE_PREFIX="uv-x86_64-unknown-linux-gnu"
+    UV_ARCHIVE_NAME="uv-x86_64-unknown-linux-gnu.tar.gz"
+    UV_ARCHIVE_MEMBER="uv-x86_64-unknown-linux-gnu/uv"
+    PLATFORM_LABEL_EN="Linux (${LINUX_DISTRO_ID} ${LINUX_DISTRO_VERSION}, x86_64)"
+    PLATFORM_LABEL_ZH="Linux（${LINUX_DISTRO_ID} ${LINUX_DISTRO_VERSION}，x86_64）"
+else
+    fail "$EXIT_INCOMPLETE" "Unsupported platform. Bootstrap supports macOS Apple Silicon and native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64); no changes were made." "平台不支援。Bootstrap 僅支援 Apple Silicon macOS 與原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）；未執行任何變更。"
 fi
 
 CLI_DIR="$ROOT/tools/setup_cli"
@@ -328,7 +468,7 @@ if [ -d "$CLI_VENV" ]; then
         || fail "$EXIT_FAILED" "The existing CLI interpreter is missing or not executable; it will not be replaced." "既有 CLI interpreter 缺少或不可執行；不會自動替換。"
 fi
 
-LOCK_SNAPSHOT=$(/usr/bin/shasum -a 256 "$LOCKFILE" 2>/dev/null) \
+LOCK_SNAPSHOT=$(sha256_file "$LOCKFILE") \
     || fail "$EXIT_FAILED" "The CLI lockfile cannot be safely inspected." "無法安全檢查 CLI lockfile。"
 LOCK_SNAPSHOT=${LOCK_SNAPSHOT%% *}
 
@@ -367,9 +507,15 @@ append_safe_path_entry() {
 for path_entry in "${PATH_INPUT[@]}"; do
     append_safe_path_entry "$path_entry"
 done
-for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do
-    append_safe_path_entry "$path_entry"
-done
+if [ "$PLATFORM_FAMILY" = "darwin" ]; then
+    for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do
+        append_safe_path_entry "$path_entry"
+    done
+else
+    for path_entry in /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do
+        append_safe_path_entry "$path_entry"
+    done
+fi
 set +f
 [ -n "$SAFE_PATH" ] || fail "$EXIT_FAILED" "No safe executable search path is available." "沒有可用的安全 executable 搜尋路徑。"
 PATH=$SAFE_PATH
@@ -411,7 +557,7 @@ run_bounded() {
 
 file_identity() {
     [ -f "$1" ] && [ ! -L "$1" ] || return 1
-    /usr/bin/stat -f '%d:%i:%Lp:%z:%m' "$1" 2>/dev/null
+    stat_path_identity "$1"
 }
 
 # Run a mutating child in its own process group so Ctrl+C/TERM can be forwarded
@@ -576,7 +722,7 @@ python_version_ok() {
     [ -n "$APPLE_PYTHON_EXPECTED_RUNTIME" ] || return 2
     expected_executable=$APPLE_PYTHON_EXPECTED_RUNTIME
     result=$(run_bounded 10 /usr/bin/env -i PATH="$SAFE_PATH" HOME="${HOME:-/}" \
-        "$executable" -I -B -c 'import os,platform,sys; print("%d.%d.%d" % sys.version_info[:3]); print(os.path.realpath(sys.executable)); print(os.path.realpath(sys.prefix)); print(os.path.realpath(sys.base_prefix)); print(platform.machine()); print("__EMBAID_PYTHON_PROBE_END__")' 2>/dev/null)
+        "$executable" -I -B -c 'import os,platform,sys; print("%d.%d.%d" % sys.version_info[:3]); print(os.path.realpath(sys.executable)); print(os.path.realpath(sys.prefix)); print(os.path.realpath(sys.base_prefix)); print(platform.machine() if sys.argv[1] == "darwin" else f"{platform.machine()}/{platform.architecture()[0]}"); print("__EMBAID_PYTHON_PROBE_END__")' "$PLATFORM_FAMILY" 2>/dev/null)
     command_status=$?
     [ "$command_status" -eq 0 ] || return 2
     if [ "$APPLE_PYTHON_SHIM_CONFIRMED" -eq 1 ]; then
@@ -613,7 +759,11 @@ python_version_ok() {
     # A venv (including apps/api/.venv) is not a base Python candidate.
     # Probe its runtime identity instead of classifying it as a missing binary.
     [ "$actual_prefix" = "$actual_base_prefix" ] || return 3
-    case "$actual_arch" in arm64|aarch64) ;; *) return 1 ;; esac
+    if [ "$PLATFORM_FAMILY" = "linux" ]; then
+        case "$actual_arch" in x86_64/64bit|amd64/64bit) ;; *) return 1 ;; esac
+    else
+        case "$actual_arch" in arm64|aarch64) ;; *) return 1 ;; esac
+    fi
     PYTHON_VERIFIED_EXECUTABLE=$expected_executable
     if [ "$major" -gt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -ge 13 ]; }; then
         return 0
@@ -631,6 +781,9 @@ apple_python_probe_state() {
     APPLE_PYTHON_SHIM_CONFIRMED=0
     APPLE_PYTHON_EXPECTED_RUNTIME=$resolved
     APPLE_PYTHON_EXPECTED_RUNTIME_IDENTITY=""
+    if [ "$PLATFORM_FAMILY" != "darwin" ]; then
+        return 0
+    fi
     known_shim_resolved=""
     if [ "$candidate" != "$APPLE_PYTHON_SHIM_PATH" ] \
         && [ "$resolved" != "$APPLE_PYTHON_SHIM_PATH" ]; then
@@ -675,7 +828,7 @@ apple_python_probe_state() {
 venv_identity() {
     executable=$1
     output=$(run_bounded 10 /usr/bin/env -i PATH="$SAFE_PATH" HOME="${HOME:-/}" \
-        "$executable" -I -B -c 'import os,platform,sys; p=os.path.abspath(sys.argv[1]); a=os.path.abspath(sys.prefix); expected=os.path.realpath(sys.argv[2]); actual=os.path.realpath(sys.executable); arch=platform.machine() in ("arm64", "aarch64"); print("valid" if a == p and actual == expected and sys.version_info >= (3,13) and arch else "wrong_prefix" if a != p or actual != expected else "incompatible")' "$CLI_VENV" "$executable" 2>/dev/null)
+        "$executable" -I -B -c 'import os,platform,sys; p=os.path.abspath(sys.argv[1]); a=os.path.abspath(sys.prefix); expected=os.path.realpath(sys.argv[2]); actual=os.path.realpath(sys.executable); fam=sys.argv[3]; arch=(platform.machine().lower() in ("x86_64", "amd64") and platform.architecture()[0] == "64bit") if fam == "linux" else (platform.machine().lower() in ("arm64", "aarch64")); print("valid" if a == p and actual == expected and sys.version_info >= (3,13) and arch else "wrong_prefix" if a != p or actual != expected else "incompatible")' "$CLI_VENV" "$executable" "$PLATFORM_FAMILY" 2>/dev/null)
     status=$?
     [ "$status" -eq 0 ] || return 2
     case "$output" in
@@ -718,10 +871,10 @@ cli_venv_snapshot() {
     venv_identity "$CLI_PYTHON" || return 1
     for path in "$CLI_VENV" "$CLI_VENV/pyvenv.cfg" "$CLI_VENV/bin" \
         "$CLI_VENV/lib" "$CLI_PYTHON"; do
-        path_identity=$(/usr/bin/stat -f '%d:%i:%Lp:%z:%m' "$path" 2>/dev/null) || return 1
+        path_identity=$(stat_path_identity "$path") || return 1
         printf '%s\n' "$path_identity"
     done
-    cfg_digest=$(/usr/bin/shasum -a 256 "$CLI_VENV/pyvenv.cfg" 2>/dev/null) || return 1
+    cfg_digest=$(sha256_file "$CLI_VENV/pyvenv.cfg") || return 1
     printf '%s\n' "${cfg_digest%% *}"
     if [ -L "$CLI_PYTHON" ]; then
         python_link=$(/usr/bin/readlink "$CLI_PYTHON" 2>/dev/null) || return 1
@@ -1018,7 +1171,7 @@ if [ -d "$CLI_VENV" ]; then
     esac
 else
     PYTHON_CANDIDATES=()
-    for name in python3.13 python3; do
+    for name in python3.13 python3.14 python3; do
         candidate=$(type -P "$name" 2>/dev/null || true)
         if [ -n "$candidate" ]; then
             duplicate=0
@@ -1127,12 +1280,12 @@ manifest_bytes_snapshot() {
     for manifest in "$ROOT/package.json" "$ROOT/apps/api/pyproject.toml" \
         "$ROOT/tools/setup_cli/pyproject.toml" "$ROOT/tools/setup_cli/uv.lock"; do
         safe_regular_file "$manifest" || return 1
-        hash_line=$(/usr/bin/shasum -a 256 "$manifest" 2>/dev/null) || return 1
+        hash_line=$(sha256_file "$manifest") || return 1
         printf '%s\n' "${hash_line%% *}"
     done
     if [ -f "$ROOT/.nvmrc" ]; then
         safe_regular_file "$ROOT/.nvmrc" || return 1
-        hash_line=$(/usr/bin/shasum -a 256 "$ROOT/.nvmrc" 2>/dev/null) || return 1
+        hash_line=$(sha256_file "$ROOT/.nvmrc") || return 1
         printf '%s\n' "${hash_line%% *}"
     else
         printf '%s\n' absent
@@ -1176,7 +1329,7 @@ if [ "$CLI_READY" -ne 1 ]; then
 fi
 
 print_plan() {
-    say "Bootstrap preflight (macOS Apple Silicon)" "Bootstrap 預檢（Apple Silicon macOS）"
+    say "Bootstrap preflight ($PLATFORM_LABEL_EN)" "Bootstrap 預檢（$PLATFORM_LABEL_ZH）"
     if [ -n "$REPOSITORY_SNAPSHOT" ]; then
         say "Repository: Validated" "Repository：已驗證"
     else
@@ -1191,8 +1344,13 @@ print_plan() {
         say "CLI environment and locked dependencies: Require preparation" "CLI 環境與鎖定依賴：需要準備"
     fi
     if [ "$UV_STATUS" = "Missing" ]; then
-        say "  Prepare uv $UV_BOOTSTRAP_VERSION from the fixed Astral Apple Silicon release; verify SHA-256; store under .setup/bootstrap-uv/." \
-            "  從固定的 Astral Apple Silicon 發行版準備 uv ${UV_BOOTSTRAP_VERSION}、驗證 SHA-256，存於 .setup/bootstrap-uv/。"
+        if [ "$PLATFORM_FAMILY" = "linux" ]; then
+            say "  Prepare uv $UV_BOOTSTRAP_VERSION from the fixed Astral Linux x86_64 release; verify SHA-256; store under .setup/bootstrap-uv/." \
+                "  從固定的 Astral Linux x86_64 發行版準備 uv ${UV_BOOTSTRAP_VERSION}、驗證 SHA-256，存於 .setup/bootstrap-uv/。"
+        else
+            say "  Prepare uv $UV_BOOTSTRAP_VERSION from the fixed Astral Apple Silicon release; verify SHA-256; store under .setup/bootstrap-uv/." \
+                "  從固定的 Astral Apple Silicon 發行版準備 uv ${UV_BOOTSTRAP_VERSION}、驗證 SHA-256，存於 .setup/bootstrap-uv/。"
+        fi
     fi
     if [ -z "$PYTHON_PATH" ]; then
         say "  Download CPython 3.13 with uv into .setup/python/ (separate from apps/api/.venv)." \
@@ -1202,7 +1360,12 @@ print_plan() {
         say "  Run uv sync --project tools/setup_cli --locked into tools/setup_cli/.venv." \
             "  執行 uv sync --project tools/setup_cli --locked，目標為 tools/setup_cli/.venv。"
     fi
-    say "Homebrew is not required by Bootstrap and will not be installed." "Bootstrap 不需要 Homebrew，也不會安裝 Homebrew。"
+    if [ "$PLATFORM_FAMILY" = "linux" ]; then
+        say "System packages and system Python are not modified by Bootstrap; no sudo is used." \
+            "Bootstrap 不會修改系統套件或系統 Python，也不會使用 sudo。"
+    else
+        say "Homebrew is not required by Bootstrap and will not be installed." "Bootstrap 不需要 Homebrew，也不會安裝 Homebrew。"
+    fi
 }
 
 if [ "$CLI_READY" -eq 1 ]; then
@@ -1304,7 +1467,7 @@ recheck_authorized_inputs \
 
 # Revalidate repository identity and locked inputs immediately before mutation.
 safe_regular_file "$LOCKFILE" || fail "$EXIT_FAILED" "The CLI lockfile changed type after preflight." "CLI lockfile 在預檢後改變檔案類型。"
-LOCK_NOW=$(/usr/bin/shasum -a 256 "$LOCKFILE" 2>/dev/null) || fail "$EXIT_FAILED" "The CLI lockfile cannot be rechecked." "無法重新檢查 CLI lockfile。"
+LOCK_NOW=$(sha256_file "$LOCKFILE") || fail "$EXIT_FAILED" "The CLI lockfile cannot be rechecked." "無法重新檢查 CLI lockfile。"
 LOCK_NOW=${LOCK_NOW%% *}
 [ "$LOCK_NOW" = "$LOCK_SNAPSHOT" ] || fail "$EXIT_INCOMPLETE" "The CLI lockfile changed after preflight; inspect and authorize a fresh run." "CLI lockfile 在預檢後已變更；請重新檢查並授權。"
 
@@ -1313,7 +1476,7 @@ if [ "$UV_STATUS" = "Missing" ]; then
     safe_directory_or_missing "$ROOT/.setup/bootstrap-uv" || fail "$EXIT_FAILED" "The uv destination became unsafe." "uv 目的地變得不安全。"
     [ ! -e "$UV_MANAGED_DIR" ] && [ ! -L "$UV_MANAGED_DIR" ] \
         || fail "$EXIT_INCOMPLETE" "The uv destination appeared after preflight; nothing was overwritten." "uv 目的地在預檢後出現；未覆寫任何內容。"
-    [ -x /usr/bin/curl ] && [ -x /usr/bin/shasum ] && [ -x /usr/bin/tar ] && [ -x /usr/bin/stat ] \
+    [ -x /usr/bin/curl ] && sha256_tool_available && [ -x /usr/bin/tar ] && [ -x /usr/bin/stat ] \
         || fail "$EXIT_INCOMPLETE" "Secure uv download prerequisites are unavailable; install uv manually from the official Astral release." "安全下載 uv 所需工具不可用；請從 Astral 官方發行版手動準備 uv。"
     if [ -n "$PYTHON_PATH" ]; then
         assert_selected_python "$PYTHON_PATH" \
@@ -1353,16 +1516,16 @@ if [ "$UV_STATUS" = "Missing" ]; then
         || fail "$EXIT_INCOMPLETE" "Repository paths or manifests changed during download; no later preparation was started." "下載期間 Repository 路徑或 manifest 已變更；未繼續後續準備。"
     safe_regular_file "$TMP_DIR/$UV_ARCHIVE_NAME" \
         || fail "$EXIT_FAILED" "The downloaded uv archive is not a regular file." "下載的 uv 壓縮檔不是一般檔案。"
-    archive_links=$(/usr/bin/stat -f '%l' "$TMP_DIR/$UV_ARCHIVE_NAME" 2>/dev/null) \
+    archive_links=$(stat_link_count "$TMP_DIR/$UV_ARCHIVE_NAME") \
         || fail "$EXIT_FAILED" "The downloaded uv archive identity cannot be checked." "無法檢查下載 uv 壓縮檔身分。"
     [ "$archive_links" = "1" ] \
         || fail "$EXIT_FAILED" "The downloaded uv archive has an unsafe hard-link identity." "下載的 uv 壓縮檔 hard link 身分不安全。"
-    actual_sha=$(/usr/bin/shasum -a 256 "$TMP_DIR/$UV_ARCHIVE_NAME" 2>/dev/null) \
+    actual_sha=$(sha256_file "$TMP_DIR/$UV_ARCHIVE_NAME") \
         || fail "$EXIT_FAILED" "The uv archive checksum could not be verified." "無法驗證 uv 壓縮檔 checksum。"
     actual_sha=${actual_sha%% *}
     [ "$actual_sha" = "$UV_BOOTSTRAP_SHA256" ] \
         || fail "$EXIT_FAILED" "The uv archive checksum did not match; it was not installed." "uv 壓縮檔 checksum 不符；未安裝。"
-    /usr/bin/tar -tvzf "$TMP_DIR/$UV_ARCHIVE_NAME" > "$TMP_DIR/archive.details" 2>/dev/null \
+    /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/tar -tvzf "$TMP_DIR/$UV_ARCHIVE_NAME" > "$TMP_DIR/archive.details" 2>/dev/null \
         || fail "$EXIT_FAILED" "The verified uv archive could not be inspected." "無法檢查已驗證的 uv 壓縮檔。"
     archive_uv_count=0
     archive_uvx_count=0
@@ -1372,18 +1535,18 @@ if [ "$UV_STATUS" = "Missing" ]; then
         member_type=${detail:0:1}
         member=${detail##* }
         case "$member" in
-            uv-aarch64-apple-darwin/)
+            "$UV_ARCHIVE_PREFIX"/)
                 [ "$member_type" = "d" ] \
                     || fail "$EXIT_FAILED" "The uv archive root is not a directory." "uv 壓縮檔根路徑不是目錄。"
                 archive_root_count=$((archive_root_count + 1))
                 ;;
-            uv-aarch64-apple-darwin/uv)
+            "$UV_ARCHIVE_PREFIX"/uv)
                 [ "$member_type" = "-" ] \
                     || fail "$EXIT_FAILED" "The uv archive executable is not a regular file." "uv 壓縮檔 executable 不是一般檔案。"
                 case "$detail" in *x*) ;; *) fail "$EXIT_FAILED" "The uv archive executable is not marked executable." "uv 壓縮檔 executable 未標記為可執行。" ;; esac
                 archive_uv_count=$((archive_uv_count + 1))
                 ;;
-            uv-aarch64-apple-darwin/uvx)
+            "$UV_ARCHIVE_PREFIX"/uvx)
                 [ "$member_type" = "-" ] \
                     || fail "$EXIT_FAILED" "The uv archive contains an unsafe uvx entry." "uv 壓縮檔含有不安全的 uvx 項目。"
                 archive_uvx_count=$((archive_uvx_count + 1))
@@ -1396,11 +1559,11 @@ if [ "$UV_STATUS" = "Missing" ]; then
     [ "$archive_uv_count" -eq 1 ] \
         || fail "$EXIT_FAILED" "The expected uv executable is missing from the archive." "壓縮檔缺少預期的 uv executable。"
     /bin/mkdir "$TMP_DIR/extracted" || fail "$EXIT_FAILED" "Cannot prepare the uv extraction directory." "無法準備 uv 解壓目錄。"
-    /usr/bin/tar -xzf "$TMP_DIR/$UV_ARCHIVE_NAME" -C "$TMP_DIR/extracted" -o "$UV_ARCHIVE_MEMBER" \
+    /usr/bin/env -i PATH=/usr/bin:/bin /usr/bin/tar -xzf "$TMP_DIR/$UV_ARCHIVE_NAME" -C "$TMP_DIR/extracted" -o "$UV_ARCHIVE_MEMBER" \
         || fail "$EXIT_FAILED" "The uv archive could not be extracted safely." "無法安全解壓 uv 壓縮檔。"
     [ ! -L "$TMP_DIR/extracted/$UV_ARCHIVE_MEMBER" ] && [ -f "$TMP_DIR/extracted/$UV_ARCHIVE_MEMBER" ] \
         || fail "$EXIT_FAILED" "The expected uv executable is missing from the archive." "壓縮檔缺少預期的 uv executable。"
-    extracted_links=$(/usr/bin/stat -f '%l' "$TMP_DIR/extracted/$UV_ARCHIVE_MEMBER" 2>/dev/null) \
+    extracted_links=$(stat_link_count "$TMP_DIR/extracted/$UV_ARCHIVE_MEMBER") \
         || fail "$EXIT_FAILED" "The extracted uv executable identity cannot be checked." "無法檢查解壓後 uv executable 身分。"
     [ "$extracted_links" = "1" ] \
         || fail "$EXIT_FAILED" "The extracted uv executable is an unsafe hard link." "解壓後 uv executable 是不安全的 hard link。"
@@ -1514,7 +1677,7 @@ if [ "$SYNC_REQUIRED" -eq 1 ]; then
         || fail "$EXIT_INCOMPLETE" "The authorized uv executable changed before CLI synchronization." "CLI 同步前已授權 uv executable 發生變更。"
     assert_selected_python "$PYTHON_FOR_SYNC" \
         || fail "$EXIT_INCOMPLETE" "The authorized Python executable changed before CLI synchronization." "CLI 同步前已授權 Python executable 發生變更。"
-    LOCK_NOW=$(/usr/bin/shasum -a 256 "$LOCKFILE" 2>/dev/null) || fail "$EXIT_FAILED" "The CLI lockfile cannot be rechecked before sync." "同步前無法重新檢查 CLI lockfile。"
+    LOCK_NOW=$(sha256_file "$LOCKFILE") || fail "$EXIT_FAILED" "The CLI lockfile cannot be rechecked before sync." "同步前無法重新檢查 CLI lockfile。"
     LOCK_NOW=${LOCK_NOW%% *}
     [ "$LOCK_NOW" = "$LOCK_SNAPSHOT" ] || fail "$EXIT_INCOMPLETE" "The CLI lockfile changed before sync; no sync was started." "CLI lockfile 在同步前變更；未開始同步。"
     recheck_authorized_inputs 1 1 \
@@ -1530,7 +1693,7 @@ if [ "$SYNC_REQUIRED" -eq 1 ]; then
         || fail "$EXIT_FAILED" "Locked CLI dependency synchronization failed. The environment was not removed or rebuilt." "CLI 鎖定依賴同步失敗；未刪除或重建環境。"
 fi
 
-LOCK_NOW=$(/usr/bin/shasum -a 256 "$LOCKFILE" 2>/dev/null) \
+LOCK_NOW=$(sha256_file "$LOCKFILE") \
     || fail "$EXIT_FAILED" "The CLI lockfile could not be verified after preparation." "準備完成後無法驗證 CLI lockfile。"
 LOCK_NOW=${LOCK_NOW%% *}
 [ "$LOCK_NOW" = "$LOCK_SNAPSHOT" ] \

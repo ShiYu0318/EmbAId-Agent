@@ -36,29 +36,107 @@ def is_pnpm_javascript_entrypoint(executable: Path | None) -> bool:
 
 
 def discover_repository_uv(repo_root: Path) -> Path | None:
-    """Discover only the Bootstrap-managed uv executable, without mutation."""
+    """Discover a verified repository-local uv executable, without mutation."""
     root = Path(os.path.abspath(os.fspath(repo_root)))
     setup = root / ".setup"
-    runtime = setup / "bootstrap-uv"
-    for directory in (setup, runtime):
+    try:
+        setup_info = setup.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(setup_info.st_mode):
+        return None
+    candidates = (
+        ((setup / "bootstrap-uv",), setup / "bootstrap-uv" / "uv"),
+        (
+            (setup / "runtimes", setup / "runtimes" / "uv"),
+            setup / "runtimes" / "uv" / "uv",
+        ),
+    )
+    for directories, executable in candidates:
+        runtime = directories[-1]
+        valid = True
+        for directory in directories:
+            try:
+                info = directory.lstat()
+            except FileNotFoundError:
+                valid = False
+                break
+            if not stat.S_ISDIR(info.st_mode):
+                valid = False
+                break
+        if not valid:
+            continue
+        try:
+            info = executable.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or not os.access(executable, os.X_OK):
+            continue
+        try:
+            executable.resolve(strict=True).relative_to(runtime.resolve(strict=True))
+        except (OSError, ValueError):
+            continue
+        return executable
+    return None
+
+
+def _discover_repository_runtime_binary(
+    repo_root: Path, runtime_name: str, binary_name: str
+) -> Path | None:
+    """Find a verified repository-local `<repo>/.setup/runtimes/<name>/bin/<bin>`."""
+    root = Path(os.path.abspath(os.fspath(repo_root)))
+    runtime = root / ".setup" / "runtimes" / runtime_name
+    directories = (
+        root / ".setup",
+        root / ".setup" / "runtimes",
+        runtime,
+        runtime / "bin",
+    )
+    for directory in directories:
         try:
             info = directory.lstat()
         except FileNotFoundError:
             return None
         if not stat.S_ISDIR(info.st_mode):
-            return None
-    executable = runtime / "uv"
+            raise ValueError(
+                f"repository-local {runtime_name} runtime directory is unsafe"
+            )
+    executable = runtime / "bin" / binary_name
     try:
         info = executable.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(info.st_mode) or not os.access(executable, os.X_OK):
-        return None
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+        raise ValueError(
+            f"repository-local {runtime_name} executable has an invalid file type"
+        )
     try:
-        executable.resolve(strict=True).relative_to(runtime.resolve(strict=True))
-    except (OSError, ValueError):
-        return None
-    return executable
+        target = executable.resolve(strict=True)
+        target.relative_to(runtime.resolve(strict=True))
+        target_info = target.stat()
+    except (OSError, ValueError) as error:
+        raise ValueError(
+            f"repository-local {runtime_name} executable is unsafe"
+        ) from error
+    if not stat.S_ISREG(target_info.st_mode):
+        raise ValueError(
+            f"repository-local {runtime_name} executable is not a regular file"
+        )
+    if not os.access(executable, os.X_OK):
+        raise ValueError(
+            f"repository-local {runtime_name} executable is not executable"
+        )
+    return Path(os.path.abspath(os.fspath(executable)))
+
+
+def discover_repository_node(repo_root: Path) -> Path | None:
+    """Find a safe Wizard-local Node.js executable without changing the repository."""
+    return _discover_repository_runtime_binary(repo_root, "node", "node")
+
+
+def discover_repository_ollama(repo_root: Path) -> Path | None:
+    """Find a safe Wizard-local Ollama executable without changing the repository."""
+    return _discover_repository_runtime_binary(repo_root, "ollama", "ollama")
 
 
 def discover_repository_pnpm(repo_root: Path) -> Path | None:

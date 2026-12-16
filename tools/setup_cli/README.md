@@ -21,9 +21,11 @@ Platform identification follows the `PlatformAdapter` contract in `setup_cli/cor
 The selector uses `DarwinPlatformAdapter` on macOS, `WindowsPlatformAdapter` on native Windows,
 `LinuxPlatformAdapter` on Linux, and `UnsupportedPlatformAdapter` elsewhere. Adding another platform
 profile requires an adapter under `setup_cli/platforms/` and an update to
-`setup_cli/platforms/__init__.py`. This is Doctor platform selection only: the Wizard currently
-constructs the macOS installer by default. `InstallerAdapter` and the Orchestrator's injected adapter
-factory are extension seams, but there is no production multi-platform installer selector.
+`setup_cli/platforms/__init__.py`.
+
+Environment Doctor and Setup Wizard have distinct support scopes:
+- **Environment Doctor** supports macOS Apple Silicon, native Windows 10/11 (64-bit x64), and native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64).
+- **Bootstrap & Setup Wizard** support **macOS Apple Silicon** (`MacOSInstallerAdapter`) and **native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64, non-WSL)** (`LinuxInstallerAdapter`), selected through `setup_cli.installation.factory.default_installer_adapter`. Windows remains Doctor-only and is blocked by the Planner, Executor, and `UnsupportedInstallerAdapter`.
 
 On Windows and Linux, `tool.homebrew` is preserved as part of the 17 stable diagnostic check IDs and
 is reported as `SKIPPED` (`required: false`) rather than `WARNING`, so it does not affect the exit
@@ -530,10 +532,51 @@ explicit. Only validated Context handoffs are retained inside the current Orches
 executable paths are rechecked immediately before re-diagnosis. No global PATH, CWD or environment
 changes are made.
 
+### Linux installer adapter
+
+`setup_cli.installation.linux.LinuxInstallerAdapter` implements `InstallerAdapter` for native
+Debian 12/13 and Ubuntu 22.04/24.04 LTS (`x86_64`, 64-bit Python, excluding WSL), matching the
+Linux Environment Doctor profile. It reuses the shared `ExecutionContext`, Planner, Executor,
+`ConfigurationManager`, `OllamaHTTPClient`, npm-isolated `pnpm` installer, dependency sync, and
+Widget build verification while isolating all Linux-specific behavior:
+
+- **No Homebrew or `sudo`**: `tool.homebrew` is skipped (`homebrew.skip`), `homebrew.*` actions are
+  rejected by the adapter, and no `sudo` or system package manager (`apt`) mutations are performed.
+- **Repository-local, user-owned runtimes under `.setup/`**:
+  - `uv`: reuses PATH or `.setup/bootstrap-uv/uv` / `.setup/runtimes/uv/uv`; when missing,
+    downloads the pinned official Astral `uv-x86_64-unknown-linux-gnu.tar.gz` release over HTTPS
+    (`curl -q` with curlrc disabled), verifies SHA-256 and archive member safety, and stores it in
+    `.setup/runtimes/uv/uv`.
+  - `api_python`: reuses `apps/api/.venv` or a compatible Python >= 3.13 (including Bootstrap's
+    verified handoff); when missing or incompatible (for example Ubuntu 22.04/24.04 system Python
+    3.10/3.12 under PEP 668), uses verified `uv python install` into `.setup/python/` without
+    modifying system Python or global site-packages. `api.sync` validates `apps/api/.venv`
+    including standard Linux `lib64 -> lib` symlinks.
+  - `node`: reuses compatible PATH or `.setup/runtimes/node/bin/node`; when missing, downloads the
+    pinned official Node.js Linux x64 `.tar.gz` release matching `.nvmrc` (`22` or `20`), verifies
+    SHA-256 and tar symlink/path confinement, and publishes into `.setup/runtimes/node/`.
+  - `pnpm`: uses the selected Node.js and isolated temporary npm configs to install the exact
+    `packageManager` pin into `.setup/runtimes/pnpm/`.
+  - `ollama`: reuses PATH or `.setup/runtimes/ollama/bin/ollama`; when missing, downloads the
+    pinned official `ollama-linux-amd64.tar.zst` release, verifies SHA-256 and archive entries,
+    extracts safely (using `tar --zstd` + `zstd` or Python 3.14 `compression.zstd`), and publishes
+    into `.setup/runtimes/ollama/`.
+- **Linux Ollama lifecycle & `/proc` ownership**: works with or without `systemd`. An existing
+  healthy Ollama service (whether `systemd`-managed or user-started) is probed and reused without
+  being claimed or stopped. When starting a temporary `ollama serve` process, listener ownership is
+  verified directly through Linux `/proc/<pid>/fd` socket inodes and `/proc/net/tcp` /
+  `/proc/net/tcp6` (`LISTEN` state on the exact loopback address and port, rejecting wildcards
+  `0.0.0.0` and `::`), and only that owned process group is stopped during cleanup.
+- **Configuration ownership safety**: `ConfigurationManager` rejects foreign-owned (such as
+  `root`-owned) `apps/api` or `apps/api/.env` files on POSIX instead of attempting overwrites.
+
+GPU driver installation, permanent `systemd` service setup, WSL, containers, ARM64 Linux, and
+other Linux distributions are outside the initial Linux Setup Wizard scope.
+
 ### Bootstrap entry point (Phase 2.8)
 
 The script is anchored to its own location, so it may be invoked by absolute path from any
-working directory. From the repository root, for example:
+working directory. From the repository root on macOS Apple Silicon or supported Linux:
 
 ```sh
 bash tools/setup_cli/setup.sh --lang en --mode quick
@@ -541,14 +584,20 @@ bash tools/setup_cli/setup.sh --lang zh-TW --mode custom --dry-run
 ```
 
 The script locates the repository from its own path and supports the Wizard language, mode,
-dry-run, verbose and help options. It supports macOS Apple Silicon only. Help and dry-run are
-read-only; if the CLI is unprepared, dry-run prints the required preparation and exits 2 without
-downloading tools, creating `.setup` or a venv, or syncing dependencies.
+dry-run, verbose and help options. It supports **macOS Apple Silicon** and **native Debian 12/13 or
+Ubuntu 22.04/24.04 LTS (64-bit x86_64, excluding WSL)**. Platform-specific `stat` (BSD `-f` vs GNU
+`-c`), SHA-256 (`shasum` vs `sha256sum`), `tar`, PATH fallbacks, Apple CLT shim probing, and
+architecture checks are isolated by detected platform family. Help and dry-run are read-only; if
+the CLI is unprepared, dry-run prints the required preparation and exits 2 without downloading
+tools, creating `.setup` or a venv, or syncing dependencies.
 
-Bootstrap reuses verified uv and Python. If uv is confirmed missing, it offers only a pinned
-Astral macOS ARM64 release and checks its SHA-256 before storing it in `.setup/bootstrap-uv/`.
-If compatible Python is unavailable, it can offer uv-managed CPython 3.13 under `.setup/python/`.
-It never installs Homebrew, invokes sudo, edits shell profiles, or changes the caller's PATH.
+Bootstrap reuses verified uv and Python. If uv is confirmed missing, it offers only the pinned
+Astral release for the current platform (`uv-aarch64-apple-darwin.tar.gz` on macOS ARM64 or
+`uv-x86_64-unknown-linux-gnu.tar.gz` on Linux x86_64) and checks its SHA-256 before storing it in
+`.setup/bootstrap-uv/`. If compatible Python (>=3.13) is unavailable (such as system Python 3.12
+on Ubuntu 24.04 LTS), it can offer uv-managed CPython 3.13 under `.setup/python/`. It never
+installs Homebrew, invokes `sudo`, modifies system Python, edits shell profiles, or changes the
+caller's PATH.
 Probe errors stop the flow instead of being treated as missing tools. Bootstrap requires overall
 approval and separate approval for each download and locked dependency sync; non-TTY use cannot
 authorize changes.
@@ -679,8 +728,11 @@ Windows on ARM（`arm64`）——皆會被辨識為不在支援範圍內。需�
 平台辨識使用 `setup_cli/core/interfaces.py` 中的 `PlatformAdapter` 契約。目前選擇器在 macOS
 使用 `DarwinPlatformAdapter`，在原生 Windows 使用 `WindowsPlatformAdapter`，在 Linux 使用
 `LinuxPlatformAdapter`，其他系統則使用 `UnsupportedPlatformAdapter`。新增其他平台設定時，需在
-`setup_cli/platforms/` 新增 adapter 並更新 `setup_cli/platforms/__init__.py`。這是 Doctor 的平台選擇；Wizard 目前預設建立 macOS Installer。
-`InstallerAdapter` 與 Orchestrator 注入的 Adapter factory 是擴充位置，但目前沒有正式的多平台 Installer 選擇器。
+`setup_cli/platforms/` 新增 adapter 並更新 `setup_cli/platforms/__init__.py`。
+
+Environment Doctor 與 Setup Wizard 的支援範圍明確區分：
+- **Environment Doctor** 支援 macOS Apple Silicon、原生 Windows 10/11（64 位元 x64）與原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）。
+- **Bootstrap 與 Setup Wizard** 支援 **macOS Apple Silicon**（`MacOSInstallerAdapter`）與 **原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64，排除 WSL）**（`LinuxInstallerAdapter`），透過 `setup_cli.installation.factory.default_installer_adapter` 依平台選擇。Windows 目前僅支援 Doctor，Planner、Executor 與 `UnsupportedInstallerAdapter` 會安全阻擋安裝操作。
 
 在 Windows 與 Linux 上，`tool.homebrew` 會保留在既有的 17 個穩定 Check ID 中，並回報為
 `SKIPPED`（`required: false`）而非 `WARNING`，不影響 Exit Code。
@@ -1023,23 +1075,66 @@ Custom 模式只詢問目前相關的缺少工具、可修復版本不符、設�
 結果摘要包含最終狀態與 Exit Code、Installation Ready、各操作終止狀態、安全錯誤代碼、清理狀態及重要限制。執行中的 Ctrl+C 交由 Executor cancellation token 處理，讓本次擁有的暫時資源仍可清理；畫面更新失敗不會改寫 Executor 結果。失敗或未完成後，精靈可詢問是否重新診斷；同意後會建立新的報告、計畫、設定預覽及授權，不會自動重試。程序或 Ollama stream 清理狀態不明時會阻擋一般重試，要求先處理遺留資源。重試必須明確確認，並在重新診斷前再次檢查保留的 executable。
 只有驗證過的 Context handoff 會留在本次 Orchestrator 執行中。不修改全域 PATH、CWD 或環境變數。
 
+### Linux 安裝 Adapter
+
+`setup_cli.installation.linux.LinuxInstallerAdapter` 實作 `InstallerAdapter`，正式支援原生
+Debian 12/13 與 Ubuntu 22.04/24.04 LTS（`x86_64`、64 位元 Python、排除 WSL），與 Linux
+Environment Doctor 範圍一致。它沿用共用 `ExecutionContext`、Planner、Executor、
+`ConfigurationManager`、`OllamaHTTPClient`、隔離 npm 設定的 `pnpm` 安裝、依賴同步與 Widget
+建置驗證，並將 Linux 專屬邏輯隔離如下：
+
+- **不使用 Homebrew 或 `sudo`**：`tool.homebrew` 會略過（`homebrew.skip`），Adapter 會拒絕
+  `homebrew.*` 操作，且全程不呼叫 `sudo`、不修改系統套件管理器（`apt`）或 Shell 設定檔。
+- **Repository 本機、使用者擁有的 `.setup/` runtime**：
+  - `uv`：優先重用 PATH 或 `.setup/bootstrap-uv/uv`／`.setup/runtimes/uv/uv`；缺少時以
+    HTTPS（`curl -q` 停用 curlrc）下載固定版本 Astral `uv-x86_64-unknown-linux-gnu.tar.gz`，
+    驗證 SHA-256 與壓縮檔內容安全性後存於 `.setup/runtimes/uv/uv`。
+  - `api_python`：優先重用 `apps/api/.venv` 或相容 Python >= 3.13（包含 Bootstrap 驗證後的
+    handoff）；系統 Python 版本過舊（如 Ubuntu 22.04/24.04 的 3.10/3.12 且受 PEP 668 限制）時，
+    使用已驗證的 `uv python install` 安裝至 `.setup/python/`，絕不修改系統 Python 或全域套件。
+    `api.sync` 驗證 `apps/api/.venv` 並相容 Linux 常見的 `lib64 -> lib` 符號連結。
+  - `node`：優先重用相容 PATH 或 `.setup/runtimes/node/bin/node`；缺少時下載符合 `.nvmrc`
+    （`22` 或 `20`）的固定官方 Node.js Linux x64 `.tar.gz`，驗證 SHA-256 與解壓路徑／符號連結
+    邊界後存於 `.setup/runtimes/node/`。
+  - `pnpm`：使用所選 Node.js 與隔離暫存 npm 設定檔安裝精確 `packageManager` 版本至
+    `.setup/runtimes/pnpm/`。
+  - `ollama`：優先重用 PATH 或 `.setup/runtimes/ollama/bin/ollama`；缺少時下載固定官方
+    `ollama-linux-amd64.tar.zst`，驗證 SHA-256 與壓縮檔清單後安全解壓（使用 `tar --zstd` +
+    `zstd` 或 Python 3.14 `compression.zstd`）至 `.setup/runtimes/ollama/`。
+- **Linux Ollama 服務生命週期與 `/proc` 所有權驗證**：不假設環境具備 `systemd`。既有正常運作的
+  Ollama 服務（不論由 `systemd` 或使用者自行啟動）會直接重用，絕不認領或停止。需要啟動暫時
+  `ollama serve` 時，直接透過 Linux `/proc/<pid>/fd` socket inode 與 `/proc/net/tcp`／
+  `/proc/net/tcp6` 驗證該程序確實於目標 loopback 位址與 port 處於 `LISTEN` 狀態（拒絕
+  `0.0.0.0` 與 `::` 萬用監聽），清理時僅停止本次建立並確認擁有權的程序群組。
+- **設定檔所有權保護**：POSIX 上若 `apps/api` 或 `apps/api/.env` 屬於其他使用者（例如
+  `root`），`ConfigurationManager` 會拒絕修改而非嘗試覆寫。
+
+GPU 驅動安裝、永久 `systemd` 服務管理、WSL、容器、ARM64 Linux 及其他發行版本不列為首版 Linux
+Setup Wizard 支援範圍。
+
 ### Bootstrap 入口（Phase 2.8）
 
-腳本以自身位置定位 Repository，因此可從任意工作目錄使用絕對路徑啟動。從 Repository 根目錄執行的範例如下：
+腳本以自身位置定位 Repository，因此可從任意工作目錄使用絕對路徑啟動。在 macOS Apple Silicon
+或支援的 Linux 發行版本上，從 Repository 根目錄執行的範例如下：
 
 ```sh
 bash tools/setup_cli/setup.sh --lang en --mode quick
 bash tools/setup_cli/setup.sh --lang zh-TW --mode custom --dry-run
 ```
 
-腳本依自身位置定位 Repository，接受 Wizard 的語言、模式、dry-run、verbose 與 help 選項，僅支援
-Apple Silicon macOS。Help 與 dry-run 為唯讀；若 CLI 尚未準備好，dry-run 只顯示準備計畫並以 exit code 2
-結束，不下載工具、不建立 `.setup` 或虛擬環境，也不同步依賴。
+腳本依自身位置定位 Repository，接受 Wizard 的語言、模式、dry-run、verbose 與 help 選項，支援
+**macOS Apple Silicon** 與 **原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64，排除
+WSL）**。平台專屬的 `stat`（BSD `-f` 與 GNU `-c`）、SHA-256（`shasum` 與 `sha256sum`）、`tar`、
+PATH 回退、Apple CLT shim 探測與架構驗證皆依偵測平台分離。Help 與 dry-run 為唯讀；若 CLI 尚未
+準備好，dry-run 只顯示準備計畫並以 exit code 2 結束，不下載工具、不建立 `.setup` 或虛擬環境，
+也不同步依賴。
 
-Bootstrap 會重用已驗證的 uv 與 Python。只有確認 uv 缺少時，才提供固定的 Astral macOS ARM64 發行版，並在放入
-`.setup/bootstrap-uv/` 前驗證 SHA-256。若找不到相容 Python，可提出使用 uv 將 CPython 3.13 安裝至
-`.setup/python/`。流程不安裝 Homebrew、不呼叫 sudo、不修改 shell profile 或呼叫端 PATH；探測錯誤會停止，
-不會被當成工具缺少。Bootstrap 先取得整體確認，再對每項下載與鎖定依賴同步分別確認；非互動環境不能授權變更。
+Bootstrap 會重用已驗證的 uv 與 Python。只有確認 uv 缺少時，才提供對應平台的固定 Astral 發行版
+（macOS ARM64 為 `uv-aarch64-apple-darwin.tar.gz`，Linux x86_64 為
+`uv-x86_64-unknown-linux-gnu.tar.gz`），並在放入 `.setup/bootstrap-uv/` 前驗證 SHA-256。若找不到
+相容 Python（>=3.13，例如 Ubuntu 24.04 LTS 系統 Python 為 3.12），可提出使用 uv 將 CPython 3.13
+安裝至 `.setup/python/`。流程不安裝 Homebrew、不呼叫 `sudo`、不修改系統 Python、不修改 shell
+profile 或呼叫端 PATH；探測錯誤會停止，不會被當成工具缺少。Bootstrap 先取得整體確認，再對每項下載與鎖定依賴同步分別確認；非互動環境不能授權變更。
 
 CLI 環境固定為 `tools/setup_cli/.venv`，與 `apps/api/.venv` 分離。只有路徑與 Python 身分有效的既有 CLI venv
 才會重用；無效環境不會被刪除或重建。依賴準備使用受版本控制的 `tools/setup_cli/uv.lock` 與

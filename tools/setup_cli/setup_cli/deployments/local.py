@@ -533,13 +533,22 @@ def within(path, parent):
         # be descendants of one another. Treat that relation as false while
         # retaining the executable and prefix identity checks below.
         return False
-is_arm = sys.platform != "darwin" or platform.machine().lower() in ("arm64", "aarch64")
+is_supported_arch = (
+    platform.machine().lower() in ("arm64", "aarch64")
+    if sys.platform == "darwin"
+    else (
+        platform.machine().lower() in ("x86_64", "amd64")
+        and platform.architecture()[0] == "64bit"
+    )
+    if sys.platform == "linux"
+    else True
+)
 valid = (
     norm(reported) == norm(expected)
     and norm(prefix) == norm(base_prefix)
     and not within(reported, api_venv)
     and not within(reported, cli_venv)
-    and is_arm
+    and is_supported_arch
 )
 print(f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
 sys.exit(0 if valid else 2)
@@ -1308,6 +1317,20 @@ def diagnose_ollama_installation_target(
     probe. This result is not a rewrite of Doctor's original SKIPPED check.
     """
     executable = execution_context.ollama_path
+    if executable is None:
+        try:
+            from setup_cli.installation.context import discover_repository_ollama
+
+            executable = discover_repository_ollama(execution_context.repo_root)
+        except (OSError, ValueError):
+            return CheckResult(
+                "ollama.installed",
+                "provider",
+                Status.ERROR,
+                "Could not safely inspect the repository-local Ollama executable.",
+                required=True,
+                message_key="ollama.installation.error",
+            )
     if executable is not None and (
         not executable.is_file() or not os.access(executable, os.X_OK)
     ):
@@ -1372,6 +1395,22 @@ def run_diagnostics(
             execution_context.api_venv_path or root / "apps/api/.venv"
         ):
             selected_tools["api_python"] = None
+    local_node_error = False
+    if selected_tools.get("node") is None:
+        try:
+            from setup_cli.installation.context import discover_repository_node
+
+            selected_tools["node"] = discover_repository_node(root)
+        except (OSError, ValueError):
+            local_node_error = True
+    local_ollama_error = False
+    if selected_tools.get("ollama") is None:
+        try:
+            from setup_cli.installation.context import discover_repository_ollama
+
+            selected_tools["ollama"] = discover_repository_ollama(root)
+        except (OSError, ValueError):
+            local_ollama_error = True
     local_pnpm_error = False
     local_pnpm_selected = False
     if selected_tools.get("pnpm") is None:
@@ -1461,18 +1500,31 @@ def run_diagnostics(
             "tool.homebrew", ["brew", "--version"], False, environment=environment
         )
     )
+    node_check = (
+        CheckResult(
+            "tool.node",
+            "tool",
+            Status.ERROR,
+            "Could not safely inspect the repository-local Node.js runtime.",
+            required=True,
+            message_key="tool.execution_error",
+            message_params={"tool": "Node.js"},
+        )
+        if local_node_error
+        else _tool(
+            "tool.node",
+            ["node", "--version"],
+            True,
+            node_min,
+            cwd=root,
+            environment=environment,
+            executable=selected_tools.get("node"),
+        )
+    )
     checks.extend(
         [
             homebrew_check,
-            _tool(
-                "tool.node",
-                ["node", "--version"],
-                True,
-                node_min,
-                cwd=root,
-                environment=environment,
-                executable=selected_tools.get("node"),
-            ),
+            node_check,
             pnpm_check,
             _tool(
                 "tool.uv",
@@ -1524,7 +1576,16 @@ def run_diagnostics(
         or values.get("DEFAULT_EMBEDDING_PROVIDER") == "ollama"
     )
     checks.append(
-        (
+        CheckResult(
+            "ollama.installed",
+            "provider",
+            Status.ERROR,
+            "Could not safely inspect the repository-local Ollama executable.",
+            required=True,
+            message_key="ollama.installation.error",
+        )
+        if ollama_needed and local_ollama_error
+        else (
             _provider_installation_check(
                 provider, environment, selected_tools.get("ollama")
             )

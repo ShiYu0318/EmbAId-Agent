@@ -443,6 +443,13 @@ def _safe_environment(
                 "NPM_CONFIG_USERCONFIG",
                 "NPM_CONFIG_GLOBALCONFIG",
                 "UV_PROJECT_ENVIRONMENT",
+                "UV_PYTHON_INSTALL_DIR",
+                "UV_PYTHON_BIN_DIR",
+                "UV_PYTHON_INSTALL_BIN",
+                "UV_PYTHON_DOWNLOADS",
+                "UV_NO_CACHE",
+                "UV_NO_CONFIG",
+                "UV_NO_ENV_FILE",
                 "OLLAMA_HOST",
             }:
                 continue
