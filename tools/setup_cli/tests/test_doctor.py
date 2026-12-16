@@ -432,12 +432,10 @@ class PlatformTests(unittest.TestCase):
     def test_platform_selection_uses_linux_adapter(self):
         self.assertIsInstance(get_platform_adapter("Linux"), LinuxPlatformAdapter)
 
-    def test_linux_adapter_supports_debian_and_ubuntu_lts_x86_64(self):
+    def test_linux_adapter_supports_ubuntu_2404_x86_64(self):
         cases = (
-            ("ubuntu", "22.04", "Ubuntu 22.04.5 LTS", "x86_64"),
             ("ubuntu", "24.04", "Ubuntu 24.04.5 LTS", "x86_64"),
-            ("debian", "12", "Debian GNU/Linux 12 (bookworm)", "x86_64"),
-            ("debian", "13", "Debian GNU/Linux 13 (trixie)", "AMD64"),
+            ("ubuntu", "24.04", "Ubuntu 24.04.5 LTS", "AMD64"),
         )
         for distro_id, distro_version, pretty_name, machine in cases:
             with (
@@ -482,9 +480,10 @@ class PlatformTests(unittest.TestCase):
         self,
     ):
         cases = (
-            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "20.04", "PRETTY_NAME": "Ubuntu 20.04 LTS"}, False),
-            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "24.10", "PRETTY_NAME": "Ubuntu 24.10"}, False),
-            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "debian", "VERSION_ID": "11", "PRETTY_NAME": "Debian 11"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "22.04", "PRETTY_NAME": "Ubuntu 22.04 LTS"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "26.04", "PRETTY_NAME": "Ubuntu 26.04 LTS"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "debian", "VERSION_ID": "12", "PRETTY_NAME": "Debian 12"}, False),
+            ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "debian", "VERSION_ID": "13", "PRETTY_NAME": "Debian 13"}, False),
             ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "debian", "PRETTY_NAME": "Debian testing"}, False),
             ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "fedora", "VERSION_ID": "41", "PRETTY_NAME": "Fedora 41"}, False),
             ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "arch", "PRETTY_NAME": "Arch Linux"}, False),
@@ -492,7 +491,7 @@ class PlatformTests(unittest.TestCase):
             ("Linux", "6.8.0-generic", "x86_64", "64bit", {"ID": "linuxmint", "ID_LIKE": "ubuntu", "VERSION_ID": "22"}, False),
             ("Linux", "6.8.0-generic", "x86_64", "64bit", {}, False),
             ("Linux", "6.8.0-generic", "aarch64", "64bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, False),
-            ("Linux", "6.8.0-generic", "i686", "32bit", {"ID": "debian", "VERSION_ID": "12", "PRETTY_NAME": "Debian 12"}, False),
+            ("Linux", "6.8.0-generic", "i686", "32bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, False),
             ("Linux", "6.8.0-generic", "x86_64", "32bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, False),
             ("Linux", "6.6.87-microsoft-standard-WSL2", "x86_64", "64bit", {"ID": "ubuntu", "VERSION_ID": "24.04", "PRETTY_NAME": "Ubuntu 24.04 LTS"}, True),
             ("Darwin", "24.0.0", "arm64", "64bit", {}, False),
@@ -1834,7 +1833,7 @@ class DependencyTests(unittest.TestCase):
         self.assertIn("-B", command)
         self.assertEqual(json.loads(command[-1]), [str(site_packages)])
         probe = command[command.index("-c") + 1]
-        self.assertIn('sys.platform == "win32"', probe)
+        self.assertIn("site.getsitepackages([str(venv)])", probe)
 
     @unittest.skipUnless(
         sys.platform == "win32", "runs real Windows venv python.exe dependency probe"
@@ -2043,7 +2042,7 @@ class DependencyTests(unittest.TestCase):
                     "platform.support",
                     "platform",
                     Status.PASS,
-                    "Supported: Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64).",
+                    "Supported: Ubuntu 24.04 LTS (64-bit x86_64).",
                     required=True,
                     message_key="platform.supported.linux",
                 ),
@@ -2121,13 +2120,9 @@ class DependencyTests(unittest.TestCase):
         self.assertEqual(DoctorReport(info, checks).exit_code, 0)
 
     @unittest.skipUnless(os.name == "posix", "tests Linux lib/lib64 site-packages layouts")
-    def test_linux_api_probe_supports_separate_lib64_and_deduplicates_lib64_symlink(
-        self,
-    ):
+    def test_api_probe_deduplicates_lib64_symlink(self):
         version = f"python{sys.version_info.major}.{sys.version_info.minor}"
-        stale = "python3.9" if version != "python3.9" else "python3.8"
 
-        # Case 1: lib64 -> lib symlink must not produce duplicate site-packages entries.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             _api_venv_layout(root)
@@ -2149,8 +2144,12 @@ class DependencyTests(unittest.TestCase):
             passed_paths = json.loads(run.call_args.args[0][-1])
             self.assertEqual(passed_paths, [str(site_packages)])
 
-        # Case 2: separate lib and lib64 directories both matching current Python version pass,
-        # while stale Python version in lib64 is rejected.
+    @unittest.skipUnless(
+        os.name == "posix" and sys.platlibdir == "lib",
+        "requires an interpreter that only uses lib for Unix site-packages",
+    )
+    def test_api_probe_ignores_lib64_when_interpreter_only_searches_lib(self):
+        version = f"python{sys.version_info.major}.{sys.version_info.minor}"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             _api_venv_layout(root)
@@ -2162,14 +2161,14 @@ class DependencyTests(unittest.TestCase):
             lib_site.mkdir(parents=True)
             for name in ("fastapi", "uvicorn", "pydantic", "sqlalchemy"):
                 (lib_site / name).mkdir()
-            stale_lib64 = venv / "lib64" / stale / "site-packages"
-            stale_lib64.mkdir(parents=True)
-            (stale_lib64 / "faiss").mkdir()
-            self.assertEqual(_api_dependencies(root).status, Status.FAIL)
-
             matching_lib64 = venv / "lib64" / version / "site-packages"
             matching_lib64.mkdir(parents=True)
             (matching_lib64 / "faiss").mkdir()
+            missing = _api_dependencies(root)
+            self.assertEqual(missing.status, Status.FAIL)
+            self.assertEqual(missing.message_key, "dependencies.api.incomplete")
+
+            (matching_lib64 / "faiss").rename(lib_site / "faiss")
             complete = _api_dependencies(root)
             self.assertEqual(complete.status, Status.PASS)
             self.assertEqual(DoctorReport({}, [complete]).exit_code, 0)

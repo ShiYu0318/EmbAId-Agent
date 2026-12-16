@@ -78,20 +78,20 @@ CATALOG = {
         "支援 Windows 10/11（64 位元 x64）。",
     ),
     "platform.supported.linux": (
-        "Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64) is supported.",
-        "支援 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）。",
+        "Ubuntu 24.04 LTS (64-bit x86_64) is supported.",
+        "支援 Ubuntu 24.04 LTS（64 位元 x86_64）。",
     ),
     "platform.unsupported": (
-        "This host is outside the supported macOS Apple Silicon, Windows 10/11 (64-bit x64), and native Debian/Ubuntu LTS (64-bit x86_64) scope.",
-        "目前主機不在支援的 macOS Apple Silicon、Windows 10/11（64 位元 x64）或原生 Debian/Ubuntu LTS（64 位元 x86_64）範圍內。",
+        "This host is outside the supported macOS Apple Silicon, Windows 10/11 (64-bit x64), and native Ubuntu 24.04 LTS (64-bit x86_64) scope.",
+        "目前主機不在支援的 macOS Apple Silicon、Windows 10/11（64 位元 x64）或原生 Ubuntu 24.04 LTS（64 位元 x86_64）範圍內。",
     ),
     "platform.unsupported.windows": (
         "This Windows host is outside the supported Windows 10/11 (64-bit x64) scope.",
         "此 Windows 主機不在支援的 Windows 10/11（64 位元 x64）範圍內。",
     ),
     "platform.unsupported.linux": (
-        "This Linux host is outside the supported native Debian 12/13 and Ubuntu 22.04/24.04 LTS (64-bit x86_64) scope.",
-        "此 Linux 主機不在支援的原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）範圍內。",
+        "This Linux host is outside the supported native Ubuntu 24.04 LTS (64-bit x86_64) scope.",
+        "此 Linux 主機不在支援的原生 Ubuntu 24.04 LTS（64 位元 x86_64）範圍內。",
     ),
     "tool.homebrew.not_applicable": (
         "Homebrew is not applicable on this platform; check skipped.",
@@ -490,13 +490,13 @@ CATALOG = {
 RECOMMENDATIONS = {
     "en": {
         "platform.unsupported": (
-            "Use macOS on Apple Silicon, native 64-bit Windows 10/11 (x64), or native 64-bit Debian 12/13 / Ubuntu 22.04/24.04 LTS (x86_64) for the supported profile."
+            "Use macOS on Apple Silicon, native 64-bit Windows 10/11 (x64), or native 64-bit Ubuntu 24.04 LTS (x86_64) for the supported profile."
         ),
         "platform.unsupported.windows": (
             "Use native 64-bit Windows 10 or Windows 11 (x64) with 64-bit Python."
         ),
         "platform.unsupported.linux": (
-            "Use native 64-bit Debian 12/13 or Ubuntu 22.04/24.04 LTS (x86_64, non-WSL) with 64-bit Python."
+            "Use native 64-bit Ubuntu 24.04 LTS (x86_64, non-WSL) with 64-bit Python."
         ),
         "tool.missing": "Install {tool} if your selected workflow needs it.",
         "tool.optional_missing": "Install {tool} only if your workflow needs it.",
@@ -550,13 +550,13 @@ RECOMMENDATIONS = {
     },
     "zh-TW": {
         "platform.unsupported": (
-            "請使用 macOS Apple Silicon、原生 64 位元 Windows 10/11（x64）或原生 64 位元 Debian 12/13 / Ubuntu 22.04/24.04 LTS（x86_64）執行支援的配置。"
+            "請使用 macOS Apple Silicon、原生 64 位元 Windows 10/11（x64）或原生 64 位元 Ubuntu 24.04 LTS（x86_64）執行支援的配置。"
         ),
         "platform.unsupported.windows": (
             "請使用原生 64 位元 Windows 10 或 Windows 11（x64）與 64 位元 Python。"
         ),
         "platform.unsupported.linux": (
-            "請使用原生 64 位元 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（x86_64，非 WSL）與 64 位元 Python。"
+            "請使用原生 64 位元 Ubuntu 24.04 LTS（x86_64，非 WSL）與 64 位元 Python。"
         ),
         "tool.missing": "若目前流程需要，請安裝 {tool}。",
         "tool.optional_missing": "只有目前流程需要時才安裝 {tool}。",

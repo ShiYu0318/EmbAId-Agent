@@ -8,12 +8,12 @@ The currently supported diagnostic profiles are:
 
 - **macOS Apple Silicon** (`Darwin`, `arm64`), Local deployment, and Ollama
 - **Native Windows 10 / Windows 11 (64-bit x64)** (`Windows`, `release` `10` or `11`, `AMD64` / `x86_64`, 64-bit Python), Local deployment, and Ollama
-- **Native Debian 12 / 13 and Ubuntu 22.04 / 24.04 LTS (64-bit x86_64)** (`Linux`, `os-release` `ID` `debian` with `VERSION_ID` `12`/`13` or `ubuntu` with `VERSION_ID` `22.04`/`24.04`, `x86_64` / `amd64`, 64-bit Python, excluding WSL), Local deployment, and Ollama
+- **Native Ubuntu 24.04 LTS (64-bit x86_64)** (`Linux`, `os-release` `ID=ubuntu` and `VERSION_ID=24.04`, `x86_64` / `amd64`, 64-bit Python, excluding WSL), Local deployment, and Ollama
 
 Other platforms—including WSL (detected via kernel release, WSL environment variables, or
 `/proc/version`, and treated as unsupported rather than native Linux or Windows), other Linux
-distributions or releases (such as non-LTS Ubuntu, older Debian/Ubuntu, Debian testing/sid, Fedora,
-Arch, Alpine, or derivatives), Linux ARM (`aarch64`), 32-bit Linux/Python, macOS Intel, Windows
+distributions or releases (including Debian and other Ubuntu releases), Linux ARM (`aarch64`),
+32-bit Linux/Python, macOS Intel, Windows
 7/8/8.1, Windows Server, 32-bit Windows/Python, and Windows on ARM (`arm64`)—are detected as outside
 the supported scope. Python 3.13 or newer is required.
 
@@ -136,9 +136,9 @@ outside this diagnostic subset. Secret values are never included in results.
 
 Frontend dependency checks resolve representative local workspace packages without installing
 anything. API dependency checks use `PathFinder` against the existing API virtual environment and
-restrict Unix package discovery to the selected interpreter's Python major/minor `site-packages`
-under `lib` / `lib64` (deduplicating `lib64 -> lib` symlinks), or the Windows venv
-`Lib/site-packages` directory. They do not import package code, evaluate `.pth`
+restrict discovery to the venv `site-packages` directories the selected interpreter uses by default.
+That layout can include `lib` / `lib64` on Unix or `Lib/site-packages` on Windows. Symlinked
+directories are deduplicated. The checks do not import package code, evaluate `.pth`
 files, or prove transitive/runtime compatibility. They report missing dependencies only after a
 completed probe confirms them; probe execution failures are reported as errors. The
 Ollama URL must be HTTP(S) loopback; proxy use and redirects are disabled. Ollama tags confirm only
@@ -159,8 +159,8 @@ uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s too
 WSL, unsupported Linux distributions/architectures, Windows on ARM, Windows Server, 32-bit
 Linux/Windows/Python, Docker, cloud providers, other Ollama compatibility checks, service lifecycle,
 model inference, and complete RAG readiness are out of scope. On Linux, real-host verification has
-been performed on Ubuntu 24.04 LTS (`x86_64`); Debian 12/13 and Ubuntu 22.04 LTS detection is
-validated through unit tests.
+been performed on Ubuntu 24.04 LTS (`x86_64`). Tests also cover how the Doctor reports Debian and
+other Ubuntu releases as outside the supported scope.
 
 ### Setup architecture foundation
 
@@ -668,11 +668,10 @@ README as the development issue ledger.
 
 - **macOS Apple Silicon**（`Darwin`、`arm64`）、本機部署與 Ollama
 - **原生 Windows 10 / Windows 11（64 位元 x64）**（`Windows`、版本 `10` 或 `11`、`AMD64` / `x86_64`、64 位元 Python）、本機部署與 Ollama
-- **原生 Debian 12 / 13 與 Ubuntu 22.04 / 24.04 LTS（64 位元 x86_64）**（`Linux`、`os-release` 中 `ID` 為 `debian` 且 `VERSION_ID` 為 `12`/`13`，或 `ubuntu` 且 `VERSION_ID` 為 `22.04`/`24.04`、`x86_64` / `amd64`、64 位元 Python、排除 WSL）、本機部署與 Ollama
+- **原生 Ubuntu 24.04 LTS（64 位元 x86_64）**（`Linux`、`os-release` 中 `ID=ubuntu` 且 `VERSION_ID=24.04`、`x86_64` / `amd64`、64 位元 Python、排除 WSL）、本機部署與 Ollama
 
 其餘平台——包含 WSL（透過核心版本字串、WSL 環境變數或 `/proc/version` 偵測，不視為原生 Linux
-或原生 Windows）、其他 Linux 發行版本或非 LTS 版本（例如非 LTS Ubuntu、舊版 Debian/Ubuntu、
-Debian testing/sid、Fedora、Arch、Alpine 或衍生發行版）、Linux ARM（`aarch64`）、32 位元
+或原生 Windows）、其他 Linux 發行版本（包含 Debian 及其他 Ubuntu 版本）、Linux ARM（`aarch64`）、32 位元
 Linux/Python、macOS Intel、Windows 7/8/8.1、Windows Server、32 位元 Windows/Python 與
 Windows on ARM（`arm64`）——皆會被辨識為不在支援範圍內。需要 Python 3.13 以上。
 
@@ -775,9 +774,9 @@ API 專屬型別驗證及其他設定不在此診斷子集；
 敏感設定值不會加入診斷結果。
 
 前端依賴檢查只解析代表性的本機 workspace 套件，不安裝依賴。API 依賴檢查以 `PathFinder` 在既有
-API 虛擬環境中查找套件；Unix 僅搜尋所選解譯器相同 Python 主次版本於 `lib` / `lib64` 下的
-`site-packages`（並自動去除 `lib64 -> lib` 符號連結重複項目），Windows 使用
-venv 的 `Lib/site-packages`。它不匯入套件程式碼、不執行 `.pth` 檔，也不保證轉接依賴或執行階段相容性。
+API 虛擬環境中查找套件，只搜尋所選解譯器預設使用的 venv `site-packages` 目錄。
+Unix 可使用 `lib` / `lib64`，Windows 使用 `Lib/site-packages`，並去除符號連結的重複目錄。
+它不匯入套件程式碼、不執行 `.pth` 檔，也不保證轉接依賴或執行階段相容性。
 只有探測正常完成並確認套件缺失時才回報依賴缺失；探測執行失敗會回報錯誤。
 Ollama URL 僅接受 HTTP(S) loopback，停用 proxy 並拒絕 redirect。模型檢查只比對 Ollama tags 的正規化
 模型名稱與 tag。`/health` 僅代表存活狀態；服務檢查不代表應用程式完整就緒。
@@ -794,8 +793,8 @@ uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s too
 
 WSL、未支援的 Linux 發行版本或架構、Windows on ARM、Windows Server、32 位元
 Linux/Windows/Python、Docker、雲端 provider、完整 Ollama 相容性、服務生命週期、模型推論與完整
-RAG 就緒狀態均不在本階段範圍。Linux 實機環境驗收已於 Ubuntu 24.04 LTS（`x86_64`）完成；Debian
-12/13 與 Ubuntu 22.04 LTS 判定規則已透過單元測試驗證。
+RAG 就緒狀態均不在本階段範圍。Linux 實機環境驗收已於 Ubuntu 24.04 LTS（`x86_64`）完成。
+單元測試也涵蓋 Debian 及其他 Ubuntu 版本，確認 Doctor 會回報超出支援範圍。
 
 ### Setup 架構基礎
 

@@ -4,10 +4,6 @@ from pathlib import Path
 
 from setup_cli.core.models import CheckResult, Status
 
-SUPPORTED_LINUX_DISTRIBUTIONS: dict[str, frozenset[str]] = {
-    "debian": frozenset({"12", "13"}),
-    "ubuntu": frozenset({"22.04", "24.04"}),
-}
 SUPPORTED_LINUX_ARCHITECTURES = frozenset({"x86_64", "amd64"})
 
 
@@ -36,7 +32,7 @@ def _is_wsl(kernel_release: str) -> bool:
 
 
 class LinuxPlatformAdapter:
-    """Reports host information and the supported native Debian/Ubuntu LTS x86_64 profile."""
+    """Reports host information and support for native Ubuntu 24.04 LTS on x86_64."""
 
     name = "linux"
 
@@ -55,8 +51,8 @@ class LinuxPlatformAdapter:
         is_supported = (
             system == "Linux"
             and not wsl
-            and distro_id in SUPPORTED_LINUX_DISTRIBUTIONS
-            and distro_version in SUPPORTED_LINUX_DISTRIBUTIONS[distro_id]
+            and distro_id == "ubuntu"
+            and distro_version == "24.04"
             and machine in SUPPORTED_LINUX_ARCHITECTURES
             and python_architecture == "64bit"
         )
@@ -77,7 +73,7 @@ class LinuxPlatformAdapter:
                 "platform.support",
                 "platform",
                 Status.PASS,
-                "Supported: Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64).",
+                "Supported: Ubuntu 24.04 LTS (64-bit x86_64).",
                 required=True,
                 message_key="platform.supported.linux",
             )
@@ -86,8 +82,8 @@ class LinuxPlatformAdapter:
                 "platform.support",
                 "platform",
                 Status.WARNING,
-                "This Linux host is outside the supported native Debian 12/13 and Ubuntu 22.04/24.04 LTS (64-bit x86_64) scope.",
-                "Use native 64-bit Debian 12/13 or Ubuntu 22.04/24.04 LTS (x86_64, non-WSL) with 64-bit Python.",
+                "This Linux host is outside the supported native Ubuntu 24.04 LTS (64-bit x86_64) scope.",
+                "Use native 64-bit Ubuntu 24.04 LTS (x86_64, non-WSL) with 64-bit Python.",
                 required=True,
                 message_key="platform.unsupported.linux",
             )
