@@ -148,7 +148,9 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
     if provider == "ollama":
         from langchain_ollama import ChatOllama
 
-        return ChatOllama(model=model, base_url=settings.ollama_base_url)
+        return ChatOllama(
+            model=model, base_url=settings.ollama_base_url, num_ctx=settings.ollama_num_ctx
+        )
 
     if provider in COMPATIBLE_PROVIDERS:
         from langchain_openai import ChatOpenAI

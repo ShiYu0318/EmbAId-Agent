@@ -187,3 +187,11 @@ def test_models_without_task_prefixes_receive_raw_text() -> None:
     inner = FakeEmbeddings()
     assert with_task_prefixes(inner, "text-embedding-3-small") is inner
     assert with_task_prefixes(inner, "bge-m3") is inner
+
+
+def test_ollama_chat_models_ask_for_a_context_window_that_fits_the_prompt(
+    settings: Settings,
+) -> None:
+    assert build_chat_model("ollama", "llama3").num_ctx == 8192
+    settings.ollama_num_ctx = 16384
+    assert build_chat_model("ollama", "llama3").num_ctx == 16384
