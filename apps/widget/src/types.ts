@@ -74,6 +74,8 @@ export interface EmbedOptions {
   transport?: Transport;
   /** Keep the conversation id in sessionStorage (default true for floating). */
   persist?: boolean;
+  /** Allow WebMCP to stage an editable question without sending it (default false). */
+  webMcp?: boolean;
 }
 
 export interface Citation {

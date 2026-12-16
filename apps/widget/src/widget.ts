@@ -1,3 +1,4 @@
+import { registerDraftTool } from "./webmcp";
 import { ApiClient, DEFAULT_CONFIG } from "./api";
 import { LAUNCHER_ICON_PATHS, clampSize, isDark, readableOn } from "./appearance";
 import { createTranslator, format, resolveLocale, type MessageKey, type Translator } from "./i18n";
@@ -72,6 +73,7 @@ export class ChatWidget {
   private readonly options: EmbedOptions;
   private readonly inline: boolean;
   private persist = true;
+  private toolLifetime: AbortController | null = null;
 
   private config: WidgetConfig = { ...DEFAULT_CONFIG };
   private t: Translator = createTranslator(DEFAULT_CONFIG.locale);
@@ -114,7 +116,11 @@ export class ChatWidget {
   }
 
   async mount(target: HTMLElement): Promise<void> {
+    this.toolLifetime?.abort();
+    const tools = this.options.webMcp ? new AbortController() : null;
+    this.toolLifetime = tools;
     const base = this.options.fetchConfig === false ? { ...DEFAULT_CONFIG } : await this.api.loadConfig();
+    if (tools?.signal.aborted) return;
     this.config = { ...base, ...this.options.config };
     this.persist = this.options.persist ?? !this.inline;
     this.conversationId = this.persist ? this.readStoredConversation() : null;
@@ -126,6 +132,15 @@ export class ChatWidget {
     // The EmbAId browser extension cannot reach into the closed shadow root, so it asks
     // a site's own widget to open with this event instead.
     if (!this.inline) this.doc.addEventListener(OPEN_EVENT, this.onOpenRequest);
+    if (tools) {
+      await registerDraftTool(this.doc, tools.signal, (question) => {
+        if (!this.panel.isConnected || this.busy || this.input.value !== "") return false;
+        this.input.value = question;
+        this.syncComposer();
+        this.openPanel();
+        return true;
+      });
+    }
   }
 
   /** Apply new settings in place (the conversation starts over). */
@@ -149,6 +164,8 @@ export class ChatWidget {
   }
 
   destroy(): void {
+    this.toolLifetime?.abort();
+    this.toolLifetime = null;
     this.doc.removeEventListener(OPEN_EVENT, this.onOpenRequest);
     this.generation += 1;
     this.cancelActiveTurn();
