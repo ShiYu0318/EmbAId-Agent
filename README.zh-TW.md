@@ -44,7 +44,7 @@
 - [建立你的第一個 Agent](#建立你的第一個-agent)
 - [設定](#設定)
 - [嵌入 Agent](#嵌入-agent)
-- [Chrome 網頁問答擴充功能](#chrome-網頁問答擴充功能)
+- [Chrome 擴充功能](#chrome-擴充功能)
 - [疑難排解](#疑難排解)
 - [使用 SDK](#使用-sdk)
 - [API 參考](#api-參考)
@@ -469,7 +469,7 @@ flowchart LR
 
 ### 其他用戶端與工具
 
-- Chrome 網頁問答擴充功能：在任何頁面針對當前內容提問，可調整面板大小，首次使用時說明資料會送往哪裡
+- Chrome 擴充功能：不用登入就能對任何網站提問；網站本身有 EmbAId 助理時直接打開它
 - 環境診斷工具（`tools/setup_cli`）：檢查 macOS Apple Silicon 與 Windows 10／11 的本機部署環境；
   引導式安裝精靈目前支援 macOS
 
@@ -538,7 +538,7 @@ EmbAId-Agent/
 │   │   └── tests/               以假物件替代搜尋、嵌入與聊天的離線測試
 │   ├── dashboard/               Next.js 管理主控台
 │   ├── widget/                  嵌入式 Agent（Shadow DOM）+ 示範頁
-│   ├── extension/               Chrome 網頁問答擴充功能
+│   ├── extension/               Chrome 擴充功能（任何網站的訪客問答）
 │   └── landing/                 靜態官網，含 WebGL 粒子首頁與現場示範
 ├── packages/
 │   └── sdk-js/                  @embaid/sdk-js 官方 TypeScript 用戶端
@@ -865,7 +865,7 @@ API 與 worker 啟動時會自動套用資料庫 schema migration（Alembic，�
 
 ## 嵌入 Agent
 
-想針對不屬於你的網站提問，請改用 [Chrome 網頁問答擴充功能](#chrome-網頁問答擴充功能)。
+想針對不屬於你的網站提問，請改用 [Chrome 擴充功能](#chrome-擴充功能)。
 
 儀表板的「嵌入設定」頁會幫你產生這段程式碼：
 
@@ -900,21 +900,24 @@ widget 啟動時會從 `GET /v1/widget-config` 讀取外觀與建議問題，所
 
 ---
 
-## Chrome 網頁問答擴充功能
+## Chrome 擴充功能
 
-Widget 適合用在你自己擁有的網站。Chrome 網頁問答擴充功能則是另一種情況：你想針對正在閱讀、
-但無法修改的網頁提問，例如課程平台或別人的文件網站。它會在目前分頁加一個提問面板，
-把該頁面的畫面文字送到你自己的 EmbAId API。不會在網站上安裝任何東西，也只有你看得到這個面板。
+Widget 適合用在你自己擁有的網站；EmbAId Chrome 擴充功能則涵蓋其他所有網站：任何人都能對正在看的網站提問，
+不需要帳號。
 
-| | Widget | 網頁問答擴充功能 |
+- 網站本身已嵌入 EmbAId 時，工具列圖示會顯示 ✓，點下去會打開網站自己的助理。
+- 沒有的話，擴充功能會在頁面上打開同一套元件，先用目前頁面立即回答，同時由瀏覽器在背景讀同一網站最多 20 個
+  公開頁面（每秒一頁、遵守 `robots.txt`、不帶 cookie）。
+- 讀到的文字只放進這台裝置、這個網站專屬的記憶體索引，不會加入任何專案，閒置一小時後刪除。
+
+| | Widget | 擴充功能 |
 | --- | --- | --- |
-| 由誰安裝 | 網站擁有者，加在網站的 HTML 裡 | 你自己，裝在你的 Chrome |
-| 回答依據 | 專案的知識庫 | 你目前開啟的頁面文字 |
-| 金鑰 | 可公開金鑰（`pub_…`） | 「允許來源」留空的沙盒金鑰（`sbx_…`） |
-| 誰看得到 | 網站的所有訪客 | 只有你 |
+| 由誰安裝 | 網站擁有者，加在網站的 HTML 裡 | 任何人，裝在自己的 Chrome |
+| 回答依據 | 專案的知識庫 | 目前頁面與同網站最多 20 頁 |
+| 憑證 | 可公開金鑰（`pub_…`） | 自動取得的匿名裝置憑證 |
+| 用量上限 | 依金鑰與位址 | 每台裝置每小時 30 題、每個位址每天 200 題（可調整） |
 
-這個擴充功能是未封裝的原型，不需要建置。請依照[安裝說明](apps/extension/README.zh-TW.md)
-（[English](apps/extension/README.md)）在 Chrome 載入，並連接到你的 API。
+安裝方式與 `GUEST_*` 伺服器設定請見[擴充功能說明](apps/extension/README.zh-TW.md)（[English](apps/extension/README.md)）。
 
 ---
 
