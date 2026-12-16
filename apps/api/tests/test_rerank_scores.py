@@ -121,3 +121,68 @@ def test_importing_the_encoder_keeps_an_explicit_openmp_setting(
     rerank_module._import_cross_encoder()
 
     assert rerank_module.os.environ["KMP_DUPLICATE_LIB_OK"] == "FALSE"
+
+
+class LoadedEncoder:
+    def __init__(self, model_name: str, *, max_length: int, device: str) -> None:
+        self.model_name = model_name
+        self.max_length = max_length
+        self.device = types.SimpleNamespace(type=device)
+        self.model = types.SimpleNamespace(halved=False)
+        self.model.half = lambda: setattr(self.model, "halved", True)
+
+
+@pytest.mark.parametrize(("device", "halved"), [("mps", True), ("cuda", True), ("cpu", False)])
+def test_the_encoder_is_capped_and_halved_only_on_a_gpu(
+    monkeypatch: pytest.MonkeyPatch, device: str, halved: bool
+) -> None:
+    def factory(model_name: str, *, max_length: int) -> LoadedEncoder:
+        return LoadedEncoder(model_name, max_length=max_length, device=device)
+
+    monkeypatch.setattr(rerank_module, "_ENCODER_CACHE", {})
+    monkeypatch.setattr(rerank_module, "_import_cross_encoder", lambda: factory)
+
+    encoder = rerank_module._load_encoder("model")
+
+    assert encoder.max_length == rerank_module.RERANK_MAX_TOKENS
+    assert encoder.model.halved is halved
+
+
+async def test_warm_up_loads_the_local_encoder_and_scores_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.config import get_settings
+
+    monkeypatch.setenv("RERANK_ENABLED", "true")
+    monkeypatch.setenv("RERANK_PROVIDER", "local")
+    get_settings.cache_clear()
+    seen: list[list[tuple[str, str]]] = []
+
+    class WarmEncoder:
+        def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
+            seen.append(pairs)
+            return [0.0]
+
+    monkeypatch.setattr(rerank_module, "_load_encoder", lambda name: WarmEncoder())
+
+    await rerank_module.warm_up()
+
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(("enabled", "provider"), [("false", "local"), ("true", "cohere")])
+async def test_warm_up_skips_a_disabled_or_hosted_reranker(
+    monkeypatch: pytest.MonkeyPatch, enabled: str, provider: str
+) -> None:
+    from src.config import get_settings
+
+    monkeypatch.setenv("RERANK_ENABLED", enabled)
+    monkeypatch.setenv("RERANK_PROVIDER", provider)
+    get_settings.cache_clear()
+
+    def fail(name: str) -> None:
+        raise AssertionError("should not load")
+
+    monkeypatch.setattr(rerank_module, "_load_encoder", fail)
+
+    await rerank_module.warm_up()
