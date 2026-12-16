@@ -108,6 +108,11 @@ class HttpPageFetcher:
         return self._client
 
     async def fetch(self, url: str) -> str | None:
+        return await self.fetch_checked(url, None)
+
+    async def fetch_checked(
+        self, url: str, check_redirect: Callable[[str], Awaitable[None]] | None
+    ) -> str | None:
         client = self._ensure_client()
         limit = get_settings().crawl_max_response_bytes
         current = url
@@ -123,6 +128,8 @@ class HttpPageFetcher:
                         if not location:
                             return None
                         current = urljoin(current, location)
+                        if check_redirect:
+                            await check_redirect(current)
                         continue
                     failure = classify_http_status(response.status_code)
                     if failure is not None:
@@ -293,11 +300,14 @@ async def fetch_page(
     fetcher: PageFetcher | None = None,
     allow_render: bool = True,
     on_step: Callable[[str], Awaitable[None]] | None = None,
+    check_redirect: Callable[[str], Awaitable[None]] | None = None,
 ) -> FetchedPage:
     if fetcher is None:
         async with aclosing(HttpPageFetcher()) as client:
             html = await client.fetch(url)
             fetcher = client
+    elif check_redirect and (checked := getattr(fetcher, "fetch_checked", None)):
+        html = await checked(url, check_redirect)
     else:
         html = await fetcher.fetch(url)
     if html is None:
@@ -395,6 +405,19 @@ async def crawl_site(
     )
     polite_delay = max(delay, robots.crawl_delay or 0.0)
 
+    policies = {origin_of(start): robots}
+
+    async def check_redirect(target: str) -> None:
+        if url != start and not same_origin(start, target):
+            raise CrawlFailure("Redirect outside the crawl site.")
+        if not respect_robots:
+            return
+        origin = origin_of(target)
+        if origin not in policies:
+            policies[origin] = await load_robots(origin, fetcher)
+        if not policies[origin].allows(target):
+            raise RobotsDeniedError()
+
     queue = deque([start])
     seen: set[str] = {start}
     pages: list[FetchedPage] = []
@@ -422,7 +445,11 @@ async def crawl_site(
 
         try:
             page = await fetch_page(
-                url, fetcher=fetcher, allow_render=allow_render, on_step=on_step
+                url,
+                fetcher=fetcher,
+                allow_render=allow_render,
+                on_step=on_step,
+                check_redirect=check_redirect,
             )
         except FetchError as exc:
             if url == start:
@@ -443,6 +470,9 @@ async def crawl_site(
                 # site's content, even though its first address was.
                 continue
             # The start page moved to its canonical host (apex to www): crawl that site instead.
+            await check_redirect(page.url)
+            robots = policies.get(origin_of(page.url), robots)
+            polite_delay = max(delay, robots.crawl_delay or 0.0)
             start = normalize_url(page.url)
             seen.add(start)
 
