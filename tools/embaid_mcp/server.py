@@ -13,10 +13,30 @@ from pydantic import BaseModel, Field, StrictBool
 
 
 class Approval(BaseModel):
-    approve: StrictBool = Field(description="Approve this exact upload and indexing costs?")
+    approve: StrictBool = Field(description="Approve this exact action and indexing costs?")
 
 
-def build_server(base: str, project: str, token: str, allow_upload: bool) -> FastMCP:
+def crawl_url(value: str, hosts: set[str]) -> str:
+    # Keep the preview unambiguous. Only an operator-approved start host, no credentials,
+    # query strings, fragments, alternate ports or control characters.
+    if not value.isprintable() or any(c in value for c in " ?#@\\"):
+        raise ToolError("Expected a public HTTPS page without credentials, query or fragment")
+    try:
+        target = httpx.URL(value)
+    except httpx.InvalidURL:
+        raise ToolError("Invalid start URL") from None
+    if (
+        target.scheme != "https"
+        or target.port is not None
+        or target.raw_host.decode("ascii") not in hosts
+    ):
+        raise ToolError("Use an HTTPS page on a configured start host")
+    return str(target)
+
+
+def build_server(
+    base: str, project: str, token: str, allow_upload: bool, crawl_hosts: str = ""
+) -> FastMCP:
     try:
         origin = httpx.URL(base)
     except httpx.InvalidURL:
@@ -38,6 +58,10 @@ def build_server(base: str, project: str, token: str, allow_upload: bool) -> Fas
         raise ValueError("Invalid EMBAID_PROJECT_ID")
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token):
         raise ValueError("Expected a user access JWT in EMBAID_ACCESS_TOKEN")
+
+    hosts = {host.strip().lower() for host in crawl_hosts.split(",") if host.strip()}
+    if any(not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,63}", host) for host in hosts):
+        raise ValueError("EMBAID_CRAWL_HOSTS expects comma-separated public DNS names")
 
     server = FastMCP(
         "EmbAId",
@@ -61,7 +85,7 @@ def build_server(base: str, project: str, token: str, allow_upload: bool) -> Fas
                 return response.json()
             except (httpx.HTTPError, ValueError):
                 raise ToolError(
-                    "EmbAId request failed. Check document status before retrying."
+                    "EmbAId request failed. Check project status before retrying."
                 ) from None
 
     read = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -97,14 +121,83 @@ def build_server(base: str, project: str, token: str, allow_upload: bool) -> Fas
             ],
         }
 
+    @server.tool(annotations=read)
+    async def crawl_status(
+        source_id: Annotated[str, Field(pattern=r"^src_[A-Za-z0-9_-]{1,36}$")] | None = None,
+        limit: Annotated[int, Field(ge=1, le=50)] = 10,
+    ) -> dict[str, Any]:
+        """Read URL crawl progress by source ID, or return the newest crawls for this project."""
+        # The global source-by-ID route can also access other projects owned by the user.
+        rows = await call("GET", "/sources")
+        counts = (
+            "phase",
+            "pages_fetched",
+            "pages_failed",
+            "documents_total",
+            "documents_indexed",
+            "documents_failed",
+        )
+        crawls = []
+        for row in rows:
+            if row["project_id"] != project or row["type"] != "url_crawl":
+                continue
+            if source_id and row["id"] != source_id:
+                continue
+            progress = row["progress"]
+            crawls.append(
+                {
+                    "source_id": row["id"],
+                    "status": row["status"],
+                    "created_at": row["created_at"],
+                    "progress": {k: progress[k] for k in counts} if progress else None,
+                }
+            )
+            if len(crawls) >= limit:
+                break
+        return {"project_id": project, "crawls": crawls}
+
+    write = ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
+    )
+
+    if hosts:
+
+        @server.tool(annotations=write)
+        async def start_crawl(
+            url: Annotated[str, Field(min_length=1, max_length=1024)],
+            ctx: Context,
+            max_pages: Annotated[int, Field(strict=True, ge=1, le=25)] = 1,
+        ) -> dict[str, Any]:
+            """Create one persistent website source and start indexing after human approval."""
+            start = crawl_url(url, hosts)
+            message = (
+                f"Create a website source in {project} at {origin} and crawl up to "
+                f"{max_pages} distinct pages starting at {start} ? "
+                "The start page can redirect to a different site. Requests can exceed the page "
+                "limit. Content may be sent to paid model providers and used in public answers. "
+                "Approve only if authorized. Decline if this preview is truncated."
+            )
+            approval = await ctx.elicit(message=message, schema=Approval)
+            if approval.action != "accept" or not approval.data.approve:
+                return {"status": "cancelled"}
+            result = await call(
+                "POST",
+                "/sources",
+                json={
+                    "type": "url_crawl",
+                    "config": {
+                        "url": start,
+                        "max_pages": max_pages,
+                        "respect_robots": True,
+                    },
+                },
+            )
+            return {"source_id": result["id"], "status": result["status"]}
+
     if not allow_upload:
         return server
 
-    @server.tool(
-        annotations=ToolAnnotations(
-            readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True
-        )
-    )
+    @server.tool(annotations=write)
     async def upload_note(
         title: Annotated[str, Field(min_length=1, max_length=120)],
         text: Annotated[str, Field(min_length=1, max_length=2000)],
@@ -139,4 +232,5 @@ if __name__ == "__main__":
         os.environ["EMBAID_PROJECT_ID"],
         os.environ["EMBAID_ACCESS_TOKEN"],
         os.environ.get("EMBAID_ALLOW_UPLOAD") == "1",
+        os.environ.get("EMBAID_CRAWL_HOSTS", ""),
     ).run(transport="stdio")

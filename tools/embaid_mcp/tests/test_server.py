@@ -89,7 +89,7 @@ async def test_stdio(api, tmp_path):
     async with asyncio.timeout(40):
         async with connect(api) as client:
             tools = await client.list_tools()
-            assert {t.name for t in tools.tools} == {"list_documents", "list_tags"}
+            assert {t.name for t in tools.tools} == {"list_documents", "list_tags", "crawl_status"}
             assert all(t.annotations.readOnlyHint for t in tools.tools)
             tags = await client.call_tool("list_tags")
             assert not tags.isError, tags.content
@@ -139,3 +139,62 @@ async def test_stdio(api, tmp_path):
         async with connect({**api, "EMBAID_ACCESS_TOKEN": "bad.bad.bad"}) as client:
             error = await client.call_tool("list_documents")
             assert error.isError and "401" in str(error) and "bad.bad.bad" not in str(error)
+
+
+@pytest.mark.anyio
+async def test_crawl_protocol(api):
+    args = {"url": "https://docs.example.org/help"}
+    writable = {**api, "EMBAID_CRAWL_HOSTS": "docs.example.org"}
+    prompts = []
+
+    async def approval(ctx, params):
+        prompts.append(params.message)
+        if len(prompts) == 1:
+            return types.ElicitResult(action="cancel")
+        return types.ElicitResult(action="accept", content={"approve": True})
+
+    async with asyncio.timeout(40), connect(writable, approval) as client:
+        tools = await client.list_tools()
+        assert "upload_note" not in {t.name for t in tools.tools}
+        for bad in [
+            {"url": "https://other.example.org/help"},
+            {"url": "http://docs.example.org/"},
+            {"url": "https://user:pass@docs.example.org/"},
+            {"url": "https://docs.example.org/?key=secret"},
+            {"url": "https://docs.example.org:8080/"},
+            {**args, "max_pages": 26},
+            {**args, "max_pages": 0},
+        ]:
+            assert (await client.call_tool("start_crawl", bad)).isError
+        assert not prompts
+        result = await client.call_tool("start_crawl", args)
+        assert result.structuredContent == {"status": "cancelled"}
+        assert (await client.call_tool("crawl_status")).structuredContent["crawls"] == []
+        receipt = (await client.call_tool("start_crawl", args)).structuredContent
+        assert len(prompts) == 2
+        assert all(v in prompts[-1] for v in (args["url"], api["EMBAID_PROJECT_ID"], "up to 1 "))
+        assert api["EMBAID_ACCESS_TOKEN"] not in prompts[-1]
+        assert receipt["status"] == "pending"
+        for _ in range(50):
+            listing = await client.call_tool("crawl_status", {"source_id": receipt["source_id"]})
+            [crawl] = listing.structuredContent["crawls"]
+            if crawl["progress"] and crawl["progress"]["phase"] == "finished":
+                break
+            await asyncio.sleep(0.1)
+        assert crawl["progress"]["pages_fetched"] == 1
+        assert crawl["progress"]["documents_indexed"] == 1
+        assert "config" not in crawl and "page_error" not in crawl["progress"]
+        missing = await client.call_tool("crawl_status", {"source_id": "src_other"})
+        assert missing.structuredContent["crawls"] == []
+
+        denied = await client.call_tool("start_crawl", {"url": "https://docs.example.org/private"})
+        source = denied.structuredContent["source_id"]
+        for _ in range(50):
+            denied_list = await client.call_tool("crawl_status", {"source_id": source})
+            [blocked] = denied_list.structuredContent["crawls"]
+            if blocked["status"] == "failed":
+                break
+            await asyncio.sleep(0.1)
+        assert blocked["status"] == "failed"
+        assert blocked["progress"]["pages_fetched"] == 0
+        assert "last_error" not in blocked
