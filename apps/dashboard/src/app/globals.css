@@ -1172,27 +1172,41 @@ select {
   flex-wrap: wrap;
 }
 
+/* The document table always fits its card: fixed column widths, the name takes what is
+   left, long text wraps, and narrower screens drop secondary columns instead of scrolling. */
 .kb-table-wrap {
-  overflow-x: auto;
-}
-
-.kb-table-wrap:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.kb-table-scroll-hint {
-  display: none;
-  margin: 0 0 8px;
-  color: var(--text-muted);
-  font-size: 12px;
+  max-width: 100%;
 }
 
 .kb-table {
   width: 100%;
-  min-width: 720px;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 14px;
+}
+
+.kb-table .kb-status-cell {
+  width: 14rem;
+}
+
+.kb-table .kb-type-cell {
+  width: 6rem;
+}
+
+.kb-table .kb-time {
+  width: 7.5rem;
+}
+
+.kb-table .kb-chunks {
+  width: 4.5rem;
+}
+
+.kb-table .kb-tokens {
+  width: 5.5rem;
+}
+
+.kb-table .kb-actions-cell {
+  width: 11rem;
 }
 
 .kb-table thead th {
@@ -2900,7 +2914,6 @@ body {
   min-width: 0;
 }
 
-.kb-table-wrap,
 .table-scroll {
   max-width: 100%;
   overflow-x: auto;
@@ -2925,85 +2938,138 @@ body {
 }
 
 /* Short cells never break letter by letter; the table scrolls inside its card instead. */
-.kb-table th,
-.kb-table td,
 .data-table th,
 .data-table td {
   white-space: nowrap;
 }
 
-.kb-table .kb-name,
 .data-table td:first-child {
   white-space: normal;
   min-width: 160px;
 }
 
-@media (max-width: 860px) {
-  .kb-table-scroll-hint {
-    display: block;
-    position: sticky;
-    inset-inline-start: 0;
-  }
+/* Knowledge table: names wrap to two lines, status and dates wrap, numbers stay whole. */
+.kb-table thead th,
+.kb-table .kb-num {
+  white-space: nowrap;
+}
 
-  .kb-table {
-    min-width: 620px;
-    border-collapse: separate;
-    border-spacing: 0;
-  }
+.kb-table .kb-name__label,
+.kb-table .kb-source-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
-  .kb-table .kb-identity {
-    position: sticky;
-    inset-inline-start: 0;
-    z-index: 1;
-    width: 8.75rem;
-    min-width: 8.75rem;
-    max-width: 8.75rem;
-    background: var(--surface);
-    border-inline-end: 1px solid var(--border);
-  }
+.kb-table .kb-name__label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
 
-  .kb-table .kb-folder-row > .kb-identity {
-    background: var(--surface-2);
-  }
+.kb-table .kb-status-cell,
+.kb-table .kb-type-cell,
+.kb-table td.kb-time {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
-  .kb-table .kb-name {
-    min-width: 0;
-    flex-wrap: wrap;
-  }
+.kb-table .kb-actions-cell {
+  padding-inline: 8px;
+}
 
-  .kb-table .kb-name.is-child {
-    padding-inline-start: 8px;
-  }
+.kb-table .kb-actions {
+  gap: 2px;
+}
 
-  .kb-table .kb-folder-row .kb-name {
-    flex-wrap: nowrap;
-    align-items: flex-start;
-  }
+.kb-table .kb-icon-btn {
+  width: 28px;
+}
 
-  .kb-table .kb-folder-row .kb-name__icon {
+@media (max-width: 1280px) {
+  .kb-table .kb-type-cell {
+    display: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .kb-table .kb-time,
+  .kb-table .kb-tokens {
     display: none;
   }
 
   .kb-table .kb-status-cell {
-    min-width: 9.5rem;
-    max-width: 10rem;
-    white-space: normal;
+    width: 11rem;
+  }
+}
+
+@media (max-width: 1000px) {
+  .kb-table .kb-chunks {
+    display: none;
+  }
+}
+
+/* Phones: each row becomes a card with the name on top and the status and actions below. */
+@media (max-width: 720px) {
+  .kb-table,
+  .kb-table tbody {
+    display: block;
   }
 
-  .kb-table .kb-type-cell {
-    display: none;
+  .kb-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .kb-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "name name"
+      "status actions";
+    align-items: center;
+    column-gap: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .kb-table tbody tr:last-child {
+    border-bottom: none;
+  }
+
+  .kb-table td,
+  .kb-table tbody th.kb-identity {
+    border-bottom: none;
+  }
+
+  .kb-table .kb-identity {
+    grid-area: name;
+    width: auto;
+  }
+
+  .kb-table .kb-status-cell {
+    grid-area: status;
+    width: auto;
+    padding-top: 0;
   }
 
   .kb-table .kb-actions-cell {
-    padding-inline: 6px;
+    grid-area: actions;
+    width: auto;
+    padding-top: 0;
+    background: transparent;
   }
 
-  .kb-table .kb-actions {
-    gap: 2px;
+  .kb-table .kb-type-cell,
+  .kb-table .kb-time,
+  .kb-table .kb-num {
+    display: none;
   }
 
-  .kb-table .kb-icon-btn {
-    width: 28px;
+  .kb-table .kb-name.is-child {
+    padding-inline-start: 18px;
   }
 }
 

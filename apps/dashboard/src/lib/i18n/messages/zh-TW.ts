@@ -266,7 +266,6 @@ const zhTW = {
     lastRun: "上次執行",
     neverRun: "尚未執行",
     documentList: "文件清單",
-    tableScrollHint: "左右滑動可查看文件詳情與操作。",
     noDocuments: "此專案尚無文件。",
     documentTitle: "標題",
     chunkCount: "片段數",
