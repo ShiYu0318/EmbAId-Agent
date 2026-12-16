@@ -1171,7 +1171,7 @@ if [ -d "$CLI_VENV" ]; then
     esac
 else
     PYTHON_CANDIDATES=()
-    for name in python3.13 python3.14 python3; do
+    for name in python3.13 python3; do
         candidate=$(type -P "$name" 2>/dev/null || true)
         if [ -n "$candidate" ]; then
             duplicate=0
@@ -1329,7 +1329,7 @@ if [ "$CLI_READY" -ne 1 ]; then
 fi
 
 print_plan() {
-    say "Bootstrap preflight ($PLATFORM_LABEL_EN)" "Bootstrap 預檢（$PLATFORM_LABEL_ZH）"
+    say "Bootstrap preflight ($PLATFORM_LABEL_EN)" "Bootstrap 預檢（${PLATFORM_LABEL_ZH}）"
     if [ -n "$REPOSITORY_SNAPSHOT" ]; then
         say "Repository: Validated" "Repository：已驗證"
     else

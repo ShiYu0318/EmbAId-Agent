@@ -785,6 +785,7 @@ class LinuxInstallerAdapterTests(unittest.TestCase):
             self.assertFalse((root / ".setup/runtimes/uv/uv").exists())
             self.assertEqual(list((root / ".setup").glob(".install-uv-*")), [])
 
+    @unittest.skipUnless(os.name == "posix", "Linux tar symlink extraction requires POSIX")
     def test_node_install_publishes_runtime_and_rejects_escaping_symlink(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -900,6 +901,7 @@ class LinuxInstallerAdapterTests(unittest.TestCase):
             self.assertEqual(discover_repository_node(root), expected_node)
             self.assertEqual(list((root / ".setup").glob(".install-node-*")), [])
 
+    @unittest.skipUnless(os.name == "posix", "Linux tar symlink extraction requires POSIX")
     def test_node_install_attaches_post_install_diagnostic_on_preference_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

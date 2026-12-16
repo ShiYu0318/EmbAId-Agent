@@ -401,9 +401,13 @@ class LinuxInstallerAdapter(MacOSInstallerAdapter):
         if not lines:
             return _result(action, False, "installer.install_path_invalid")
         raw_candidate = lines[-1]
-        if (
-            not raw_candidate.startswith("/")
-            or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_candidate)
+        is_abs = (
+            raw_candidate.startswith("/")
+            if os.name == "posix"
+            else Path(raw_candidate).is_absolute()
+        )
+        if not is_abs or any(
+            ord(ch) < 32 or ord(ch) == 127 for ch in raw_candidate
         ):
             return _result(action, False, "installer.install_path_invalid")
         try:
@@ -1042,7 +1046,7 @@ def _create_private_staging(root: Path, label: str) -> _OwnedStagingDir | None:
         if (
             not stat.S_ISDIR(info.st_mode)
             or (hasattr(os, "geteuid") and info.st_uid != os.geteuid())
-            or stat.S_IMODE(info.st_mode) != 0o700
+            or (os.name == "posix" and stat.S_IMODE(info.st_mode) != 0o700)
         ):
             return None
         return _OwnedStagingDir(setup_dir, staging, (info.st_dev, info.st_ino))
