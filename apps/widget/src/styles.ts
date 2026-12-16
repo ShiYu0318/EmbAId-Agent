@@ -16,6 +16,7 @@ export const STYLES = `
   --paw-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --paw-shadow: 0 1px 2px rgba(20, 20, 40, 0.06), 0 24px 60px -24px rgba(20, 24, 60, 0.32);
   --paw-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --paw-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   all: initial;
   font-family: "General Sans", system-ui, -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
   line-height: 1.6;
@@ -97,8 +98,7 @@ export const STYLES = `
   background: none;
   box-shadow: none;
   transform-origin: bottom center;
-  filter: drop-shadow(0 10px 14px rgba(20, 20, 40, 0.22));
-  transition: transform 260ms var(--paw-ease), filter 200ms ease;
+  transition: transform 260ms var(--paw-ease);
 }
 .launcher.mascot img, .launcher.mascot canvas {
   position: static;
@@ -112,7 +112,8 @@ export const STYLES = `
 .launcher.mascot:active { transform: scale(0.96); }
 .launcher.mascot[aria-expanded="true"] { transform: translateY(4px) scale(0.94); }
 @media (hover: hover) and (pointer: fine) {
-  .launcher.mascot:hover { transform: translateY(-4px) rotate(-2deg); }
+  /* No glow or shadow behind a mascot: it is a character, not a button. */
+  .launcher.mascot:hover { transform: translateY(-4px) rotate(-2deg); box-shadow: none; }
 }
 
 /* The grip sits on the panel corner away from the launcher. */
@@ -669,21 +670,84 @@ export const STYLES = `
 .fold .citation { animation: none; }
 .fold[data-open="true"] .citation { animation: paw-chip 280ms var(--paw-ease) both; animation-delay: calc(var(--i, 0) * 40ms); }
 .feedback button {
-  width: 28px;
-  height: 28px;
+  position: relative;
+  width: 30px;
+  height: 30px;
   border: none;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
   color: var(--paw-faint);
   cursor: pointer;
   display: grid;
   place-items: center;
-  transition: color 150ms ease, background-color 150ms ease, transform 150ms var(--paw-ease);
+  transition: color 180ms ease, background-color 180ms ease, transform 160ms var(--paw-ease);
 }
-.feedback button:active { transform: scale(0.9); }
-.feedback button[aria-pressed="true"] { color: var(--paw-primary); background: color-mix(in srgb, var(--paw-primary) 12%, transparent); }
+.feedback button svg { transition: transform 420ms var(--paw-spring); }
+.feedback button svg path { fill: currentColor; fill-opacity: 0; transition: fill-opacity 220ms ease; }
+.feedback button:active { transform: scale(0.88); }
+.feedback button[aria-pressed="true"] { color: var(--paw-primary); background: color-mix(in srgb, var(--paw-primary) 13%, transparent); }
+.feedback button[aria-pressed="true"] svg path { fill-opacity: 1; }
+.feedback button[aria-pressed="true"] svg path { stroke: var(--paw-primary); }
 @media (hover: hover) and (pointer: fine) {
   .feedback button:hover { color: var(--paw-text); background: var(--paw-surface-alt); }
+  .feedback button[data-value="up"]:hover svg { transform: rotate(-10deg) scale(1.08); }
+  .feedback button[data-value="down"]:hover svg { transform: rotate(10deg) scale(1.08); }
+  .feedback button[aria-pressed="true"]:hover { color: var(--paw-primary); background: color-mix(in srgb, var(--paw-primary) 16%, transparent); }
+}
+
+/* The press: the thumb springs, a ring ripples out, and a thumbs-up throws a few sparks. */
+.feedback button::before,
+.feedback button::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+}
+.feedback button::before {
+  inset: -2px;
+  border-radius: 12px;
+  border: 1.5px solid var(--paw-primary);
+}
+.feedback button::after {
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  box-shadow:
+    0 -17px 0 0 var(--paw-primary),
+    15px -9px 0 -0.5px color-mix(in srgb, var(--paw-primary) 70%, #ffb020),
+    15px 9px 0 0 var(--paw-primary),
+    0 17px 0 -0.5px color-mix(in srgb, var(--paw-primary) 60%, #ff4d8d),
+    -15px 9px 0 0 var(--paw-primary),
+    -15px -9px 0 -0.5px color-mix(in srgb, var(--paw-primary) 70%, #22c3ee);
+}
+.feedback button[data-pop="up"] svg { animation: paw-thumb-up 620ms var(--paw-spring); }
+.feedback button[data-pop="down"] svg { animation: paw-thumb-down 620ms var(--paw-spring); }
+.feedback button[data-pop]::before { animation: paw-ring 560ms var(--paw-ease); }
+.feedback button[data-pop="up"]::after { animation: paw-sparks 640ms var(--paw-ease); }
+@keyframes paw-thumb-up {
+  0% { transform: none; }
+  25% { transform: scale(0.72) rotate(8deg); }
+  55% { transform: scale(1.32) rotate(-16deg) translateY(-2px); }
+  100% { transform: none; }
+}
+@keyframes paw-thumb-down {
+  0% { transform: none; }
+  25% { transform: scale(0.78) rotate(-6deg); }
+  55% { transform: scale(1.2) rotate(14deg) translateY(2px); }
+  75% { transform: scale(0.96) rotate(-4deg); }
+  100% { transform: none; }
+}
+@keyframes paw-ring {
+  0% { opacity: 0.55; transform: scale(0.6); }
+  100% { opacity: 0; transform: scale(1.55); }
+}
+@keyframes paw-sparks {
+  0% { opacity: 1; transform: scale(0.3) rotate(0deg); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.1) rotate(24deg); }
 }
 
 .retry {
