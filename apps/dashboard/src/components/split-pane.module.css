@@ -1,0 +1,84 @@
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, var(--split)) 16px minmax(0, 1fr);
+  align-items: start;
+}
+
+.split[data-dragging] {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.pane {
+  min-width: 0;
+}
+
+/* A wide, invisible hit area with a hairline that brightens on hover, focus and drag. */
+.handle {
+  position: sticky;
+  top: 24px;
+  align-self: stretch;
+  min-height: 120px;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+
+.handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: 2px;
+  translate: -50% 0;
+  border-radius: 2px;
+  background: var(--border);
+  opacity: 0.6;
+  transition: background-color 160ms ease, opacity 160ms ease, width 160ms ease;
+}
+
+.handle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 32px;
+  translate: -50% -50%;
+  border-radius: 999px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  transition: box-shadow 160ms ease, background-color 160ms ease;
+}
+
+.handle:hover::before,
+.handle:focus-visible::before,
+.split[data-dragging] .handle::before {
+  width: 3px;
+  opacity: 1;
+  background: var(--accent);
+}
+
+.handle:hover::after,
+.handle:focus-visible::after,
+.split[data-dragging] .handle::after {
+  background: var(--accent);
+  box-shadow: none;
+}
+
+@media (max-width: 900px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  .handle {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .handle::before,
+  .handle::after {
+    transition: none;
+  }
+}

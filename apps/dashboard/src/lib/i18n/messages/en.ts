@@ -75,6 +75,7 @@ const en: LocaleMessages = {
     liveCta: "Verify install",
   },
   common: {
+    resizePanes: "Drag to resize the columns",
     moreInfo: "More information",
     appName: "EmbAId Agent",
     tagline: "Management console",
@@ -427,6 +428,7 @@ const en: LocaleMessages = {
     notAvailable: "No trace data found for this message.",
   },
   conversations: {
+    pickOne: "Pick a conversation on the left to read it in full",
     title: "Conversations",
     subtitle: "Search, review and export conversations between users and the assistant.",
     searchLabel: "Search conversations",

@@ -2188,10 +2188,7 @@ button.kb-name__label:disabled {
 
 /* Widget studio */
 .widget-studio {
-  display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  gap: 20px;
-  align-items: start;
+  min-width: 0;
 }
 
 /* Embed settings: key management and deployment snippet. */
@@ -2368,7 +2365,6 @@ button.kb-name__label:disabled {
     flex-wrap: wrap;
   }
 
-  .widget-studio,
   .embed-layout {
     grid-template-columns: 1fr;
   }
@@ -3487,8 +3483,7 @@ body {
 .kpi-grid>*,
 .viz-grid>*,
 .metric-grid>*,
-.embed-layout>*,
-.widget-studio>* {
+.embed-layout>* {
   min-width: 0;
 }
 

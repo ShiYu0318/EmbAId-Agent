@@ -59,3 +59,14 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+
+.selected td {
+  background: var(--accent-soft);
+}
+
+@media (max-width: 900px) {
+  .workspace[data-detail] > * > :first-child,
+  .workspace:not([data-detail]) > * > :last-child {
+    display: none;
+  }
+}

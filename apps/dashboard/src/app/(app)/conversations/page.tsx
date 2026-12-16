@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 
 import { PageHeader, RequireProject } from "@/components/page";
+import { SplitPane } from "@/components/split-pane";
 import { Badge, Button, Card, CardBody, InlineNotice, Input, LoadingBlock, StateBlock } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { conversationHref, conversationTraceHref } from "@/lib/conversation-links";
@@ -33,7 +34,7 @@ function downloadCsv(csv: string, projectId: string) {
   }
 }
 
-function List({ projectId, initialQuery }: { projectId: string; initialQuery: string }) {
+function List({ projectId, initialQuery, selectedId }: { projectId: string; initialQuery: string; selectedId: string | null }) {
   const { t, locale } = useI18n();
   const { api } = useAuth();
   const [query, setQuery] = useState(initialQuery);
@@ -98,9 +99,13 @@ function List({ projectId, initialQuery }: { projectId: string; initialQuery: st
               </thead>
               <tbody>
                 {data.items.map((conversation) => (
-                  <tr key={conversation.id}>
+                  <tr key={conversation.id} className={conversation.id === selectedId ? styles.selected : undefined}>
                     <td>
-                      <Link className={styles.link} href={conversationHref(conversation.id, debounced)}>
+                      <Link
+                        className={styles.link}
+                        href={conversationHref(conversation.id, debounced)}
+                        aria-current={conversation.id === selectedId ? "page" : undefined}
+                      >
                         {conversation.title || conversation.id}
                       </Link>
                     </td>
@@ -227,10 +232,22 @@ function ConversationsContent() {
         )}
       />
       <RequireProject>
-        {(projectId) => id ? (
-          <Detail key={projectId + "/" + id} id={id} projectId={projectId} query={query} />
-        ) : (
-          <List key={projectId} projectId={projectId} initialQuery={query} />
+        {(projectId) => (
+          // Side by side on wide screens; on narrow ones only the pane in use is shown.
+          <div className={styles.workspace} data-detail={id ? "" : undefined}>
+            <SplitPane id="conversations" label={t("common.resizePanes")} initial={0.45}>
+              <List key={projectId} projectId={projectId} initialQuery={query} selectedId={id} />
+              {id ? (
+                <Detail key={projectId + "/" + id} id={id} projectId={projectId} query={query} />
+              ) : (
+                <Card>
+                  <CardBody>
+                    <StateBlock title={t("conversations.pickOne")} />
+                  </CardBody>
+                </Card>
+              )}
+            </SplitPane>
+          </div>
         )}
       </RequireProject>
     </>

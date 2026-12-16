@@ -73,6 +73,7 @@ const zhTW = {
     liveCta: "安裝驗證",
   },
   common: {
+    resizePanes: "拖曳調整左右欄寬",
     moreInfo: "詳細資訊",
     appName: "EmbAId Agent",
     tagline: "EmbAId 智嵌管理後台",
@@ -424,6 +425,7 @@ const zhTW = {
     notAvailable: "查無此軌跡資料。",
   },
   conversations: {
+    pickOne: "從左邊選一則對話來看完整內容",
     title: "對話紀錄",
     subtitle: "搜尋、檢視並匯出使用者與 Agent 的對話。",
     searchLabel: "搜尋對話",
