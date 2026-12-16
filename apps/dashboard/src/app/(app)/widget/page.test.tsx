@@ -152,3 +152,27 @@ describe("suggestions written from the website", { timeout: 20000 }, () => {
     expect(auth.api.projects.regenerateQuestions).toHaveBeenCalledWith("proj-1");
   });
 });
+
+describe("studio layout", { timeout: 20000 }, () => {
+  it("tracks unsaved changes across tabs and discards them", async () => {
+    auth.api.projects.generatedQuestions.mockResolvedValue({ questions: [], generated_at: null });
+    renderStudio();
+
+    const save = await screen.findByRole("button", { name: "Save appearance" }, wait);
+    expect(save).toBeDisabled();
+    expect(screen.getByText("All changes saved")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Launcher & layout" }));
+    const corner = screen.getByRole("radio", { name: "Top left" });
+    expect(corner).toBeVisible();
+    fireEvent.click(corner);
+
+    expect(corner).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+    expect(save).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.getByRole("radio", { name: "Bottom right" })).toHaveAttribute("aria-checked", "true");
+    expect(save).toBeDisabled();
+  });
+});

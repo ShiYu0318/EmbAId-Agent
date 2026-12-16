@@ -970,5 +970,6 @@ export const STYLES = `
   .panel, .panel[data-open="true"] { transform: none; filter: none; transition: opacity 150ms ease, visibility 0s; }
   .orb, .tick { animation: none !important; }
   .fold, .suggestions, .sources-toggle .chev, .thought::details-content { transition: none; }
+  .feedback button svg { transition: none; transform: none !important; }
 }
 `;

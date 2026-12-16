@@ -137,7 +137,7 @@ export function ImageUpload({
   );
 }
 
-function Segment<T extends string>({
+export function Segment<T extends string>({
   label,
   value,
   options,
@@ -289,6 +289,50 @@ export function WindowSizeFields({ config, set, t }: { config: WidgetConfig; set
           onChange={(e) => set("window_height", Number(e.target.value))}
         />
       </Field>
+    </div>
+  );
+}
+
+const POSITIONS = ["top-left", "top-right", "bottom-left", "bottom-right"] as const;
+const POSITION_LABEL = {
+  "top-left": "widget.positionTopLeft",
+  "top-right": "widget.positionTopRight",
+  "bottom-left": "widget.positionBottomLeft",
+  "bottom-right": "widget.positionBottomRight",
+} as const;
+
+/** A tiny page with a corner to click: where the chat opens is easier to see than to read. */
+export function PositionPicker({
+  value,
+  onChange,
+  t,
+}: {
+  value: WidgetConfig["position"];
+  onChange: (value: WidgetConfig["position"]) => void;
+  t: TranslateFn;
+}) {
+  return (
+    <div className="position-picker" role="radiogroup" aria-label={t("widget.position")}>
+      <span className="position-picker__chrome" aria-hidden="true">
+        <i />
+        <i />
+        <i />
+      </span>
+      {POSITIONS.map((position) => (
+        <button
+          key={position}
+          type="button"
+          role="radio"
+          aria-checked={value === position}
+          aria-label={t(POSITION_LABEL[position])}
+          title={t(POSITION_LABEL[position])}
+          className="position-picker__spot"
+          data-position={position}
+          onClick={() => onChange(position)}
+        >
+          <span />
+        </button>
+      ))}
     </div>
   );
 }
