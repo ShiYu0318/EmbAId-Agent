@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -355,6 +356,9 @@ async def crawl_site(
     queue: list[str] = [start]
     seen: set[str] = {start}
     pages: list[FetchedPage] = []
+    # Sites often serve one page at several addresses (/, /index.php, /app/index.php); keep
+    # the first copy so a citation never repeats the same page under three URLs.
+    contents: set[str] = set()
     failed = 0
     last_error: str | None = None
 
@@ -391,9 +395,12 @@ async def crawl_site(
                 await on_progress(len(pages), failed, last_error)
             continue
 
-        pages.append(page)
-        if on_progress is not None:
-            await on_progress(len(pages), failed, last_error)
+        digest = hashlib.sha256(page.text.encode("utf-8")).hexdigest()
+        if digest not in contents:
+            contents.add(digest)
+            pages.append(page)
+            if on_progress is not None:
+                await on_progress(len(pages), failed, last_error)
 
         for link in page.links:
             if len(seen) >= max_pages * 10:
