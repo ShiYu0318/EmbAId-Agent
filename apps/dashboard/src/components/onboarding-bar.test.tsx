@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { OnboardingBar } from "./onboarding-bar";
@@ -43,28 +43,26 @@ beforeEach(() => {
 });
 
 describe("OnboardingBar", () => {
-  it("guides both next-step links to the test action", () => {
+  it("points both next-step links at the try step of the setup page", () => {
     render(checklist());
-    expect(screen.getByRole("link", { name: /下一步\s*試答驗證/ })).toHaveAttribute("href", "/embed#embed-test");
-    fireEvent.click(screen.getByRole("button", { name: "全部步驟" }));
-    expect(screen.getByRole("link", { name: /部署並用右下角機器人測試/ })).toHaveAttribute("href", "/embed#embed-test");
+    expect(screen.getByRole("link", { name: /下一步\s*試問與外觀/ })).toHaveAttribute("href", "/setup?step=2");
+    expect(screen.getByRole("button", { name: "收合進度" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("link", { name: "試問並挑選人格" })).toHaveAttribute("href", "/setup?step=2");
   });
 
-  it("focuses the test action when already on the embed page", () => {
-    state.pathname = "/embed";
-    render(checklist());
-    fireEvent.click(screen.getByRole("link", { name: /下一步\s*試答驗證/ }));
-    expect(screen.getByText("Test target")).toHaveFocus();
-    expect(window.location.hash).toBe("#embed-test");
+  it("stays out of the way on the setup page, which shows the steps itself", () => {
+    state.pathname = "/setup";
+    const { container } = render(checklist());
+    expect(container.querySelector(".launch")).toBeNull();
   });
 
-  it("updates the meter, announces completion, and advances to website verification", async () => {
+  it("updates the meter, announces completion, and advances to going live", async () => {
     const { rerender } = render(checklist());
-    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "4");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "1");
     state.tested = true;
     rerender(checklist());
-    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "5");
-    await waitFor(() => expect(screen.getByText("已完成：試答驗證")).toBeInTheDocument());
-    expect(screen.getByRole("link", { name: /下一步\s*確認網站上線/ })).toHaveAttribute("href", "/embed#verify");
+    expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "2");
+    await waitFor(() => expect(screen.getByText("已完成：試問與外觀")).toBeInTheDocument());
+    expect(screen.getByRole("link", { name: /下一步\s*部署上線/ })).toHaveAttribute("href", "/setup?step=3");
   });
 });

@@ -19,7 +19,6 @@ import {
   Select,
   StateBlock,
 } from "@/components/ui";
-import { apiBaseUrl } from "@/lib/api/config";
 import { ApiError } from "@/lib/api/errors";
 import type { AllowedOriginType, ApiKey, ApiKeyType } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/context";
@@ -28,15 +27,7 @@ import { useI18n, type TranslateFn } from "@/lib/i18n";
 import { OPEN_DASHBOARD_BOT_EVENT } from "@/components/dashboard-bot";
 import { refreshLaunchStatus } from "@/lib/launch";
 import { useProjectKey } from "@/lib/project-key";
-
-// The snippet points at this install's own API, which serves the widget at /widget.js.
-// NEXT_PUBLIC_WIDGET_URL overrides the script source, e.g. when the widget sits on a CDN.
-function buildSnippet(projectId: string, key: string): string {
-  const base = apiBaseUrl().replace(/\/$/, "");
-  const src = process.env.NEXT_PUBLIC_WIDGET_URL || `${base}/widget.js`;
-  const attrs = [`  data-key="${key}"`, `  data-project="${projectId}"`, `  data-api-url="${base}"`];
-  return `<script src="${src}"\n${attrs.join("\n")}></script>`;
-}
+import { buildSnippet } from "@/lib/setup";
 
 interface KeysStore {
   data: ApiKey[] | null;

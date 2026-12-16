@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import type { ReactNode } from "react";
 
 import { HBarList } from "@/components/charts";
@@ -8,7 +7,7 @@ import { NumberTicker, Sparkline } from "@/components/motion";
 import { NextActions } from "@/components/next-actions";
 import { Delta, TimeSeries } from "@/components/viz";
 import { PageHeader, RequireProject } from "@/components/page";
-import { Button, Card, CardBody, CardHeader, SkeletonCards, StateBlock } from "@/components/ui";
+import { Card, CardBody, CardHeader, SkeletonCards, StateBlock } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { errorMessage, useAsyncData } from "@/lib/hooks";
 import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
@@ -125,22 +124,6 @@ function OverviewAnalytics({ projectId, t, locale }: { projectId: string; t: Tra
         </Card>
       </div>
 
-      <Card>
-        <CardHeader title={t("overview.quickActions")} />
-        <CardBody>
-          <div className="quick-actions">
-            <Link href="/knowledge">
-              <Button>{t("overview.goToKnowledge")}</Button>
-            </Link>
-            <Link href="/embed">
-              <Button>{t("overview.goToEmbed")}</Button>
-            </Link>
-            <Link href="/analytics">
-              <Button>{t("overview.goToAnalytics")}</Button>
-            </Link>
-          </div>
-        </CardBody>
-      </Card>
     </>
   );
 }
