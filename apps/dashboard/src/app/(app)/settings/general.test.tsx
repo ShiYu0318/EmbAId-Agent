@@ -5,6 +5,7 @@ import SettingsPage from "./page";
 import type { Project } from "@/lib/api/types";
 import { I18nProvider } from "@/lib/i18n";
 import { ProjectProvider } from "@/lib/project-context";
+import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 
 const auth = vi.hoisted(() => ({
   user: { id: "user-1" },
@@ -31,6 +32,7 @@ const project: Project = {
   staleness_days: 90,
   system_prompt: null,
   widget_config: {
+    ...DEFAULT_WIDGET_CONFIG,
     greeting: "", suggested_questions: [], bot_name: "", bot_avatar_url: null,
     persona: "", accent_color: "#0033ff", theme: "auto", position: "bottom-right",
   },

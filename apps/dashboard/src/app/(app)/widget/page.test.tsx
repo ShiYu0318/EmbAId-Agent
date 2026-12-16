@@ -8,6 +8,7 @@ const wait = { timeout: 5000 };
 import type { Project, WidgetConfig } from "@/lib/api/types";
 import { I18nProvider } from "@/lib/i18n";
 import { ProjectProvider } from "@/lib/project-context";
+import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 
 const auth = vi.hoisted(() => ({
   user: { id: "user-1" },
@@ -31,6 +32,7 @@ vi.mock("@/components/live-widget", () => ({
 }));
 
 const config: WidgetConfig = {
+  ...DEFAULT_WIDGET_CONFIG,
   greeting: "",
   suggested_questions: ["系辦在哪裡？"],
   bot_name: "",

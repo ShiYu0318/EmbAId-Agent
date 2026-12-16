@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 
 import { IconPlus, IconRefresh, IconSparkle, IconTrash } from "@/components/icons";
 import { previewTransport, toEmbedConfig, useChatWidget } from "@/components/live-widget";
+import { ColorField, ImageUpload, LauncherFields, WindowSizeFields } from "./appearance-fields";
 import { PageHeader, RequireProject } from "@/components/page";
 import {
   Button,
@@ -202,6 +203,10 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
   if (loading) return <LoadingBlock label={t("common.loading")} />;
   if (error) return <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />;
 
+  async function uploadAsset(file: File): Promise<string> {
+    return (await api.projects.uploadAsset(projectId, file)).url;
+  }
+
   function set<K extends keyof WidgetConfig>(key: K, value: WidgetConfig[K]) {
     setConfig((prev) => ({ ...prev, [key]: value }));
     setSaved(false);
@@ -295,24 +300,21 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
               onChange={(e) => set("persona", e.target.value)}
             />
           </Field>
-          <Field label={t("widget.accentColor")}>
-            <div className="color-field">
-              <input
-                type="color"
-                className="color-field__swatch"
-                value={/^#[0-9a-f]{6}$/i.test(config.accent_color) ? config.accent_color : DEFAULT_WIDGET_CONFIG.accent_color}
-                onChange={(e) => set("accent_color", e.target.value)}
-                aria-label={t("widget.accentColor")}
-              />
-              <Input
-                value={config.accent_color}
-                maxLength={7}
-                spellCheck={false}
-                aria-label={t("widget.accentColorHex")}
-                onChange={(e) => set("accent_color", e.target.value.trim())}
-              />
-            </div>
-          </Field>
+          <ColorField
+            label={t("widget.accentColor")}
+            value={config.accent_color}
+            fallback={DEFAULT_WIDGET_CONFIG.accent_color}
+            onChange={(value) => set("accent_color", value ?? "")}
+            t={t}
+          />
+          <ColorField
+            label={t("widget.panelBackground")}
+            value={config.panel_background}
+            fallback="#ffffff"
+            onChange={(value) => set("panel_background", value)}
+            clearLabel={t("widget.followTheme")}
+            t={t}
+          />
           <Field label={t("widget.theme")}>
             <Select
               value={config.theme}
@@ -334,12 +336,16 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
               <option value="top-left">{t("widget.positionTopLeft")}</option>
             </Select>
           </Field>
-          <Field label={t("widget.avatarUrl")}>
-            <Input
-              value={config.bot_avatar_url ?? ""}
-              placeholder={t("widget.avatarPlaceholder")}
-              onChange={(e) => set("bot_avatar_url", e.target.value || null)}
-            />
+          <ImageUpload
+            label={t("widget.avatar")}
+            value={config.bot_avatar_url}
+            onChange={(url) => set("bot_avatar_url", url)}
+            upload={uploadAsset}
+            t={t}
+          />
+          <LauncherFields config={config} set={set} upload={uploadAsset} t={t} />
+          <Field label={t("widget.windowSize")} info={t("widget.windowSizeHint")}>
+            <WindowSizeFields config={config} set={set} t={t} />
           </Field>
           <Field label={t("widget.suggestedQuestions")}>
             <div className="question-editor">

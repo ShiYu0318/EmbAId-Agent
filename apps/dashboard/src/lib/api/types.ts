@@ -124,6 +124,17 @@ export interface WidgetConfig {
   accent_color: string;
   theme: "light" | "dark" | "auto";
   position: "bottom-right" | "bottom-left" | "top-right" | "top-left";
+  /** null follows the light/dark theme. */
+  panel_background: string | null;
+  launcher_kind: "icon" | "emoji" | "mascot";
+  launcher_icon: "chat" | "sparkle" | "help" | "bot";
+  launcher_emoji: string;
+  /** null uses the accent colour. */
+  launcher_color: string | null;
+  mascot_url: string | null;
+  mascot_size: number;
+  window_width: number;
+  window_height: number;
 }
 
 export interface ProjectTemplate {
