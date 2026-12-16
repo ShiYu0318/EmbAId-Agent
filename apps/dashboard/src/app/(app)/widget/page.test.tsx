@@ -2,6 +2,9 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import WidgetPage from "./page";
+
+// The studio loads the project, its config and the drafts in turn: slow CI runners need more than the default second.
+const wait = { timeout: 5000 };
 import type { Project, WidgetConfig } from "@/lib/api/types";
 import { I18nProvider } from "@/lib/i18n";
 import { ProjectProvider } from "@/lib/project-context";
@@ -78,7 +81,7 @@ describe("suggestions written from the website", () => {
 
     const add = await screen.findByRole("button", {
       name: "Add suggested question: 學位考試何時截止？",
-    });
+    }, wait);
     // A draft already in the list is not offered again.
     expect(screen.queryByRole("button", { name: "Add suggested question: 系辦在哪裡？" })).toBeNull();
 
@@ -96,11 +99,11 @@ describe("suggestions written from the website", () => {
     });
     renderStudio();
 
-    const section = (await screen.findByText("Suggestions from your website")).closest("section")!;
+    const section = (await screen.findByText("Suggestions from your website", {}, wait)).closest("section")!;
     fireEvent.click(within(section).getByRole("button", { name: "Write suggestions" }));
 
     expect(
-      await screen.findByRole("button", { name: "Add suggested question: 獎學金怎麼申請？" }),
+      await screen.findByRole("button", { name: "Add suggested question: 獎學金怎麼申請？" }, wait),
     ).toBeVisible();
     expect(auth.api.projects.regenerateQuestions).toHaveBeenCalledWith("proj-1");
   });
