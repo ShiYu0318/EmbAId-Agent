@@ -189,6 +189,16 @@ paid or network-dependent test to the default suite without discussing its execu
 The landing page has a standalone build script and is not part of the pnpm workspace list. Its
 build command above runs from the repository root and also builds the widget bundle it embeds.
 
+For pull requests and pushes to `main`, CI selects jobs based on the changed files. Shared build
+inputs and unrecognized changes run the full suite. The `CI result` check reports whether every
+selected job passed. If branch protection requires a check, use `CI result` so PRs with different
+sets of jobs share one check name.
+
+Setup CLI changes normally run on Ubuntu 24.04 with Python 3.13 and 3.14, Windows with Python 3.13,
+and macOS with Python 3.14. Changes to interpreter discovery, platform adapters, or process
+handling run the full Setup CLI matrix. A nightly CI run and **Actions → CI → Run workflow**
+run all jobs and matrix combinations.
+
 ## Implementation standards
 
 - Follow existing module boundaries and type conventions. Keep provider-specific work in provider
