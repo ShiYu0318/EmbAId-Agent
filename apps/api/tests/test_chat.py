@@ -891,6 +891,8 @@ def test_the_widget_name_is_part_of_the_persona(builder: str) -> None:
     )
 
     assert "Your name is 中央資工小幫手." in messages[0].content
+    # Introducing itself in every answer pulled small models into English.
+    assert "do not open answers to questions with a self-introduction" in messages[0].content
 
 
 @pytest.mark.parametrize(
