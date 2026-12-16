@@ -128,6 +128,7 @@ def register_routers(app: FastAPI) -> None:
     from .api.routers import (
         analytics,
         api_keys,
+        assets,
         auth,
         chat,
         conversations,
@@ -144,6 +145,7 @@ def register_routers(app: FastAPI) -> None:
         auth,
         projects,
         api_keys,
+        assets,
         sources,
         documents,
         chat,

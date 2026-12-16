@@ -1,3 +1,4 @@
+import pytest
 from httpx import AsyncClient
 
 
@@ -159,10 +160,62 @@ async def test_widget_config_roundtrip(authed_client: AsyncClient) -> None:
     }
     put = await authed_client.put(f"/v1/projects/{project_id}/widget-config", json=payload)
     assert put.status_code == 200
-    assert put.json() == payload
+    assert put.json() | payload == put.json()
 
     fetched = await authed_client.get(f"/v1/projects/{project_id}/widget-config")
-    assert fetched.json() == payload
+    assert fetched.json() == put.json()
+
+
+async def test_widget_appearance_defaults_and_roundtrip(authed_client: AsyncClient) -> None:
+    project_id = (await authed_client.post("/v1/projects", json={"name": "look"})).json()["id"]
+
+    defaults = (await authed_client.get(f"/v1/projects/{project_id}/widget-config")).json()
+    assert defaults["panel_background"] is None
+    assert defaults["launcher_kind"] == "icon"
+    assert defaults["launcher_icon"] == "chat"
+    assert defaults["mascot_size"] == 120
+    assert (defaults["window_width"], defaults["window_height"]) == (400, 640)
+
+    look = {
+        "panel_background": "#fdf6e3",
+        "launcher_kind": "mascot",
+        "launcher_icon": "sparkle",
+        "launcher_emoji": "🦊",
+        "launcher_color": "#ff8800",
+        "mascot_url": "https://cdn.example.com/fox.gif",
+        "mascot_size": 160,
+        "window_width": 480,
+        "window_height": 700,
+    }
+    put = await authed_client.put(f"/v1/projects/{project_id}/widget-config", json=defaults | look)
+    assert put.status_code == 200
+    assert put.json() | look == put.json()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"panel_background": "beige"},
+        {"launcher_color": "red"},
+        {"launcher_kind": "rocket"},
+        {"launcher_kind": "emoji", "launcher_emoji": ""},
+        {"launcher_kind": "mascot", "mascot_url": None},
+        {"mascot_url": "javascript:alert(1)"},
+        {"mascot_size": 20},
+        {"window_width": 2000},
+        {"window_height": 100},
+        {"launcher_emoji": "x" * 17},
+    ],
+)
+async def test_widget_appearance_rejects_invalid_values(
+    authed_client: AsyncClient, change: dict[str, object]
+) -> None:
+    project_id = (await authed_client.post("/v1/projects", json={"name": "look"})).json()["id"]
+    base = (await authed_client.get(f"/v1/projects/{project_id}/widget-config")).json()
+
+    put = await authed_client.put(f"/v1/projects/{project_id}/widget-config", json=base | change)
+
+    assert put.status_code == 422
 
 
 async def test_list_project_templates(authed_client: AsyncClient) -> None:

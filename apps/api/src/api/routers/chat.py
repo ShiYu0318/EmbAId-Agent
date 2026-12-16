@@ -44,6 +44,19 @@ async def public_widget_config(context: KeyDep) -> dict[str, object]:
         "theme": config.get("theme") or "auto",
         "position": config.get("position") or "bottom-right",
         "locale": project.default_locale,
+        "panel_background": config.get("panel_background"),
+        "launcher": {
+            "kind": config.get("launcher_kind") or "icon",
+            "icon": config.get("launcher_icon") or "chat",
+            "emoji": config.get("launcher_emoji") or "",
+            "color": config.get("launcher_color"),
+            "mascot_url": config.get("mascot_url"),
+            "mascot_size": config.get("mascot_size") or 120,
+        },
+        "window_size": {
+            "width": config.get("window_width") or 400,
+            "height": config.get("window_height") or 640,
+        },
     }
 
 
