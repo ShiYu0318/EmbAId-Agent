@@ -30,7 +30,9 @@ from setup_cli.installation.requirements import read_repository_requirements
 from setup_cli.providers.ollama import check_installation_in_context
 from setup_cli.runtime.models import (
     InstallationReadiness,
+    ServiceHandle,
     ServiceId,
+    ServiceOwnership,
     ServiceSpec,
 )
 from setup_cli.runtime.readiness import (
@@ -70,6 +72,7 @@ class RuntimePreflightMode(StrEnum):
 class PortState(StrEnum):
     AVAILABLE = "available"
     OCCUPIED = "occupied"
+    SESSION_OWNED = "session_owned"
     UNKNOWN = "unknown"
 
 
@@ -107,6 +110,8 @@ class EndpointEvidence:
     endpoint: str = field(repr=False)
     state: PortState
     reason_code: str
+    owner_session_id: str | None = None
+    owner_handle: ServiceHandle | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.service_id, ServiceId):
@@ -117,6 +122,20 @@ class EndpointEvidence:
             raise TypeError("endpoint and reason_code must be strings")
         if re.fullmatch(r"[a-z][a-z0-9_.-]*", self.reason_code) is None:
             raise ValueError("reason_code must be a stable identifier")
+        if self.state == PortState.SESSION_OWNED:
+            if (
+                type(self.owner_session_id) is not str
+                or not self.owner_session_id.strip()
+                or not isinstance(self.owner_handle, ServiceHandle)
+                or self.owner_handle.ownership != ServiceOwnership.OWNED
+                or self.owner_handle.session_id != self.owner_session_id
+                or self.owner_handle.service_id != self.service_id
+            ):
+                raise ValueError(
+                    "session-owned endpoint evidence needs its owned handle"
+                )
+        elif self.owner_session_id is not None or self.owner_handle is not None:
+            raise ValueError("owner data is valid only for session-owned evidence")
 
 
 @dataclass(frozen=True)
@@ -329,6 +348,13 @@ class RuntimePreflightResult:
                     key != ServiceId.OLLAMA
                     and endpoint_by_service[key].state == PortState.OCCUPIED
                 )
+                or (
+                    endpoint_by_service[key].state == PortState.SESSION_OWNED
+                    and (
+                        endpoint_by_service[key].owner_handle is None
+                        or endpoint_by_service[key].owner_handle.service_id != key
+                    )
+                )
                 for key, endpoint in plan_endpoints.items()
             ):
                 raise ValueError("allowed preflight endpoint evidence is inconsistent")
@@ -504,6 +530,8 @@ def _environment_snapshot(
         dashboard_files.append((filename, raw))
     if api_error:
         return None, "", api_error
+    if environ.get("NODE_ENV", "development") != "development":
+        return None, "", "preflight.dashboard_node_env_unsupported"
     try:
         api_values = parse_env_text(api_bytes.decode("utf-8-sig"), environ)
         dashboard_values: dict[str, str] = {}
@@ -673,14 +701,18 @@ def _configuration_check(
         or any(item is None for item in cors_origins)
     ):
         blockers.append(PreflightBlocker("preflight.cors_mismatch"))
-    database = urlsplit(config.database_url)
-    if (
-        database.scheme != "sqlite+aiosqlite"
-        or database.netloc
-        or not database.path
-        or database.query
-        or database.fragment
-    ):
+    try:
+        database = urlsplit(config.database_url)
+        database_invalid = (
+            database.scheme != "sqlite+aiosqlite"
+            or database.netloc
+            or not database.path
+            or database.query
+            or database.fragment
+        )
+    except ValueError:
+        database_invalid = True
+    if database_invalid:
         blockers.append(PreflightBlocker("preflight.database_unsupported"))
     if config.search_backend != "sqlite_faiss":
         blockers.append(PreflightBlocker("preflight.search_unsupported"))
@@ -1027,6 +1059,7 @@ def _input_fingerprint(
         context.api_base_python_path,
         context.repo_root / "apps" / "api",
         context.repo_root / "apps" / "dashboard",
+        context.repo_root / ".nvmrc",
         context.repo_root / "package.json",
         context.repo_root / "apps" / "api" / "pyproject.toml",
         context.repo_root / "apps" / "dashboard" / "package.json",
@@ -1039,11 +1072,27 @@ def _input_fingerprint(
             info = path.lstat()
             target = path.resolve(strict=True)
             target_info = target.stat()
-            stamp = (
-                f"{path}|{target}|{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}|"
-                f"{target_info.st_dev}:{target_info.st_ino}:{target_info.st_size}:"
-                f"{target_info.st_mtime_ns}"
-            )
+            if stat.S_ISDIR(target_info.st_mode):
+                link_stamp = (
+                    f"{info.st_dev}:{info.st_ino}:{stat.S_IFMT(info.st_mode)}:"
+                    f"{stat.S_IMODE(info.st_mode)}"
+                )
+                if stat.S_ISLNK(info.st_mode):
+                    link_stamp += f":{info.st_mtime_ns}"
+                stamp = (
+                    f"directory|{path}|{target}|{link_stamp}|"
+                    f"{target_info.st_dev}:{target_info.st_ino}:"
+                    f"{stat.S_IFMT(target_info.st_mode)}:"
+                    f"{stat.S_IMODE(target_info.st_mode)}"
+                )
+            else:
+                stamp = (
+                    f"file|{path}|{target}|{info.st_dev}:{info.st_ino}:"
+                    f"{stat.S_IFMT(info.st_mode)}:{stat.S_IMODE(info.st_mode)}:"
+                    f"{info.st_mtime_ns}|{target_info.st_dev}:{target_info.st_ino}:"
+                    f"{stat.S_IFMT(target_info.st_mode)}:{stat.S_IMODE(target_info.st_mode)}:"
+                    f"{target_info.st_size}:{target_info.st_mtime_ns}"
+                )
             digest.update(stamp.encode())
         except OSError:
             digest.update(f"{path}|missing".encode())
@@ -1159,6 +1208,64 @@ def evaluate_runtime_preflight(
     A returned plan is a snapshot, not an authorization that remains valid forever.
     Call :func:`revalidate_runtime_preflight` immediately before process startup.
     """
+    return _evaluate_runtime_preflight(
+        context,
+        installation_report,
+        environ=environ,
+        platform_probe=platform_probe,
+        executable_probe=executable_probe,
+        port_probe=port_probe,
+    )
+
+
+def _evaluate_session_runtime_preflight(
+    context: ExecutionContext,
+    installation_report: InstallationReadinessReport,
+    *,
+    session_id: str,
+    owned_endpoints: Mapping[ServiceId, EndpointEvidence],
+    environ: Mapping[str, str] | None = None,
+    platform_probe: Callable[[], tuple[str, str]] = _default_platform,
+    executable_probe: Callable[[str, Path, ExecutionContext], ExecutableState]
+    | None = None,
+    port_probe: Callable[[str], PortState] = _port_state,
+) -> RuntimePreflightResult:
+    """Internal path for already registry/listener-verified session evidence.
+
+    Callers must verify every handle against the same adapter registry and
+    inspect the live listener immediately before invoking this helper.
+    """
+    if type(session_id) is not str or not session_id.strip():
+        return _blocked([PreflightBlocker("preflight.session_invalid")])
+    if any(
+        evidence.owner_session_id != session_id
+        or evidence.owner_handle is None
+        or evidence.owner_handle.session_id != session_id
+        for evidence in owned_endpoints.values()
+    ):
+        return _blocked([PreflightBlocker("preflight.owned_endpoint_session_mismatch")])
+    return _evaluate_runtime_preflight(
+        context,
+        installation_report,
+        environ=environ,
+        platform_probe=platform_probe,
+        executable_probe=executable_probe,
+        port_probe=port_probe,
+        owned_endpoints=owned_endpoints,
+    )
+
+
+def _evaluate_runtime_preflight(
+    context: ExecutionContext,
+    installation_report: InstallationReadinessReport,
+    *,
+    environ: Mapping[str, str] | None = None,
+    platform_probe: Callable[[], tuple[str, str]] = _default_platform,
+    executable_probe: Callable[[str, Path, ExecutionContext], ExecutableState]
+    | None = None,
+    port_probe: Callable[[str], PortState] = _port_state,
+    owned_endpoints: Mapping[ServiceId, EndpointEvidence] | None = None,
+) -> RuntimePreflightResult:
     if not isinstance(context, ExecutionContext):
         raise TypeError("context must be an ExecutionContext")
     if not isinstance(installation_report, InstallationReadinessReport):
@@ -1286,6 +1393,16 @@ def evaluate_runtime_preflight(
             blockers.append(PreflightBlocker(code))
 
     endpoint_evidence: list[EndpointEvidence] = []
+    trusted_owned = {} if owned_endpoints is None else dict(owned_endpoints)
+    if any(
+        key != evidence.service_id or evidence.state != PortState.SESSION_OWNED
+        for key, evidence in trusted_owned.items()
+    ):
+        return _blocked(
+            [PreflightBlocker("preflight.owned_endpoint_evidence_invalid")],
+            context=context,
+            pending=pending,
+        )
     if not blockers:
         for service_id, name in (
             (ServiceId.OLLAMA, "ollama"),
@@ -1297,9 +1414,46 @@ def evaluate_runtime_preflight(
                 state = port_probe(url)
             except Exception:  # noqa: BLE001
                 state = PortState.UNKNOWN
+            if state == PortState.SESSION_OWNED:
+                state = PortState.UNKNOWN
+            owned = trusted_owned.get(service_id)
+            if owned is not None:
+                if (
+                    owned.endpoint != url
+                    or owned.owner_handle is None
+                    or owned.owner_handle.service_id != service_id
+                    or owned.owner_handle.session_id != owned.owner_session_id
+                    or owned.owner_handle.ownership != ServiceOwnership.OWNED
+                ):
+                    blockers.append(
+                        PreflightBlocker(
+                            "preflight.owned_endpoint_evidence_invalid",
+                            service_id=service_id,
+                        )
+                    )
+                    endpoint_evidence.append(
+                        EndpointEvidence(service_id, url, state, "port.owned_mismatch")
+                    )
+                    continue
+                if state != PortState.OCCUPIED:
+                    blockers.append(
+                        PreflightBlocker(
+                            "preflight.owned_listener_disappeared",
+                            service_id=service_id,
+                        )
+                    )
+                    endpoint_evidence.append(
+                        EndpointEvidence(
+                            service_id, url, state, "port.owned_disappeared"
+                        )
+                    )
+                    continue
+                endpoint_evidence.append(owned)
+                continue
             reason = {
                 PortState.AVAILABLE: "port.available",
                 PortState.OCCUPIED: "port.occupied",
+                PortState.SESSION_OWNED: "port.session_owned",
                 PortState.UNKNOWN: "port.unknown",
             }[state]
             endpoint_evidence.append(EndpointEvidence(service_id, url, state, reason))

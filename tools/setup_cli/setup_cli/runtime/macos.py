@@ -7,6 +7,7 @@ import ipaddress
 import math
 import os
 import platform
+import re
 import signal
 import stat
 import subprocess
@@ -178,6 +179,10 @@ class RuntimeProcessRegistry:
                 item for item in self._entries.values() if item.session_id == session_id
             )
 
+    def has_resources(self) -> bool:
+        with self._lock:
+            return bool(self._entries)
+
     def _record_failure(self, entry: _OwnedProcess, code: str) -> None:
         with self._lock:
             entry.cleanup_failure = code
@@ -272,6 +277,15 @@ class MacOSRuntimeAdapter:
         self._pending_controls: list[tuple[str, ServiceId, subprocess.Popen]] = []
         self._pending_failures: dict[int, str] = {}
 
+    def bind_preflight_revalidator(self, revalidator: PreflightRevalidator) -> None:
+        """Bind a per-session trusted revalidator before any process is registered."""
+        if not callable(revalidator):
+            raise TypeError("preflight revalidator must be callable")
+        with self._lock:
+            if self.registry.has_resources() or self._pending_controls:
+                raise RuntimeLifecycleError("runtime.revalidator_bound_too_late")
+            self._preflight_revalidator = revalidator
+
     def supports(self) -> bool:
         try:
             system, machine = self._platform_probe()
@@ -325,6 +339,12 @@ class MacOSRuntimeAdapter:
                 )
             except KeyboardInterrupt:
                 raise
+            except RuntimeLifecycleError as error:
+                if re.fullmatch(r"[a-z][a-z0-9_.-]*", error.code):
+                    raise
+                raise RuntimeLifecycleError(
+                    "runtime.preflight_revalidation_failed"
+                ) from None
             except Exception:  # noqa: BLE001 - do not expose injected probe errors
                 raise RuntimeLifecycleError(
                     "runtime.preflight_revalidation_failed"
@@ -508,6 +528,16 @@ class MacOSRuntimeAdapter:
         if interrupted:
             raise KeyboardInterrupt
         return SessionCleanupReport(session_id, tuple(cleaned), tuple(failures))
+
+    def cleanup_evidence(self, session_id: str) -> tuple[ServiceId, ...]:
+        """Return service IDs whose cleanup responsibility is still registered."""
+        active = [entry.service_id for entry in self.registry.entries(session_id)]
+        active.extend(
+            service_id
+            for pending_session, service_id, _process in self._pending_controls
+            if pending_session == session_id
+        )
+        return tuple(dict.fromkeys(active))
 
     def open_browser(self, endpoint: str) -> bool:
         """Browser opening is deliberately left to the Launcher UI phase."""

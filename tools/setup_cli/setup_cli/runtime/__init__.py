@@ -44,6 +44,13 @@ from setup_cli.runtime.readiness import (
     RequirementState,
     evaluate_installation_readiness,
 )
+from setup_cli.runtime.services import (
+    ListenerEvidence,
+    ListenerInspector,
+    RuntimeServiceCoordinator,
+    ServiceIntegrationReport,
+    TrustedServicePreflightRevalidator,
+)
 from setup_cli.runtime.setup_integration import (
     SetupAuthorization,
     SetupIntegrationResult,
@@ -59,6 +66,8 @@ __all__ = [
     "ExecutableState",
     "InstallationReadiness",
     "InstallationReadinessReport",
+    "ListenerEvidence",
+    "ListenerInspector",
     "MacOSRuntimeAdapter",
     "PortState",
     "PreflightBlocker",
@@ -75,10 +84,12 @@ __all__ = [
     "RuntimeProgressEvent",
     "RuntimeProgressKind",
     "RuntimeResult",
+    "RuntimeServiceCoordinator",
     "RuntimeServicePlan",
     "RuntimeSessionStatus",
     "ServiceHandle",
     "ServiceId",
+    "ServiceIntegrationReport",
     "ServiceOwnership",
     "ServiceResult",
     "ServiceResultStatus",
@@ -88,6 +99,7 @@ __all__ = [
     "SetupAuthorization",
     "SetupIntegrationResult",
     "SetupIntegrationStatus",
+    "TrustedServicePreflightRevalidator",
     "enter_setup_wizard",
     "evaluate_installation_readiness",
     "evaluate_runtime_preflight",

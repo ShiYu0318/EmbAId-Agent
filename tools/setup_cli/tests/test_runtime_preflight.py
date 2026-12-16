@@ -731,6 +731,105 @@ class RuntimePreflightTests(unittest.TestCase):
             {item.code for item in rejected.blockers},
         )
 
+    def test_runtime_directory_writes_do_not_change_launch_baseline(self):
+        initial = self._evaluate()
+        (self.root / "apps/api/data").mkdir(parents=True)
+        (self.root / "apps/dashboard/.next/cache").mkdir(parents=True)
+        fresh = revalidate_runtime_preflight(
+            initial,
+            self.context,
+            self._report(),
+            environ=self.environment,
+            platform_probe=lambda: ("Darwin", "arm64"),
+            executable_probe=lambda *_args: ExecutableState.VERIFIED,
+            port_probe=lambda _endpoint: PortState.AVAILABLE,
+        )
+        self.assertTrue(fresh.allowed)
+
+    def test_replacing_repository_directory_invalidates_launch_baseline(self):
+        initial = self._evaluate()
+        moved = self.root.with_name("repo replaced")
+        self.root.rename(moved)
+        self.root.mkdir()
+        fresh = revalidate_runtime_preflight(
+            initial,
+            self.context,
+            self._report(),
+            environ=self.environment,
+            platform_probe=lambda: ("Darwin", "arm64"),
+            executable_probe=lambda *_args: ExecutableState.VERIFIED,
+            port_probe=lambda _endpoint: PortState.AVAILABLE,
+        )
+        self.assertFalse(fresh.allowed)
+        self.assertTrue(fresh.blockers)
+
+    def test_launch_baseline_still_binds_executable_configuration_and_manifests(self):
+        def recheck(initial):
+            return revalidate_runtime_preflight(
+                initial,
+                self.context,
+                self._report(),
+                environ=self.environment,
+                platform_probe=lambda: ("Darwin", "arm64"),
+                executable_probe=lambda *_args: ExecutableState.VERIFIED,
+                port_probe=lambda _endpoint: PortState.AVAILABLE,
+            )
+
+        initial = self._evaluate()
+        original = self.context.node_path.read_bytes()
+        self.context.node_path.write_bytes(original + b"replacement")
+        self.assertIn(
+            "preflight.evidence_changed", {x.code for x in recheck(initial).blockers}
+        )
+
+        initial = self._evaluate()
+        (self.root / "apps/api/.env").write_text(
+            "JWT_SECRET=changed-runtime-secret-marker-with-enough-length\n",
+            encoding="utf-8",
+        )
+        self.assertFalse(recheck(initial).allowed)
+
+        (self.root / "apps/api/.env").write_text(
+            "JWT_SECRET=preflight-test-secret-marker-with-enough-length\n",
+            encoding="utf-8",
+        )
+        initial = self._evaluate()
+        (self.root / "apps/dashboard/package.json").write_text(
+            '{"name":"@embaid/dashboard","scripts":{"dev":"next dev --turbo"}}',
+            encoding="utf-8",
+        )
+        self.assertFalse(recheck(initial).allowed)
+
+    def test_session_owned_port_override_is_not_a_public_preflight_input(self):
+        with self.assertRaises(TypeError):
+            evaluate_runtime_preflight(
+                self.context,
+                self._report(),
+                environ=self.environment,
+                owned_endpoints={},
+            )
+
+    def test_malformed_database_url_and_unsupported_node_env_are_blocked(self):
+        malformed = self._evaluate(
+            environ={
+                **self.environment,
+                "DATABASE_URL": "sqlite+aiosqlite://[malformed",
+            }
+        )
+        self.assertFalse(malformed.allowed)
+        self.assertIn(
+            "preflight.database_unsupported",
+            {item.code for item in malformed.blockers},
+        )
+        production = self._evaluate(
+            environ={**self.environment, "NODE_ENV": "production"}
+        )
+        self.assertFalse(production.allowed)
+        self.assertIn(
+            "preflight.dashboard_node_env_unsupported",
+            {item.code for item in production.blockers},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
