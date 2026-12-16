@@ -14,6 +14,8 @@ export function errorMessage(t: TranslateFn, error: unknown): string {
       "rate_limited",
       "provider_unavailable",
     ]);
+    // Refused addresses get a localized explanation instead of the API's English detail.
+    if (error.code === "unsafe_url") return t("errors.unsafeUrl");
     if (error.message) return error.message;
     if (known.has(error.code)) return t(`errors.${camelize(error.code)}`);
     return t("errors.generic");
