@@ -47,6 +47,7 @@ function LoginForm() {
   const [googleEnabled, setGoogleEnabled] = useState(false);
 
   const next = safeNext(params.get("next"));
+  const googleLogin = `${apiBaseUrl()}/auth/oauth/google${next ? `?next=${encodeURIComponent(next)}` : ""}`;
 
   useEffect(() => {
     if (ready && user) router.replace(next ?? "/");
@@ -92,7 +93,6 @@ function LoginForm() {
           organization_name: organizationName || undefined,
         });
       }
-      router.replace(next ?? "/");
     } catch (err) {
       setError(messageFor(err));
     } finally {
@@ -187,7 +187,7 @@ function LoginForm() {
             </>
           )}
 
-          {next && !error && <InlineNotice>{t("auth.sessionExpired")}</InlineNotice>}
+          {next && !error && <InlineNotice>{t("auth.signInToContinue")}</InlineNotice>}
           {error && <InlineError>{error}</InlineError>}
 
           <Button type="submit" variant="primary" fullWidth loading={busy}>
@@ -200,7 +200,7 @@ function LoginForm() {
             <div className="auth-divider">
               <span>{t("auth.orDivider")}</span>
             </div>
-            <a className="auth-google" href={`${apiBaseUrl()}/auth/oauth/google`}>
+            <a className="auth-google" href={googleLogin}>
               <GoogleMark />
               {t("auth.continueWithGoogle")}
             </a>

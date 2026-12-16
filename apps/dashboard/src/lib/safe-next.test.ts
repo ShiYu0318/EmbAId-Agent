@@ -9,7 +9,8 @@ describe("safeNext", () => {
   });
 
   it("refuses anything that could leave the app or loop back to login", () => {
-    for (const value of [null, "", "https://evil.example", "//evil.example", "/\\evil.example", "knowledge", "/login?next=/x"]) {
+    for (const value of [null, "", "https://evil.example", "//evil.example", "/\\evil.example", "knowledge", "/login?next=/x",
+      "/a/../login", "/oauth/callback", "/a/%2e%2e//example.org", "/\n/example.org", "/a\\b"]) {
       expect(safeNext(value)).toBeNull();
     }
   });

@@ -82,16 +82,14 @@ const DEFAULT_WIDTH = 300;
 const WIDTH_KEY = "embaid.sidebar.width.v2";
 
 // Roughly a 1:5 split — the sidebar takes about one sixth of the viewport.
-const SIGNED_OUT_KEY = "embaid.signedOut";
-
 function proportionalWidth(): number {
   if (typeof window === "undefined") return DEFAULT_WIDTH;
   return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(window.innerWidth / 6)));
 }
 const COLLAPSED_KEY = "embaid.sidebar.collapsed";
 
-function AccountBlock() {
-  const { user, logout } = useAuth();
+function AccountBlock({ onLogout }: { onLogout: () => void }) {
+  const { user } = useAuth();
   const { t, locale, setLocale } = useI18n();
   const { theme, toggle } = useTheme();
 
@@ -119,13 +117,7 @@ function AccountBlock() {
         <IconButton label={t("nav.language")} onClick={cycleLocale}>
           <IconTranslate size={16} />
         </IconButton>
-        <IconButton
-          label={t("auth.logout")}
-          onClick={() => {
-            window.sessionStorage.setItem(SIGNED_OUT_KEY, "1");
-            logout();
-          }}
-        >
+        <IconButton label={t("auth.logout")} onClick={onLogout}>
           <IconLogOut size={16} />
         </IconButton>
       </div>
@@ -134,7 +126,8 @@ function AccountBlock() {
 }
 
 export default function AppLayout({ children }: { children: ReactNode }) {
-  const { ready, user } = useAuth();
+  const { ready, user, logout } = useAuth();
+  const signedOut = useRef(false);
   const { t, locale, setLocale } = useI18n();
   const { projects, current, currentId, setCurrentId } = useProjects();
   const { toggle: toggleTheme } = useTheme();
@@ -152,8 +145,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   // back to where they were once they sign in again.
   useEffect(() => {
     if (!ready || user) return;
-    if (window.sessionStorage.getItem(SIGNED_OUT_KEY)) {
-      window.sessionStorage.removeItem(SIGNED_OUT_KEY);
+    if (signedOut.current) {
       router.replace("/login");
       return;
     }
@@ -339,7 +331,10 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             ))}
           </nav>
 
-          <AccountBlock />
+          <AccountBlock onLogout={() => {
+            signedOut.current = true;
+            logout();
+          }} />
         </div>
 
         <div
