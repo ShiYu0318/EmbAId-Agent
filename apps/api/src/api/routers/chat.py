@@ -16,6 +16,7 @@ from ...config import get_settings
 from ...db.models import Conversation, Message, Project
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
 from ...rag import pipeline
+from ...rag.follow_ups import suggest_follow_ups
 from ...rag.options import OptionsFilter, clarification_text
 from ...rag.types import ChatTurn
 from ...search.factory import get_search_backend
@@ -286,6 +287,18 @@ async def chat(
                 "flagged": prepared.trace.refusal_reason == "low_confidence",
             },
         )
+
+        # After done, so the answer and its footer never wait for this extra model call.
+        if prepared.trace.answered and prepared.chunks and prepared.needs_model and not options:
+            items = await suggest_follow_ups(
+                runtime.chat_model,
+                question=payload.message,
+                answer=answer,
+                passages=[chunk.content for chunk in prepared.chunks],
+                locale=prepared.locale,
+            )
+            if items:
+                yield _frame("follow_ups", {"items": items})
 
     return StreamingResponse(
         event_stream(),

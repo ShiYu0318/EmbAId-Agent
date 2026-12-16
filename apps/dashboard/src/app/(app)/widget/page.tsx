@@ -192,6 +192,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
             query: t("widget.previewSampleQuery"),
             answer: t("widget.previewSampleAnswer"),
             source: t("widget.previewSampleSource"),
+            followUps: [t("widget.previewSampleFollowUp1"), t("widget.previewSampleFollowUp2")],
           }),
         },
     () => previewRef.current,

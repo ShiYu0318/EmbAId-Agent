@@ -29,6 +29,8 @@ export interface StreamHandlers {
   onToken?(text: string): void;
   onCitations?(citations: Citation[]): void;
   onQuickReplies?(items: string[]): void;
+  /** Follow-up suggestions; may arrive after onDone. */
+  onFollowUps?(items: string[]): void;
   onDone?(info: DoneInfo): void;
   onError?(error: Error): void;
 }

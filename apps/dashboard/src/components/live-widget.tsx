@@ -70,8 +70,13 @@ export function useChatWidget(
   return widget;
 }
 
-/** A canned reply so the studio preview shows thinking, citations and confidence. */
-export function previewTransport(sample: { answer: string; source: string; query: string }): Transport {
+/** A canned reply so the studio preview shows thinking, citations, confidence and follow-ups. */
+export function previewTransport(sample: {
+  answer: string;
+  source: string;
+  query: string;
+  followUps: [string, string];
+}): Transport {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   return async (_message, _id, h) => {
     h.onConversation?.("preview", "");
@@ -89,5 +94,7 @@ export function previewTransport(sample: { answer: string; source: string; query
     }
     h.onCitations?.([{ chunkId: "", documentId: "", title: sample.source, url: null, snippet: "" }]);
     h.onDone?.({ answered: true, confidence: 0.86, flagged: false });
+    await wait(500);
+    h.onFollowUps?.(sample.followUps);
   };
 }

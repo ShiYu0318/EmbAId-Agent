@@ -7,6 +7,16 @@ from httpx import ASGITransport, AsyncClient
 
 
 @pytest.fixture(autouse=True)
+def no_follow_up_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The extra model call after each answer would shift what fake models record as their
+    # last prompt. Tests of follow-up suggestions patch this again with their own fake.
+    async def none(*args: object, **kwargs: object) -> list[str]:
+        return []
+
+    monkeypatch.setattr("src.api.routers.chat.suggest_follow_ups", none)
+
+
+@pytest.fixture(autouse=True)
 def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from src.config import Settings, get_settings
 

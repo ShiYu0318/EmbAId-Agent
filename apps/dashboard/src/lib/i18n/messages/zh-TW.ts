@@ -587,6 +587,8 @@ const zhTW = {
     previewSampleQuery: "退貨期限",
     previewSampleAnswer: "這是預覽用的範例回答。實際回答會依你的知識庫內容產生，並附上出處。",
     previewSampleSource: "範例文件",
+    previewSampleFollowUp1: "退貨要多久才會退款？",
+    previewSampleFollowUp2: "可以改成換貨嗎？",
     poweredBy: "Powered by",
     saveConfig: "儲存設定",
     savedConfig: "外觀設定已儲存。",
