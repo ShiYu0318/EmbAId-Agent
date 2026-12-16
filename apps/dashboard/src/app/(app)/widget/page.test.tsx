@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import WidgetPage from "./page";
@@ -136,7 +136,13 @@ describe("suggestions written from the website", { timeout: 20000 }, () => {
   });
 
   it("writes drafts on request when there are none yet", async () => {
-    auth.api.projects.generatedQuestions.mockResolvedValue({ questions: [], generated_at: null });
+    // The first load answers only after the new drafts arrive: it must not wipe them out.
+    let answerFirstLoad: (value: { questions: string[]; generated_at: null }) => void = () => undefined;
+    auth.api.projects.generatedQuestions.mockReturnValue(
+      new Promise((resolve) => {
+        answerFirstLoad = resolve;
+      }),
+    );
     auth.api.projects.regenerateQuestions.mockResolvedValue({
       questions: ["獎學金怎麼申請？"],
       generated_at: "2026-12-16T10:00:00Z",
@@ -146,9 +152,10 @@ describe("suggestions written from the website", { timeout: 20000 }, () => {
     const section = (await screen.findByText("Suggestions from your website", {}, wait)).closest("section")!;
     fireEvent.click(within(section).getByRole("button", { name: "Write suggestions" }));
 
-    expect(
-      await screen.findByRole("button", { name: "Add suggested question: 獎學金怎麼申請？" }, wait),
-    ).toBeVisible();
+    await screen.findByRole("button", { name: "Add suggested question: 獎學金怎麼申請？" }, wait);
+    await act(async () => answerFirstLoad({ questions: [], generated_at: null }));
+
+    expect(screen.getByRole("button", { name: "Add suggested question: 獎學金怎麼申請？" })).toBeVisible();
     expect(auth.api.projects.regenerateQuestions).toHaveBeenCalledWith("proj-1");
   });
 });
