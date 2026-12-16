@@ -7,7 +7,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-
 CHECKS = frozenset({"doctor", "api", "web", "api_image", "dashboard_image"})
 PR_DOCTOR = (
     ("ubuntu-24.04", "3.13"),

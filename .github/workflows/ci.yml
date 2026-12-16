@@ -140,13 +140,15 @@ jobs:
         if: fromJSON(needs.scope.outputs.plan).api_image
         run: |
           docker build -f docker/api.Dockerfile -t embaid-api .
-          test "$(docker run --rm embaid-api id -u)" != "0"
+          uid=$(docker run --rm embaid-api id -u)
+          test "$uid" -gt 0
           docker run --rm embaid-api uv run --no-sync python -c "import fastapi, redis, src.config"
       - name: Build and verify the Dashboard image
         if: fromJSON(needs.scope.outputs.plan).dashboard_image
         run: |
           docker build -f docker/dashboard.Dockerfile -t embaid-dashboard .
-          test "$(docker run --rm embaid-dashboard id -u)" != "0"
+          uid=$(docker run --rm embaid-dashboard id -u)
+          test "$uid" -gt 0
 
   result:
     name: CI result
