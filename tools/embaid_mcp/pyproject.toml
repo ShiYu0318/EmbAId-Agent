@@ -1,0 +1,15 @@
+[project]
+name = "embaid-mcp"
+version = "0.1.0"
+description = "Local stdio MCP bridge to a single EmbAId project"
+requires-python = ">=3.13"
+dependencies = ["mcp>=1.26,<2", "httpx>=0.28,<1"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.9"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
