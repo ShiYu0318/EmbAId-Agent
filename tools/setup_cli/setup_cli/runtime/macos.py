@@ -227,6 +227,7 @@ PreflightRevalidator = Callable[
 IdentityProbe = Callable[[subprocess.Popen, int], tuple[int, int, int] | None]
 ProcessFactory = Callable[..., subprocess.Popen]
 SignalSender = Callable[[int, int], None]
+ProcessGroupProbe = Callable[[int], bool]
 
 
 class MacOSRuntimeAdapter:
@@ -242,6 +243,8 @@ class MacOSRuntimeAdapter:
         identity_probe: IdentityProbe | None = None,
         platform_probe: Callable[[], tuple[str, str]] | None = None,
         signal_sender: SignalSender | None = None,
+        process_group_probe: ProcessGroupProbe | None = None,
+        termination_signals: tuple[int | None, int | None] | None = None,
         registry: RuntimeProcessRegistry | None = None,
         graceful_timeout: float = _GRACE_SECONDS,
         force_timeout: float = _FORCE_SECONDS,
@@ -252,6 +255,11 @@ class MacOSRuntimeAdapter:
         self._platform_probe = platform_probe or _platform
         self._signal_sender = signal_sender or getattr(
             os, "killpg", _unsupported_group_signal
+        )
+        self._process_group_probe = process_group_probe or _process_group_exists
+        self._termination_signals = termination_signals or (
+            getattr(signal, "SIGTERM", None),
+            getattr(signal, "SIGKILL", None),
         )
         self.registry = registry or RuntimeProcessRegistry()
         if type(graceful_timeout) not in {int, float} or type(force_timeout) not in {
@@ -386,6 +394,22 @@ class MacOSRuntimeAdapter:
             environment = self._process_environment(
                 context, fresh, service_id, environment_after
             )
+            before_spawn = getattr(self._preflight_revalidator, "before_spawn", None)
+            if callable(before_spawn):
+                try:
+                    before_spawn(fresh, service_id, session_id)
+                except KeyboardInterrupt:
+                    raise
+                except RuntimeLifecycleError as error:
+                    if re.fullmatch(r"[a-z][a-z0-9_.-]*", error.code):
+                        raise
+                    raise RuntimeLifecycleError(
+                        "runtime.dependency_revalidation_failed"
+                    ) from None
+                except Exception:  # noqa: BLE001 - preserve a safe structured result
+                    raise RuntimeLifecycleError(
+                        "runtime.dependency_revalidation_failed"
+                    ) from None
             return self._spawn_registered(fresh, spec, session_id, command, environment)
 
     def verify_ownership(self, handle: ServiceHandle) -> ProcessIdentityEvidence | None:
@@ -434,7 +458,7 @@ class MacOSRuntimeAdapter:
                 if self.verify_ownership(handle) is None:
                     return ServiceState.UNKNOWN
                 return ServiceState.STARTING
-            group_exists = _process_group_exists(entry.process_group_id)
+            group_exists = self._process_group_probe(entry.process_group_id)
             if group_exists:
                 self.registry._record_failure(entry, "runtime.descendants_unverified")
                 return ServiceState.UNKNOWN
@@ -449,7 +473,7 @@ class MacOSRuntimeAdapter:
             code = entry.process.poll()
         except Exception:  # noqa: BLE001 - avoid publishing process exception text
             return ProcessStateEvidence(handle.service_id, ServiceState.UNKNOWN)
-        descendants_unknown = code is not None and _process_group_exists(
+        descendants_unknown = code is not None and self._process_group_probe(
             entry.process_group_id
         )
         if descendants_unknown:
@@ -516,7 +540,7 @@ class MacOSRuntimeAdapter:
             except Exception:  # noqa: BLE001 - retain pending control and continue
                 ok = False
                 self._pending_failures[id(process)] = "runtime.partial_cleanup_failed"
-            if ok and _process_group_exists(process.pid) is False:
+            if ok and self._process_group_probe(process.pid) is False:
                 self._remove_pending(process)
                 self._pending_failures.pop(id(process), None)
                 cleaned.append(service_id)
@@ -598,7 +622,7 @@ class MacOSRuntimeAdapter:
             else:
                 cleanup_interrupted = False
             if entry is None:
-                group_gone = _process_group_exists(process.pid) is False
+                group_gone = self._process_group_probe(process.pid) is False
                 if cleanup_ok and group_gone:
                     self._remove_pending(process)
                 else:
@@ -637,7 +661,7 @@ class MacOSRuntimeAdapter:
 
     def _cleanup_pending_entry(self, entry: _OwnedProcess) -> bool:
         ok = _terminate_direct(entry.process, self._force_timeout)
-        if ok and _process_group_exists(entry.process_group_id) is False:
+        if ok and self._process_group_probe(entry.process_group_id) is False:
             self.registry._complete(entry)
             self._remove_pending(entry.process)
             self._pending_failures.pop(id(entry.process), None)
@@ -680,7 +704,11 @@ class MacOSRuntimeAdapter:
                 entry.stopping = False
 
     def _signal_and_wait(self, entry: _OwnedProcess, *, force: bool) -> bool:
-        sig = signal.SIGKILL if force else signal.SIGTERM
+        graceful_signal, force_signal = self._termination_signals
+        sig = force_signal if force else graceful_signal
+        if sig is None:
+            self.registry._record_failure(entry, "runtime.signal_unsupported")
+            return False
         try:
             self._signal_sender(entry.process_group_id, sig)
         except ProcessLookupError:
@@ -739,7 +767,7 @@ class MacOSRuntimeAdapter:
                 return False
         except Exception:  # noqa: BLE001 - no safe group signal after probe failure
             return False
-        if _process_group_exists(entry.process_group_id) is not False:
+        if self._process_group_probe(entry.process_group_id) is not False:
             return False
         self.registry._complete(entry)
         self._remove_pending(entry.process)

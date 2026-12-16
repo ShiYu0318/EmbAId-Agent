@@ -198,12 +198,14 @@ def _parse_lsof_listener_fields(output: str) -> tuple[list[tuple[int, str]], boo
             return [], True
         field, value = token[0], token[1:]
         if field == "p":
+            if file_open:
+                return [], True
             if not _LFS_PID.fullmatch(value):
                 return [], True
             current_pid = int(value)
             file_open = False
         elif field == "f":
-            if current_pid is None or not value:
+            if current_pid is None or not value or file_open:
                 return [], True
             file_open = True
         elif field == "n":
@@ -243,6 +245,7 @@ PreflightEvaluator = Callable[..., RuntimePreflightResult]
 CancellationCheck = Callable[[], bool]
 HealthProbe = Callable[[str, str, float], bool | None]
 ProgressCallback = Callable[[RuntimeProgressEvent], None]
+DependencyGate = Callable[[RuntimePreflightResult, ServiceId], str | None]
 
 
 class TrustedServicePreflightRevalidator:
@@ -282,6 +285,34 @@ class TrustedServicePreflightRevalidator:
         self._clock = clock
         self._cancelled = cancelled
         self.latest_readiness: InstallationReadinessReport | None = None
+        self._dependency_gate: DependencyGate | None = None
+
+    def bind_dependency_gate(self, gate: DependencyGate) -> None:
+        """Bind the coordinator's fresh dependency check to the final spawn boundary."""
+        if not callable(gate) or self._dependency_gate is not None:
+            raise RuntimeLifecycleError("runtime.dependency_gate_invalid")
+        self._dependency_gate = gate
+
+    def before_spawn(
+        self,
+        preflight: RuntimePreflightResult,
+        service_id: ServiceId,
+        session_id: str,
+    ) -> None:
+        """Recheck dependencies after preflight refresh and immediately before spawn."""
+        self._check_boundary()
+        if (
+            session_id != self.session_id
+            or preflight.execution_context is not self.context
+            or preflight.evidence_fingerprint != self.baseline.evidence_fingerprint
+            or not preflight.allowed
+        ):
+            raise RuntimeLifecycleError("runtime.launch_baseline_changed")
+        if self._dependency_gate is not None:
+            failure = self._dependency_gate(preflight, service_id)
+            self._check_boundary()
+            if failure is not None:
+                raise RuntimeLifecycleError(failure)
 
     def __call__(
         self,
@@ -297,8 +328,23 @@ class TrustedServicePreflightRevalidator:
         previous: RuntimePreflightResult,
         service_id: ServiceId,
         handles: tuple[ServiceHandle, ...],
+        *,
+        refresh_readiness: bool = True,
+        deadline: float | None = None,
+        cancelled: CancellationCheck | None = None,
     ) -> tuple[InstallationReadinessReport, RuntimePreflightResult]:
-        self._check_boundary()
+        if type(refresh_readiness) is not bool:
+            raise TypeError("refresh_readiness must be a boolean")
+        operation_deadline = self._deadline if deadline is None else deadline
+        operation_cancelled = self._cancelled if cancelled is None else cancelled
+        if operation_deadline is not None and (
+            type(operation_deadline) not in {int, float}
+            or not math.isfinite(operation_deadline)
+        ):
+            raise ValueError("deadline must be finite")
+        if not callable(operation_cancelled):
+            raise TypeError("cancelled must be callable")
+        self._check_boundary(operation_deadline, operation_cancelled)
         if (
             previous.execution_context is not self.context
             or previous.evidence_fingerprint != self.baseline.evidence_fingerprint
@@ -313,17 +359,23 @@ class TrustedServicePreflightRevalidator:
         ):
             raise RuntimeLifecycleError("runtime.dependency_identity_unverified")
 
-        try:
-            report = self._readiness_evaluator(self.context)
-        except Exception:  # noqa: BLE001 - only expose stable readiness codes
-            raise RuntimeLifecycleError("runtime.readiness_evaluation_failed") from None
-        self._check_boundary()
+        if refresh_readiness:
+            try:
+                report = self._readiness_evaluator(self.context)
+            except Exception:  # noqa: BLE001 - only expose stable readiness codes
+                raise RuntimeLifecycleError(
+                    "runtime.readiness_evaluation_failed"
+                ) from None
+            self._check_boundary(operation_deadline, operation_cancelled)
+        else:
+            report = self.latest_readiness
         if (
             not isinstance(report, InstallationReadinessReport)
             or report.execution_context is not self.context
         ):
             raise RuntimeLifecycleError("runtime.readiness_context_mismatch")
-        self.latest_readiness = report
+        if refresh_readiness:
+            self.latest_readiness = report
         if report.readiness == InstallationReadiness.ERROR:
             raise RuntimeLifecycleError("runtime.readiness_error")
         if report.readiness == InstallationReadiness.NOT_READY:
@@ -340,8 +392,10 @@ class TrustedServicePreflightRevalidator:
             for item in report.requirements
         ):
             raise RuntimeLifecycleError("runtime.installation_unverified")
-        owned_endpoints = self._owned_endpoint_evidence(previous, handles)
-        self._check_boundary()
+        owned_endpoints = self._owned_endpoint_evidence(
+            previous, handles, operation_deadline, operation_cancelled
+        )
+        self._check_boundary(operation_deadline, operation_cancelled)
         try:
             fresh = self._preflight_evaluator(
                 self.context,
@@ -352,7 +406,7 @@ class TrustedServicePreflightRevalidator:
             )
         except Exception:  # noqa: BLE001 - do not publish local config or tool errors
             raise RuntimeLifecycleError("runtime.preflight_evaluation_failed") from None
-        self._check_boundary()
+        self._check_boundary(operation_deadline, operation_cancelled)
         if not isinstance(fresh, RuntimePreflightResult) or not fresh.allowed:
             code = (
                 fresh.blockers[0].code
@@ -360,7 +414,9 @@ class TrustedServicePreflightRevalidator:
                 else "runtime.preflight_blocked"
             )
             raise RuntimeLifecycleError(code)
-        self._recheck_owned_endpoints(previous, handles)
+        self._recheck_owned_endpoints(
+            previous, handles, operation_deadline, operation_cancelled
+        )
         if (
             fresh.execution_context is not self.context
             or fresh.evidence_fingerprint != self.baseline.evidence_fingerprint
@@ -374,6 +430,8 @@ class TrustedServicePreflightRevalidator:
         self,
         previous: RuntimePreflightResult,
         handles: tuple[ServiceHandle, ...],
+        deadline: float | None,
+        cancelled: CancellationCheck,
     ) -> None:
         if not handles:
             return
@@ -386,7 +444,7 @@ class TrustedServicePreflightRevalidator:
             ServiceId.DASHBOARD: plan.dashboard_endpoint,
         }
         for handle in handles:
-            self._check_boundary()
+            self._check_boundary(deadline, cancelled)
             if (
                 handle.session_id != self.session_id
                 or handle.ownership != ServiceOwnership.OWNED
@@ -400,30 +458,34 @@ class TrustedServicePreflightRevalidator:
             endpoint = endpoints.get(handle.service_id)
             if endpoint is None:
                 raise RuntimeLifecycleError("runtime.dependency_unknown")
-            remaining = (
-                1.5
-                if self._deadline is None
-                else min(1.5, self._deadline - self._clock())
-            )
+            remaining = 1.5 if deadline is None else min(1.5, deadline - self._clock())
             if remaining <= 0:
                 raise RuntimeLifecycleError("runtime.startup_timeout")
             listener = self._listener_inspector.inspect(
                 endpoint, handle, timeout=remaining
             )
-            self._check_boundary()
+            self._check_boundary(deadline, cancelled)
             if listener != ListenerEvidence.SESSION_OWNED:
                 raise RuntimeLifecycleError("runtime.owned_listener_changed")
 
-    def _check_boundary(self) -> None:
-        if self._cancelled():
+    def _check_boundary(
+        self,
+        deadline: float | None = None,
+        cancelled: CancellationCheck | None = None,
+    ) -> None:
+        operation_deadline = self._deadline if deadline is None else deadline
+        operation_cancelled = self._cancelled if cancelled is None else cancelled
+        if operation_cancelled():
             raise RuntimeLifecycleError("runtime.startup_cancelled")
-        if self._deadline is not None and self._clock() >= self._deadline:
+        if operation_deadline is not None and self._clock() >= operation_deadline:
             raise RuntimeLifecycleError("runtime.startup_timeout")
 
     def _owned_endpoint_evidence(
         self,
         previous: RuntimePreflightResult,
         handles: tuple[ServiceHandle, ...],
+        deadline: float | None,
+        cancelled: CancellationCheck,
     ) -> dict[ServiceId, EndpointEvidence]:
         if previous.service_plan is None:
             return {}
@@ -437,17 +499,13 @@ class TrustedServicePreflightRevalidator:
             endpoint = endpoints.get(handle.service_id)
             if endpoint is None:
                 raise RuntimeLifecycleError("runtime.dependency_unknown")
-            remaining = (
-                1.5
-                if self._deadline is None
-                else min(1.5, self._deadline - self._clock())
-            )
+            remaining = 1.5 if deadline is None else min(1.5, deadline - self._clock())
             if remaining <= 0:
                 raise RuntimeLifecycleError("runtime.startup_timeout")
             state = self._listener_inspector.inspect(
                 endpoint, handle, timeout=remaining
             )
-            self._check_boundary()
+            self._check_boundary(deadline, cancelled)
             if state != ListenerEvidence.SESSION_OWNED:
                 raise RuntimeLifecycleError("runtime.listener_identity_unverified")
             result[handle.service_id] = EndpointEvidence(
@@ -656,6 +714,11 @@ class RuntimeServiceCoordinator:
         self.adapter.bind_preflight_revalidator(self._revalidator)
         results: list[ServiceResult] = []
         self._active_results: dict[ServiceId, ServiceResult] = {}
+        self._revalidator.bind_dependency_gate(
+            lambda fresh, service: self._verify_dependencies(
+                service, session_id, fresh, startup_deadline, cancelled
+            )
+        )
         latest_readiness: InstallationReadinessReport | None = None
         current_service = ServiceId.OLLAMA
         try:
@@ -798,6 +861,214 @@ class RuntimeServiceCoordinator:
             failure_code,
             cancelled_flag,
             cleanup.failures,
+        )
+
+    def verify_runtime(
+        self,
+        baseline: RuntimePreflightResult,
+        integration: ServiceIntegrationReport,
+        *,
+        cancelled: CancellationCheck = lambda: False,
+        verification_timeout: float = 45.0,
+        refresh_readiness: bool = True,
+    ) -> ServiceIntegrationReport:
+        """Perform one fresh, bounded aggregate verification of a started generation.
+
+        A failed live check revokes readiness but deliberately retains OWNED
+        resources for an explicit Stop or Restart operation.
+        """
+        if (
+            not isinstance(baseline, RuntimePreflightResult)
+            or not isinstance(integration, ServiceIntegrationReport)
+            or not integration.startup_gates_passed
+            or type(refresh_readiness) is not bool
+            or type(verification_timeout) not in {int, float}
+            or not math.isfinite(verification_timeout)
+            or verification_timeout <= 0
+        ):
+            raise ValueError("a started generation and finite timeout are required")
+        deadline = self._clock() + verification_timeout
+        session_id = integration.session_id
+        self._active_results = {item.service_id: item for item in integration.services}
+        services = {item.service_id: item for item in integration.services}
+        observed_failure_ids: set[ServiceId] = set()
+        failure: str | None = None
+        readiness = integration.readiness
+        try:
+            if self._revalidator is None or self._revalidator.session_id != session_id:
+                raise RuntimeLifecycleError("runtime.session_generation_mismatch")
+            readiness_report, fresh = self._revalidator.refresh(
+                baseline,
+                ServiceId.DASHBOARD,
+                self.adapter.registry.handles(session_id),
+                refresh_readiness=refresh_readiness,
+                deadline=deadline,
+                cancelled=cancelled,
+            )
+            readiness = readiness_report.readiness
+            if (
+                readiness != InstallationReadiness.READY
+                or fresh.mode != RuntimePreflightMode.FULL_STARTUP
+                or not _same_launch_plan(baseline, fresh)
+            ):
+                raise RuntimeLifecycleError("runtime.launch_baseline_changed")
+            for service_id in (
+                ServiceId.OLLAMA,
+                ServiceId.BACKEND_API,
+                ServiceId.DASHBOARD,
+            ):
+                _check_startup_boundary(cancelled, deadline, self._clock)
+                result = services.get(service_id)
+                if result is None or not result.required:
+                    raise RuntimeLifecycleError("runtime.required_service_missing")
+                if result.ownership == ServiceOwnership.OWNED:
+                    handle = result.handle
+                    if (
+                        handle is None
+                        or handle.session_id != session_id
+                        or not any(
+                            registered is handle
+                            for registered in self.adapter.registry.handles(session_id)
+                        )
+                        or self.adapter.verify_ownership(handle)
+                        is not handle.identity_evidence
+                        or self.adapter.state(service_id, handle)
+                        not in {ServiceState.STARTING, ServiceState.HEALTHY}
+                    ):
+                        services[service_id] = _runtime_current_unknown(
+                            result,
+                            "runtime.process_identity_unverified",
+                            self.adapter,
+                        )
+                        observed_failure_ids.add(service_id)
+                        raise RuntimeLifecycleError(
+                            "runtime.process_identity_unverified"
+                        )
+                    endpoint = _service_endpoint(fresh, service_id)
+                    if (
+                        endpoint is None
+                        or self._listener_inspector.inspect(
+                            endpoint,
+                            handle,
+                            timeout=min(1.5, max(0.001, deadline - self._clock())),
+                        )
+                        != ListenerEvidence.SESSION_OWNED
+                    ):
+                        services[service_id] = _runtime_current_unknown(
+                            result,
+                            "runtime.listener_identity_unverified",
+                            self.adapter,
+                        )
+                        observed_failure_ids.add(service_id)
+                        raise RuntimeLifecycleError(
+                            "runtime.listener_identity_unverified"
+                        )
+                if service_id == ServiceId.OLLAMA:
+                    ollama_failure = self._verify_ollama_dependency(
+                        fresh, result, deadline, cancelled
+                    )
+                    if ollama_failure is not None:
+                        services[service_id] = (
+                            _runtime_current_unknown(
+                                result, ollama_failure, self.adapter
+                            )
+                            if any(
+                                marker in ollama_failure
+                                for marker in ("identity", "listener", "ownership")
+                            )
+                            else _runtime_unhealthy(result, ollama_failure)
+                        )
+                        observed_failure_ids.add(service_id)
+                        raise RuntimeLifecycleError(ollama_failure)
+                else:
+                    endpoint = _service_endpoint(fresh, service_id)
+                    path = (
+                        "/health" if service_id == ServiceId.BACKEND_API else "/login"
+                    )
+                    remaining = deadline - self._clock()
+                    if endpoint is None or remaining <= 0:
+                        raise RuntimeLifecycleError("runtime.startup_timeout")
+                    _check_startup_boundary(cancelled, deadline, self._clock)
+                    try:
+                        healthy = self._health_probe(
+                            endpoint, path, min(2.0, remaining)
+                        )
+                    except Exception:  # noqa: BLE001 - response details stay private
+                        healthy = False
+                    _check_startup_boundary(cancelled, deadline, self._clock)
+                    if not healthy:
+                        services[service_id] = _runtime_unhealthy(
+                            result, "runtime.health_check_failed"
+                        )
+                        observed_failure_ids.add(service_id)
+                        raise RuntimeLifecycleError("runtime.health_check_failed")
+                    handle = result.handle
+                    if (
+                        handle is None
+                        or self.adapter.verify_ownership(handle)
+                        is not handle.identity_evidence
+                        or self.adapter.state(service_id, handle)
+                        not in {ServiceState.STARTING, ServiceState.HEALTHY}
+                        or self._listener_inspector.inspect(
+                            endpoint,
+                            handle,
+                            timeout=min(1.5, max(0.001, deadline - self._clock())),
+                        )
+                        != ListenerEvidence.SESSION_OWNED
+                    ):
+                        services[service_id] = _runtime_current_unknown(
+                            result,
+                            "runtime.listener_identity_unverified",
+                            self.adapter,
+                        )
+                        observed_failure_ids.add(service_id)
+                        raise RuntimeLifecycleError(
+                            "runtime.listener_identity_unverified"
+                        )
+                _check_startup_boundary(cancelled, deadline, self._clock)
+            return ServiceIntegrationReport(
+                session_id,
+                tuple(
+                    services[item]
+                    for item in (
+                        ServiceId.OLLAMA,
+                        ServiceId.BACKEND_API,
+                        ServiceId.DASHBOARD,
+                    )
+                ),
+                readiness,
+                RuntimePreflightMode.FULL_STARTUP,
+            )
+        except KeyboardInterrupt:
+            failure = "runtime.startup_cancelled"
+        except RuntimeLifecycleError as error:
+            failure = error.code
+        except Exception:  # noqa: BLE001 - preserve structured, secret-safe outcome
+            failure = "runtime.verification_failed"
+        if failure is not None:
+            services = {
+                service_id: (
+                    result
+                    if service_id in observed_failure_ids
+                    else _runtime_current_unknown(result, failure, self.adapter)
+                )
+                for service_id, result in services.items()
+            }
+        return ServiceIntegrationReport(
+            session_id,
+            tuple(
+                services[item]
+                for item in (
+                    ServiceId.OLLAMA,
+                    ServiceId.BACKEND_API,
+                    ServiceId.DASHBOARD,
+                )
+                if item in services
+            ),
+            readiness,
+            RuntimePreflightMode.FULL_STARTUP,
+            failure_code=failure,
+            cancelled=bool(failure and failure.endswith("cancelled")),
         )
 
     def _ensure_ollama(
@@ -1269,6 +1540,10 @@ class RuntimeServiceCoordinator:
                     result.handle,
                     timeout=min(1.5, max(0.001, deadline - self._clock())),
                 )
+                try:
+                    _check_startup_boundary(cancelled, deadline, self._clock)
+                except RuntimeLifecycleError as error:
+                    return error.code
                 if listener != ListenerEvidence.SESSION_OWNED:
                     return "runtime.listener_identity_unverified"
         return None
@@ -1400,7 +1675,7 @@ class RuntimeServiceCoordinator:
                 results[-1] = ServiceResult(
                     current.service_id,
                     ServiceResultStatus.CANCELLED,
-                    ServiceState.STOPPED,
+                    ServiceState.UNKNOWN,
                     current.ownership,
                     current.required,
                     code,
@@ -1412,7 +1687,7 @@ class RuntimeServiceCoordinator:
                 ServiceResult(
                     service_id,
                     ServiceResultStatus.CANCELLED,
-                    ServiceState.STOPPED,
+                    ServiceState.UNKNOWN,
                     error_code=code,
                 )
             )
@@ -1521,6 +1796,57 @@ def _failed(service_id: ServiceId, error_code: str) -> ServiceResult:
         ServiceState.FAILED,
         ServiceOwnership.UNKNOWN,
         error_code=error_code,
+    )
+
+
+def _runtime_unhealthy(result: ServiceResult, code: str) -> ServiceResult:
+    return ServiceResult(
+        result.service_id,
+        ServiceResultStatus.HEALTH_CHECK_FAILED,
+        ServiceState.UNHEALTHY,
+        result.ownership,
+        result.required,
+        code,
+        result.handle,
+    )
+
+
+def _runtime_current_unknown(
+    result: ServiceResult,
+    code: str,
+    adapter: MacOSRuntimeAdapter,
+) -> ServiceResult:
+    state = ServiceState.UNKNOWN
+    if result.ownership == ServiceOwnership.OWNED and result.handle is not None:
+        try:
+            observed = adapter.state(result.service_id, result.handle)
+        except Exception:  # noqa: BLE001 - inability to inspect remains UNKNOWN
+            observed = ServiceState.UNKNOWN
+        if observed in {ServiceState.STOPPED, ServiceState.FAILED}:
+            status = (
+                ServiceResultStatus.STOPPED
+                if observed == ServiceState.STOPPED
+                else ServiceResultStatus.FAILED
+            )
+            return ServiceResult(
+                result.service_id,
+                status,
+                observed,
+                result.ownership,
+                result.required,
+                code,
+                result.handle,
+            )
+        if observed == ServiceState.STOPPING:
+            state = ServiceState.STOPPING
+    return ServiceResult(
+        result.service_id,
+        ServiceResultStatus.INCOMPLETE,
+        state,
+        result.ownership,
+        result.required,
+        code,
+        result.handle,
     )
 
 

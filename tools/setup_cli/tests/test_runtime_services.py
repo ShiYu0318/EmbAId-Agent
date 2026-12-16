@@ -5,14 +5,16 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from setup_cli.core.http import validate_loopback_http_url
 from setup_cli.core.models import CheckResult, Status
 from setup_cli.installation.context import ExecutionContext
-from setup_cli.installation.ollama import OllamaResponse
+from setup_cli.installation.ollama import OllamaHTTPClient, OllamaResponse
 from setup_cli.installation.planner import ConfigurationFacts, ConfigurationState
 from setup_cli.runtime.macos import (
     CleanupFailure,
@@ -33,6 +35,7 @@ from setup_cli.runtime.preflight import (
     EndpointEvidence,
     ExecutableState,
     PortState,
+    RuntimePreflightMode,
     _evaluate_session_runtime_preflight,
     evaluate_runtime_preflight,
 )
@@ -46,9 +49,14 @@ from setup_cli.runtime.services import (
     ListenerEvidence,
     ListenerInspector,
     RuntimeServiceCoordinator,
+    ServiceIntegrationReport,
     TrustedServicePreflightRevalidator,
     _http_health_probe,
     _OllamaDimensionEvidence,
+)
+from setup_cli.runtime.session import (
+    RuntimeSessionController,
+    SessionPhase,
 )
 
 
@@ -225,13 +233,16 @@ class _FakeRegistry:
 
 
 class _FakeAdapter:
-    def __init__(self, *, cleanup_fails=False, cleanup_raises=False):
+    def __init__(
+        self, *, cleanup_fails=False, cleanup_raises=False, cleanup_interrupts=False
+    ):
         self.registry = _FakeRegistry()
         self.revalidator = None
         self.started = []
         self.cleaned = []
         self.cleanup_fails = cleanup_fails
         self.cleanup_raises = cleanup_raises
+        self.cleanup_interrupts = cleanup_interrupts
 
     def supports(self):
         return True
@@ -284,6 +295,8 @@ class _FakeAdapter:
         self.cleaned.append(session_id)
         if self.cleanup_raises:
             raise RuntimeError("private cleanup detail")
+        if self.cleanup_interrupts:
+            raise KeyboardInterrupt
         if self.cleanup_fails:
             return SessionCleanupReport(
                 session_id,
@@ -426,6 +439,59 @@ class RuntimeServiceIntegrationTests(unittest.TestCase):
             [ServiceOwnership.EXTERNAL, ServiceOwnership.OWNED, ServiceOwnership.OWNED],
         )
         self.assertEqual(adapter.cleaned, [])
+
+    def test_external_ollama_is_not_marked_stopped_when_full_preflight_is_cancelled(
+        self,
+    ):
+        adapter = _FakeAdapter()
+        cancelled = [False]
+        readiness_calls = [0]
+
+        def readiness(_context):
+            readiness_calls[0] += 1
+            report = self.fixture.report()
+            if readiness_calls[0] == 2:
+                cancelled[0] = True
+            return report
+
+        options = {
+            "environ": self.fixture.environment,
+            "platform_probe": lambda: ("Darwin", "arm64"),
+            "executable_probe": lambda *_args: ExecutableState.VERIFIED,
+            "port_probe": lambda endpoint: (
+                PortState.OCCUPIED
+                if endpoint.endswith(":11434")
+                else PortState.AVAILABLE
+            ),
+        }
+        coordinator = RuntimeServiceCoordinator(
+            adapter=adapter,
+            readiness_evaluator=readiness,
+            ollama_client=_FakeOllama(),
+            listener_inspector=_FakeListener(),
+            preflight_options=options,
+        )
+        preflight = self.fixture.evaluate(
+            self.fixture.report(),
+            port_probe=lambda endpoint: (
+                PortState.OCCUPIED
+                if endpoint.endswith(":11434")
+                else PortState.AVAILABLE
+            ),
+            executable_probe=lambda *_args: ExecutableState.VERIFIED,
+        )
+        result = coordinator.start(
+            preflight, "external-cancel-session", cancelled=lambda: cancelled[0]
+        )
+        ollama = result.services[0]
+        self.assertTrue(result.cancelled)
+        self.assertEqual(result.failure_code, "runtime.startup_cancelled")
+        self.assertEqual(ollama.status, ServiceResultStatus.CANCELLED)
+        self.assertEqual(ollama.state, ServiceState.UNKNOWN)
+        self.assertEqual(ollama.ownership, ServiceOwnership.EXTERNAL)
+        self.assertEqual(ollama.handle.ownership, ServiceOwnership.EXTERNAL)
+        self.assertEqual(adapter.started, [])
+        self.assertEqual(adapter.registry.current, {})
 
     def test_deferred_owned_ollama_continues_into_full_startup_once(self):
         fixture = self.fixture
@@ -1003,6 +1069,9 @@ class RuntimeServiceIntegrationTests(unittest.TestCase):
                 or (process.pid, process.pid, process.pid)
             ),
             platform_probe=lambda: ("Darwin", "arm64"),
+            process_group_probe=lambda _group: False,
+            signal_sender=lambda _group, _signal: None,
+            termination_signals=(15, 9),
         )
 
         def port_probe(endpoint):
@@ -1076,6 +1145,472 @@ class RuntimeServiceIntegrationTests(unittest.TestCase):
             ],
         )
 
+    def test_api_health_failure_during_dashboard_final_revalidation_blocks_spawn(self):
+        fixture = self.fixture
+        processes = []
+        health_calls = []
+
+        def factory(command, **kwargs):
+            process = _FakePopen(command, kwargs)
+            processes.append(process)
+            return process
+
+        def sender(group_id, _signal):
+            next(item for item in processes if item.pid == group_id).returncode = 0
+
+        adapter = MacOSRuntimeAdapter(
+            process_factory=factory,
+            identity_probe=lambda process, group: (process.pid, group, group),
+            platform_probe=lambda: ("Darwin", "arm64"),
+            signal_sender=sender,
+            process_group_probe=lambda _group: False,
+            termination_signals=(15, 9),
+        )
+
+        def port_probe(endpoint):
+            if endpoint.endswith(":11434"):
+                return PortState.OCCUPIED
+            service_id = (
+                ServiceId.BACKEND_API
+                if endpoint.endswith(":8000")
+                else ServiceId.DASHBOARD
+            )
+            return (
+                PortState.OCCUPIED
+                if any(
+                    handle.service_id == service_id
+                    for handle in adapter.registry.handles("final-dependency-session")
+                )
+                else PortState.AVAILABLE
+            )
+
+        def health_probe(endpoint, path, _timeout):
+            if path == "/health":
+                health_calls.append(endpoint)
+                return len(health_calls) < 3
+            return True
+
+        options = {
+            "environ": fixture.environment,
+            "platform_probe": lambda: ("Darwin", "arm64"),
+            "executable_probe": lambda *_args: ExecutableState.VERIFIED,
+            "port_probe": port_probe,
+        }
+        coordinator = RuntimeServiceCoordinator(
+            adapter=adapter,
+            readiness_evaluator=lambda _context: fixture.report(),
+            ollama_client=_FakeOllama(),
+            listener_inspector=_FakeListener(),
+            health_probe=health_probe,
+            preflight_options=options,
+        )
+        initial = fixture.evaluate(
+            fixture.report(),
+            port_probe=lambda endpoint: (
+                PortState.OCCUPIED
+                if endpoint.endswith(":11434")
+                else PortState.AVAILABLE
+            ),
+            executable_probe=lambda *_args: ExecutableState.VERIFIED,
+        )
+        report = coordinator.start(initial, "final-dependency-session")
+        self.assertFalse(report.startup_gates_passed)
+        self.assertEqual(report.failure_code, "runtime.dependency_not_healthy")
+        self.assertEqual(len(health_calls), 3)
+        self.assertEqual(len(processes), 1)
+        self.assertIn("uvicorn", processes[0].command)
+
+    def test_runtime_probes_pin_localhost_to_loopback_without_rewriting_settings(self):
+        fixture = self.fixture
+        api_env = (fixture.root / "apps/api/.env").read_bytes()
+        dashboard_env = (fixture.root / "apps/dashboard/.env").read_bytes()
+        original_environment = dict(fixture.environment)
+
+        self.assertEqual(
+            validate_loopback_http_url("http://localhost:11434"),
+            ("http://127.0.0.1:11434", None),
+        )
+        self.assertEqual(
+            validate_loopback_http_url("http://127.0.0.1:8000"),
+            ("http://127.0.0.1:8000", None),
+        )
+        self.assertEqual(
+            validate_loopback_http_url("http://[::1]:3000"),
+            ("http://[::1]:3000", None),
+        )
+        self.assertEqual(
+            validate_loopback_http_url("http://runtime-probe.invalid:8000"),
+            (None, "not_loopback"),
+        )
+
+        probed_endpoints = []
+        fixture.evaluate(
+            port_probe=lambda endpoint: (
+                probed_endpoints.append(endpoint) or PortState.AVAILABLE
+            )
+        )
+        self.assertTrue(probed_endpoints)
+        self.assertTrue(all("localhost" not in url for url in probed_endpoints))
+        self.assertTrue(all("127.0.0.1" in url for url in probed_endpoints))
+
+        observed_http_urls = []
+        with patch("setup_cli.runtime.services.open_without_redirect") as open_http:
+            open_http.side_effect = lambda request, **_kwargs: (
+                observed_http_urls.append(request.full_url) or OSError("offline")
+            )
+            self.assertIsNone(_http_health_probe("http://localhost:8000", "/health", 1))
+        self.assertEqual(observed_http_urls, ["http://127.0.0.1:8000/health"])
+
+        observed_ollama_urls = []
+
+        class _Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _limit):
+                return b'{"models": []}'
+
+        def open_ollama(request, **_kwargs):
+            observed_ollama_urls.append(request.full_url)
+            return _Response()
+
+        with patch("setup_cli.installation.ollama.open_without_redirect", open_ollama):
+            response = OllamaHTTPClient().tags("http://localhost:11434")
+        self.assertEqual(response.state, "present")
+        self.assertEqual(observed_ollama_urls, ["http://127.0.0.1:11434/api/tags"])
+
+        self.assertEqual(fixture.environment, original_environment)
+        self.assertEqual((fixture.root / "apps/api/.env").read_bytes(), api_env)
+        self.assertEqual(
+            (fixture.root / "apps/dashboard/.env").read_bytes(), dashboard_env
+        )
+        self.assertEqual(
+            fixture.environment["OLLAMA_BASE_URL"], "http://localhost:11434"
+        )
+        self.assertEqual(
+            fixture.environment["NEXT_PUBLIC_API_URL"], "http://localhost:8000"
+        )
+
+
+class RuntimeSessionProductionIntegrationTests(unittest.TestCase):
+    """Exercise Session, coordinator, trusted preflight and real adapter together."""
+
+    def setUp(self):
+        self.fixture = _Fixture()
+        self.addCleanup(self.fixture.cleanup)
+        self.processes = []
+        self.external_ollama = False
+        self.clock_value = [0.0]
+        self.readiness_calls = 0
+        self.ollama_client = _FakeOllama()
+        self.health_calls = []
+        self.health_ok = True
+        self.preflight_advance = 0.0
+        self.deny_cleanup = False
+
+        def process_factory(command, **kwargs):
+            process = _FakePopen(command, kwargs)
+            self.processes.append(process)
+            return process
+
+        def signal_sender(group_id, _signal):
+            if self.deny_cleanup:
+                raise PermissionError
+            process = next(item for item in self.processes if item.pid == group_id)
+            process.returncode = 0
+
+        self.adapter = MacOSRuntimeAdapter(
+            process_factory=process_factory,
+            identity_probe=lambda process, group: (process.pid, group, group),
+            platform_probe=lambda: ("Darwin", "arm64"),
+            signal_sender=signal_sender,
+            process_group_probe=lambda _group: False,
+        )
+
+        def session_id():
+            return (
+                self.controller.snapshot.process_session_id
+                if hasattr(self, "controller")
+                else ""
+            )
+
+        def readiness(context):
+            self.readiness_calls += 1
+            owned = self.adapter.registry.handles(session_id() or "")
+            if self.external_ollama or any(
+                item.service_id == ServiceId.OLLAMA for item in owned
+            ):
+                return self.fixture.report(InstallationReadiness.READY)
+            return self.fixture.report(
+                InstallationReadiness.UNVERIFIED,
+                (
+                    "ollama.models_available",
+                    "ollama.chat_model",
+                    "ollama.embedding_model",
+                    "ollama.embedding_dimension",
+                ),
+            )
+
+        def port_probe(endpoint):
+            self.clock_value[0] += self.preflight_advance
+            if endpoint.endswith(":11434"):
+                if self.external_ollama:
+                    return PortState.OCCUPIED
+                if any(
+                    item.service_id == ServiceId.OLLAMA
+                    for item in self.adapter.registry.handles(session_id() or "")
+                ):
+                    return PortState.OCCUPIED
+                return PortState.AVAILABLE
+            if endpoint.endswith(":8000") and any(
+                item.service_id == ServiceId.BACKEND_API
+                for item in self.adapter.registry.handles(session_id() or "")
+            ):
+                return PortState.OCCUPIED
+            if endpoint.endswith(":3000") and any(
+                item.service_id == ServiceId.DASHBOARD
+                for item in self.adapter.registry.handles(session_id() or "")
+            ):
+                return PortState.OCCUPIED
+            return PortState.AVAILABLE
+
+        self.preflight_options = {
+            "environ": self.fixture.environment,
+            "platform_probe": lambda: ("Darwin", "arm64"),
+            "executable_probe": lambda *_args: ExecutableState.VERIFIED,
+            "port_probe": port_probe,
+        }
+
+        def coordinator_factory(adapter):
+            return RuntimeServiceCoordinator(
+                adapter=adapter,
+                readiness_evaluator=readiness,
+                ollama_client=self.ollama_client,
+                listener_inspector=_FakeListener(),
+                health_probe=self._health_probe,
+                preflight_options=self.preflight_options,
+                clock=lambda: self.clock_value[0],
+            )
+
+        self.readiness = readiness
+        self.coordinator_factory = coordinator_factory
+        self.controller = RuntimeSessionController(
+            execution_context=self.fixture.context,
+            adapter=self.adapter,
+            readiness_evaluator=readiness,
+            preflight_options=self.preflight_options,
+            coordinator_factory=coordinator_factory,
+        )
+
+    def _health_probe(self, endpoint, path, timeout):
+        self.health_calls.append((endpoint, path, timeout))
+        return timeout > 0 and self.health_ok
+
+    def test_deferred_owned_startup_restart_and_fresh_full_verification(self):
+        started = self.controller.start(session_id="production-session")
+        self.assertTrue(started.runtime_ready, repr(started))
+        self.assertEqual(len(self.processes), 3)
+        self.assertGreaterEqual(self.readiness_calls, 3)
+        first_ollama = self.adapter.registry._get(
+            "production-session-g1", ServiceId.OLLAMA
+        ).handle
+
+        self.clock_value[0] = 100.0
+        inspected = self.controller.inspect()
+        self.assertTrue(inspected.runtime_ready, repr(inspected))
+
+        restarted = self.controller.restart()
+        self.assertTrue(restarted.runtime_ready, repr(restarted))
+        self.assertEqual(len(self.processes), 6)
+        second_ollama = self.adapter.registry._get(
+            "production-session-g2", ServiceId.OLLAMA
+        ).handle
+        self.assertIsNot(first_ollama, second_ollama)
+
+    def test_external_ollama_disappearance_allows_owned_deferred_restart(self):
+        self.external_ollama = True
+        started = self.controller.start(session_id="external-session")
+        self.assertTrue(started.runtime_ready, repr(started))
+        self.assertEqual(len(self.processes), 2)
+        self.assertEqual(started.services[0].ownership, ServiceOwnership.EXTERNAL)
+
+        self.external_ollama = False
+        restarted = self.controller.restart()
+        self.assertTrue(restarted.runtime_ready, repr(restarted))
+        self.assertEqual(len(self.processes), 5)
+        self.assertEqual(restarted.services[0].ownership, ServiceOwnership.OWNED)
+
+    def test_non_ollama_unverified_condition_stays_blocked(self):
+        self.controller._readiness_evaluator = lambda context: self.fixture.report(
+            InstallationReadiness.UNVERIFIED,
+            ("tool.node", "ollama.models_available"),
+        )
+        result = self.controller.start(session_id="invalid-deferred")
+        self.assertFalse(result.runtime_ready)
+        self.assertEqual(result.session_status.value, "incomplete")
+        self.assertEqual(self.processes, [])
+
+    def test_inspection_recovers_after_repeated_degraded_health_checks(self):
+        self.assertTrue(
+            self.controller.start(session_id="recover-session").runtime_ready
+        )
+        self.health_ok = False
+        first = self.controller.inspect()
+        second = self.controller.inspect()
+        self.assertFalse(first.runtime_ready)
+        self.assertFalse(second.runtime_ready)
+        self.assertEqual(self.controller.snapshot.phase, SessionPhase.DEGRADED)
+
+        self.health_ok = True
+        recovered = self.controller.inspect()
+        self.assertTrue(recovered.runtime_ready, repr(recovered))
+        self.assertEqual(self.controller.snapshot.phase, SessionPhase.ACTIVE)
+
+    def test_inspection_does_not_recover_after_process_generation_is_lost(self):
+        self.assertTrue(self.controller.start(session_id="lost-session").runtime_ready)
+        entry = self.adapter.registry._get("lost-session-g1", ServiceId.BACKEND_API)
+        entry.identity_snapshot = (
+            entry.identity_snapshot[0] + 1,
+            *entry.identity_snapshot[1:],
+        )
+        degraded = self.controller.inspect()
+        self.assertFalse(degraded.runtime_ready)
+        self.assertEqual(self.controller.snapshot.phase, SessionPhase.DEGRADED)
+        self.assertTrue(self.controller.snapshot.cleanup_obligations)
+        self.assertFalse(self.controller.inspect().runtime_ready)
+
+    def test_exited_process_never_recovers_by_health_probe_alone(self):
+        self.assertTrue(
+            self.controller.start(session_id="exited-session").runtime_ready
+        )
+        entry = self.adapter.registry._get("exited-session-g1", ServiceId.BACKEND_API)
+        entry.process.returncode = 1
+        self.health_ok = True
+        inspected = self.controller.inspect()
+        self.assertFalse(inspected.runtime_ready)
+        api = next(
+            item
+            for item in inspected.services
+            if item.service_id == ServiceId.BACKEND_API
+        )
+        self.assertEqual(api.state, ServiceState.FAILED)
+
+    def test_each_inspection_has_a_fresh_deadline_and_cancellation_context(self):
+        self.assertTrue(
+            self.controller.start(session_id="deadline-session").runtime_ready
+        )
+        self.clock_value[0] = 120.0
+        self.assertTrue(self.controller.inspect().runtime_ready)
+        self.clock_value[0] = 240.0
+        self.assertTrue(self.controller.inspect().runtime_ready)
+
+        cancelled = self.controller.inspect(cancelled=lambda: True)
+        self.assertFalse(cancelled.runtime_ready)
+        self.assertEqual(cancelled.error_code, "runtime.startup_cancelled")
+        self.assertTrue(self.controller.snapshot.cleanup_obligations)
+
+    def test_revalidation_timeout_does_not_reuse_expired_startup_deadline(self):
+        self.assertTrue(
+            self.controller.start(session_id="operation-deadline").runtime_ready
+        )
+        self.preflight_advance = 46.0
+        failed = self.controller.inspect()
+        self.assertFalse(failed.runtime_ready)
+        self.assertIn("timeout", failed.error_code or "")
+
+    def test_restart_baseline_change_and_cleanup_failure_block_new_generation(self):
+        self.assertTrue(
+            self.controller.start(session_id="guarded-restart").runtime_ready
+        )
+        self.fixture.environment["DEFAULT_CHAT_MODEL"] = "changed-model"
+        changed = self.controller.restart()
+        self.assertFalse(changed.runtime_ready)
+        self.assertEqual(len(self.processes), 3)
+
+        # A new clean session demonstrates that unresolved controls block spawn.
+        self.fixture.environment["DEFAULT_CHAT_MODEL"] = "llama3"
+        self.controller = RuntimeSessionController(
+            execution_context=self.fixture.context,
+            adapter=self.adapter,
+            readiness_evaluator=self.readiness,
+            preflight_options=self.preflight_options,
+            coordinator_factory=self.coordinator_factory,
+        )
+        self.assertTrue(self.controller.start(session_id="cleanup-guard").runtime_ready)
+        self.deny_cleanup = True
+        failed = self.controller.restart()
+        self.assertTrue(failed.cleanup_failed)
+        self.assertEqual(len(self.processes), 6)
+        self.assertTrue(self.controller.snapshot.cleanup_obligations)
+
+    def test_old_generation_handle_cannot_control_restarted_generation(self):
+        self.assertTrue(
+            self.controller.start(session_id="stale-generation").runtime_ready
+        )
+        old = self.adapter.registry._get("stale-generation-g1", ServiceId.OLLAMA).handle
+        self.assertTrue(self.controller.restart().runtime_ready)
+        new = self.adapter.registry._get("stale-generation-g2", ServiceId.OLLAMA).handle
+        new_process = new.platform_control
+        self.assertIsNot(old, new)
+        self.assertEqual(new_process.poll(), None)
+        signal_count = len(
+            [item for item in self.processes if item.returncode is not None]
+        )
+        self.assertTrue(self.adapter.graceful_shutdown(old, old.identity_evidence))
+        self.assertIsNone(new_process.poll())
+        self.assertEqual(
+            len([item for item in self.processes if item.returncode is not None]),
+            signal_count,
+        )
+
+    def test_restart_cancellation_after_cleanup_does_not_start_new_generation(self):
+        self.assertTrue(
+            self.controller.start(session_id="cancelled-restart").runtime_ready
+        )
+        before = len(self.processes)
+        result = self.controller.restart(cancelled=lambda: True)
+        self.assertEqual(result.session_status.value, "cancelled")
+        self.assertEqual(len(self.processes), before)
+        self.assertEqual(self.controller.snapshot.cleanup_obligations, ())
+
+    def test_overlapping_session_operation_is_rejected(self):
+        entered = threading.Event()
+        release = threading.Event()
+        report = self.fixture.report()
+
+        def blocked_readiness(_context):
+            entered.set()
+            if not release.wait(timeout=2):
+                raise RuntimeError("test readiness wait timed out")
+            return report
+
+        self.controller._readiness_evaluator = blocked_readiness
+        worker_results = []
+
+        def start_session():
+            worker_results.append(self.controller.start(session_id="overlap-session"))
+
+        worker = threading.Thread(
+            target=start_session,
+            daemon=True,
+        )
+        worker.start()
+        self.assertTrue(entered.wait(timeout=2))
+        try:
+            with self.assertRaisesRegex(
+                RuntimeError, "runtime.operation_already_in_progress"
+            ):
+                self.controller.inspect()
+        finally:
+            release.set()
+            worker.join(timeout=3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(len(worker_results), 1)
+        self.assertTrue(self.controller.snapshot.process_session_id)
+
     def test_real_adapter_preserves_revalidation_cancel_and_timeout_codes(self):
         fixture = self.fixture
         for kind, expected in (
@@ -1113,6 +1648,9 @@ class RuntimeServiceIntegrationTests(unittest.TestCase):
                 process.pid,
             ),
             platform_probe=lambda: ("Darwin", "arm64"),
+            process_group_probe=lambda _group: False,
+            signal_sender=lambda _group, _signal: None,
+            termination_signals=(15, 9),
         )
         coordinator = RuntimeServiceCoordinator(
             adapter=adapter,
@@ -1568,6 +2106,414 @@ class RuntimeServiceIntegrationTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(Exception, "owned_listener_disappeared"):
                     revalidator.refresh(baseline, ServiceId.BACKEND_API, (handle,))
+
+
+class RuntimeLiveVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = _Fixture()
+        self.addCleanup(self.fixture.cleanup)
+
+    def test_full_runtime_verification_rechecks_health_and_listener(self):
+        adapter = _FakeAdapter()
+        coordinator = RuntimeServiceIntegrationTests._coordinator(
+            self, adapter, ollama=_FakeOllama(), listener=_FakeListener()
+        )
+        baseline = RuntimeServiceIntegrationTests._preflight(self)
+        started = coordinator.start(baseline, "live-verification")
+        self.assertTrue(started.startup_gates_passed, repr(started))
+        coordinator._revalidator._readiness_evaluator = lambda _context: self.fail(
+            "health tick must not rerun full Installation Readiness / Doctor"
+        )
+
+        verified = coordinator.verify_runtime(
+            baseline, started, refresh_readiness=False
+        )
+        self.assertTrue(verified.startup_gates_passed, repr(verified))
+
+        coordinator._health_probe = lambda *_args: False
+        failed = coordinator.verify_runtime(baseline, verified, refresh_readiness=False)
+        self.assertFalse(failed.startup_gates_passed)
+        self.assertEqual(failed.failure_code, "runtime.health_check_failed")
+        self.assertEqual(
+            next(
+                item.state
+                for item in failed.services
+                if item.service_id == ServiceId.BACKEND_API
+            ),
+            ServiceState.UNHEALTHY,
+        )
+        self.assertEqual(len(adapter.registry.current), 2)
+
+    def test_live_ollama_dimension_mismatch_revokes_readiness(self):
+        adapter = _FakeAdapter()
+        ollama = _FakeOllama(dimension=768)
+        coordinator = RuntimeServiceIntegrationTests._coordinator(
+            self, adapter, ollama=ollama, listener=_FakeListener()
+        )
+        baseline = RuntimeServiceIntegrationTests._preflight(self)
+        started = coordinator.start(baseline, "dimension-live-verification")
+        self.assertTrue(started.startup_gates_passed, repr(started))
+        ollama.dimension = 1536
+        coordinator._ollama_dimension_evidence = None
+
+        failed = coordinator.verify_runtime(baseline, started)
+        self.assertFalse(failed.startup_gates_passed)
+        self.assertEqual(failed.failure_code, "runtime.ollama_dimension_mismatch")
+        self.assertEqual(adapter.cleaned, [])
+
+
+class RuntimeSessionControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = _Fixture()
+        self.addCleanup(self.fixture.cleanup)
+        self.adapter = _FakeAdapter()
+        self.started_sessions = []
+        self.verify_failure = None
+        self.verify_cancelled = False
+        self.readiness = InstallationReadiness.READY
+        self.preflight_calls = 0
+        self.change_restart_baseline = False
+
+        def readiness_evaluator(_context):
+            return self.fixture.report(self.readiness)
+
+        def preflight_evaluator(context, report, **kwargs):
+            self.preflight_calls += 1
+            preflight = self.fixture.evaluate(
+                report,
+                port_state=PortState.AVAILABLE,
+                executable_probe=lambda *_args: ExecutableState.VERIFIED,
+            )
+            if self.change_restart_baseline and self.preflight_calls > 1:
+                from dataclasses import replace
+
+                preflight = replace(preflight, evidence_fingerprint="a" * 64)
+            return preflight
+
+        def coordinator_factory(adapter):
+            parent = self
+
+            class Coordinator:
+                def start(self, preflight, session_id, *, cancelled=lambda: False):
+                    parent.started_sessions.append(session_id)
+                    if cancelled():
+                        return ServiceIntegrationReport(
+                            session_id,
+                            (),
+                            InstallationReadiness.READY,
+                            preflight.mode,
+                            "runtime.startup_cancelled",
+                            True,
+                        )
+                    ollama = ServiceHandle(
+                        ServiceId.OLLAMA, None, ServiceOwnership.EXTERNAL
+                    )
+                    services = [
+                        ServiceResult(
+                            ServiceId.OLLAMA,
+                            ServiceResultStatus.REUSED,
+                            ServiceState.HEALTHY,
+                            ServiceOwnership.EXTERNAL,
+                            handle=ollama,
+                        )
+                    ]
+                    for service_id in (ServiceId.BACKEND_API, ServiceId.DASHBOARD):
+                        control = object()
+                        identity = ProcessIdentityEvidence("test.session", object())
+                        handle = ServiceHandle(
+                            service_id,
+                            session_id,
+                            ServiceOwnership.OWNED,
+                            control,
+                            identity,
+                        )
+                        parent.adapter.registry.current[service_id] = handle
+                        services.append(
+                            ServiceResult(
+                                service_id,
+                                ServiceResultStatus.STARTED,
+                                ServiceState.HEALTHY,
+                                ServiceOwnership.OWNED,
+                                handle=handle,
+                            )
+                        )
+                    return ServiceIntegrationReport(
+                        session_id,
+                        tuple(services),
+                        InstallationReadiness.READY,
+                        RuntimePreflightMode.FULL_STARTUP,
+                    )
+
+                def verify_runtime(
+                    self,
+                    baseline,
+                    integration,
+                    *,
+                    cancelled=lambda: False,
+                    refresh_readiness=True,
+                ):
+                    if parent.verify_failure:
+                        return ServiceIntegrationReport(
+                            integration.session_id,
+                            integration.services,
+                            integration.readiness,
+                            integration.preflight_mode,
+                            parent.verify_failure,
+                            parent.verify_cancelled,
+                        )
+                    return integration
+
+            return Coordinator()
+
+        self.controller = RuntimeSessionController(
+            execution_context=self.fixture.context,
+            adapter=self.adapter,
+            readiness_evaluator=readiness_evaluator,
+            preflight_evaluator=preflight_evaluator,
+            coordinator_factory=coordinator_factory,
+        )
+
+    def test_start_inspect_revokes_ready_and_stop_preserves_external_service(self):
+        started = self.controller.start(session_id="runtime-public")
+        self.assertTrue(started.runtime_ready)
+        self.assertEqual(self.controller.snapshot.phase, SessionPhase.ACTIVE)
+
+        self.verify_failure = "runtime.health_check_failed"
+        inspected = self.controller.inspect()
+        self.assertFalse(inspected.runtime_ready)
+        self.assertEqual(inspected.session_status.value, "active")
+        self.assertEqual(self.controller.snapshot.phase, SessionPhase.DEGRADED)
+        self.assertEqual(len(self.adapter.registry.current), 2)
+
+        stopped = self.controller.stop()
+        self.assertEqual(stopped.session_status.value, "completed")
+        self.assertFalse(stopped.runtime_ready)
+        self.assertEqual(
+            [item.state for item in stopped.services],
+            [ServiceState.HEALTHY, ServiceState.STOPPED, ServiceState.STOPPED],
+        )
+        self.assertEqual(stopped.services[0].ownership, ServiceOwnership.EXTERNAL)
+        self.assertEqual(self.adapter.registry.current, {})
+
+    def test_restart_uses_new_generation_after_confirmed_cleanup(self):
+        first = self.controller.start(session_id="runtime-public")
+        self.assertTrue(first.runtime_ready)
+        restarted = self.controller.restart()
+        self.assertTrue(restarted.runtime_ready)
+        self.assertEqual(
+            self.started_sessions,
+            ["runtime-public-g1", "runtime-public-g2"],
+        )
+        self.assertEqual(self.controller.snapshot.generation, 2)
+        self.assertTrue(restarted.runtime_ready)
+
+    def test_cleanup_failure_blocks_new_generation(self):
+        self.controller.start(session_id="runtime-public")
+        self.adapter.cleanup_fails = True
+        result = self.controller.restart()
+        self.assertTrue(result.cleanup_failed)
+        self.assertEqual(len(self.started_sessions), 1)
+        self.assertTrue(self.controller.snapshot.cleanup_obligations)
+
+    def test_failed_start_is_not_rewritten_as_completed_and_can_restart_cleanly(self):
+        self.verify_failure = "runtime.health_check_failed"
+        failed = self.controller.start(session_id="failed-generation")
+        self.assertEqual(failed.session_status.value, "failed")
+        self.assertEqual(failed.error_code, "runtime.health_check_failed")
+        self.assertFalse(failed.cleanup_failed)
+
+        self.verify_failure = None
+        restarted = self.controller.restart()
+        self.assertTrue(restarted.runtime_ready)
+        self.assertEqual(
+            self.started_sessions,
+            ["failed-generation-g1", "failed-generation-g2"],
+        )
+
+    def test_restart_rejects_changed_launch_baseline(self):
+        self.controller.start(session_id="runtime-public")
+        self.change_restart_baseline = True
+        result = self.controller.restart()
+        self.assertFalse(result.runtime_ready)
+        self.assertEqual(result.error_code, "runtime.launch_baseline_changed")
+        self.assertEqual(len(self.started_sessions), 1)
+        self.assertEqual(self.controller.snapshot.cleanup_obligations, ())
+
+    def test_readiness_failure_and_restart_cancellation_do_not_spawn(self):
+        self.readiness = InstallationReadiness.NOT_READY
+        result = self.controller.start(session_id="not-ready")
+        self.assertEqual(result.session_status.value, "incomplete")
+        self.assertEqual(self.started_sessions, [])
+
+        self.readiness = InstallationReadiness.READY
+        self.controller = RuntimeSessionController(
+            execution_context=self.fixture.context,
+            adapter=self.adapter,
+            readiness_evaluator=lambda _context: self.fixture.report(),
+            preflight_evaluator=lambda context, report, **_kwargs: (
+                self.fixture.evaluate(
+                    report,
+                    port_state=PortState.AVAILABLE,
+                    executable_probe=lambda *_args: ExecutableState.VERIFIED,
+                )
+            ),
+            coordinator_factory=self.controller._coordinator_factory,
+        )
+        self.controller.start(session_id="cancel-restart")
+        cancelled = self.controller.restart(cancelled=lambda: True)
+        self.assertEqual(cancelled.session_status.value, "cancelled")
+        self.assertEqual(len(self.started_sessions), 1)
+
+    def test_cancellation_after_readiness_or_preflight_prevents_spawn(self):
+        cancelled = [False]
+
+        def readiness(_context):
+            report = self.fixture.report()
+            cancelled[0] = True
+            return report
+
+        controller = RuntimeSessionController(
+            execution_context=self.fixture.context,
+            adapter=self.adapter,
+            readiness_evaluator=readiness,
+            preflight_evaluator=lambda *_args, **_kwargs: self.fail(
+                "cancelled readiness must not proceed to preflight"
+            ),
+            coordinator_factory=self.controller._coordinator_factory,
+        )
+        result = controller.start(
+            session_id="cancel-after-readiness", cancelled=lambda: cancelled[0]
+        )
+        self.assertEqual(result.session_status.value, "cancelled")
+        self.assertEqual(self.started_sessions, [])
+
+        cancelled[0] = False
+
+        def preflight(context, report, **_kwargs):
+            result = self.fixture.evaluate(
+                report,
+                port_state=PortState.AVAILABLE,
+                executable_probe=lambda *_args: ExecutableState.VERIFIED,
+            )
+            cancelled[0] = True
+            return result
+
+        controller = RuntimeSessionController(
+            execution_context=self.fixture.context,
+            adapter=self.adapter,
+            readiness_evaluator=lambda _context: self.fixture.report(),
+            preflight_evaluator=preflight,
+            coordinator_factory=self.controller._coordinator_factory,
+        )
+        result = controller.start(
+            session_id="cancel-after-preflight", cancelled=lambda: cancelled[0]
+        )
+        self.assertEqual(result.session_status.value, "cancelled")
+        self.assertEqual(self.started_sessions, [])
+
+    def test_keyboard_interrupt_from_readiness_preflight_or_factory_is_structured(self):
+        interrupt = lambda *_args, **_kwargs: (_ for _ in ()).throw(KeyboardInterrupt)
+        variants = (
+            (
+                interrupt,
+                self.controller._preflight_evaluator,
+                self.controller._coordinator_factory,
+            ),
+            (
+                lambda _context: self.fixture.report(),
+                interrupt,
+                self.controller._coordinator_factory,
+            ),
+            (
+                lambda _context: self.fixture.report(),
+                self.controller._preflight_evaluator,
+                interrupt,
+            ),
+        )
+        for index, (readiness, preflight, factory) in enumerate(variants):
+            with self.subTest(stage=index):
+                controller = RuntimeSessionController(
+                    execution_context=self.fixture.context,
+                    adapter=self.adapter,
+                    readiness_evaluator=readiness,
+                    preflight_evaluator=preflight,
+                    coordinator_factory=factory,
+                )
+                result = controller.start(session_id=f"interrupt-{index}")
+                self.assertEqual(result.session_status.value, "cancelled")
+                self.assertFalse(result.cleanup_failed)
+                self.assertEqual(controller.snapshot.cleanup_obligations, ())
+
+    def test_inspection_interruption_retains_owned_cleanup_duties(self):
+        self.controller.start(session_id="inspect-interrupt")
+        self.controller._coordinator.verify_runtime = lambda *_args, **_kwargs: (
+            _raise_keyboard_interrupt()
+        )
+        inspected = self.controller.inspect()
+        self.assertFalse(inspected.runtime_ready)
+        self.assertEqual(inspected.error_code, "runtime.startup_cancelled")
+        self.assertEqual(self.controller.snapshot.phase, SessionPhase.DEGRADED)
+        self.assertTrue(self.controller.snapshot.cleanup_obligations)
+        stopped = self.controller.stop()
+        self.assertFalse(stopped.cleanup_failed)
+
+    def test_cleanup_interruption_preserves_obligations_and_session_failure(self):
+        self.controller.start(session_id="cleanup-interrupt")
+        self.adapter.cleanup_interrupts = True
+        stopped = self.controller.stop()
+        self.assertTrue(stopped.cleanup_failed)
+        self.assertEqual(stopped.session_status.value, "failed")
+        self.assertTrue(self.controller.snapshot.cleanup_obligations)
+        self.assertTrue(self.controller.snapshot.integration.cleanup_failures)
+        self.assertEqual(self.controller.snapshot.phase, SessionPhase.FAILED)
+
+    def test_failed_start_cleanup_mixed_results_keep_failure_and_obligations(self):
+        self.verify_failure = "runtime.startup_cancelled"
+        self.verify_cancelled = True
+
+        def mixed_cleanup(session_id):
+            self.adapter.registry.current.pop(ServiceId.DASHBOARD, None)
+            return SessionCleanupReport(
+                session_id,
+                cleaned=(ServiceId.DASHBOARD,),
+                failures=(
+                    CleanupFailure(ServiceId.BACKEND_API, "runtime.cleanup_failed"),
+                ),
+            )
+
+        self.adapter.cleanup_session = mixed_cleanup
+        result = self.controller.start(session_id="mixed-start-cleanup")
+        self.assertEqual(result.session_status.value, "failed")
+        self.assertTrue(result.cleanup_failed)
+        self.assertEqual(result.error_code, "runtime.startup_cancelled")
+        self.assertTrue(self.controller.snapshot.integration.cancelled)
+        self.assertEqual(
+            next(
+                item.state
+                for item in result.services
+                if item.service_id == ServiceId.DASHBOARD
+            ),
+            ServiceState.STOPPED,
+        )
+        self.assertEqual(
+            next(
+                item.status
+                for item in result.services
+                if item.service_id == ServiceId.BACKEND_API
+            ),
+            ServiceResultStatus.CLEANUP_FAILED,
+        )
+        self.assertEqual(
+            self.controller.snapshot.cleanup_obligations,
+            (ServiceId.BACKEND_API,),
+        )
+        retried = self.controller.restart()
+        self.assertTrue(retried.cleanup_failed)
+        self.assertEqual(self.started_sessions, ["mixed-start-cleanup-g1"])
+
+
+def _raise_keyboard_interrupt():
+    raise KeyboardInterrupt
 
 
 if __name__ == "__main__":

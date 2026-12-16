@@ -32,6 +32,9 @@ from setup_cli.runtime.preflight import (
     RuntimeServicePlan,
 )
 
+_FAKE_SIGTERM = 15
+_FAKE_SIGKILL = 9
+
 
 class FakeProcess:
     _next_pid = 700_000
@@ -55,10 +58,10 @@ class FakeProcess:
 
     def terminate(self):
         if not self.ignore_term:
-            self.returncode = -signal.SIGTERM
+            self.returncode = -_FAKE_SIGTERM
 
     def kill(self):
-        self.returncode = -signal.SIGKILL
+        self.returncode = -_FAKE_SIGKILL
 
 
 class RuntimeMacOSTests(unittest.TestCase):
@@ -217,7 +220,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             process = next((p for p in self.processes if p.pid == group_id), None)
             if process is None or process in fail_services:
                 raise PermissionError
-            if sig == signal.SIGKILL or not process.ignore_term:
+            if sig == _FAKE_SIGKILL or not process.ignore_term:
                 process.returncode = -sig
 
         return send
@@ -233,6 +236,8 @@ class RuntimeMacOSTests(unittest.TestCase):
             ),
             "platform_probe": lambda: ("Darwin", "arm64"),
             "signal_sender": self._sender(),
+            "process_group_probe": lambda _group: False,
+            "termination_signals": (_FAKE_SIGTERM, _FAKE_SIGKILL),
             "registry": self.registry,
         }
         defaults.update(kwargs)
@@ -414,7 +419,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             RuntimeLifecycleError, "runtime.process_identity_unverified"
         ):
             adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
-        self.assertEqual(self.processes[0].poll(), -signal.SIGTERM)
+        self.assertEqual(self.processes[0].poll(), -_FAKE_SIGTERM)
         self.assertEqual(adapter.registry.entries("session-a"), ())
 
         class BrokenRegistry(RuntimeProcessRegistry):
@@ -426,7 +431,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             RuntimeLifecycleError, "runtime.partial_start_failed"
         ):
             broken.start(self.preflight, ServiceId.OLLAMA, "session-b")
-        self.assertEqual(self.processes[-1].poll(), -signal.SIGTERM)
+        self.assertEqual(self.processes[-1].poll(), -_FAKE_SIGTERM)
 
         class BrokenHandleRegistry(RuntimeProcessRegistry):
             def _attach_identity(self, _entry, _snapshot):
@@ -437,7 +442,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             RuntimeLifecycleError, "runtime.partial_start_failed"
         ):
             broken_handle.start(self.preflight, ServiceId.OLLAMA, "session-c")
-        self.assertEqual(self.processes[-1].poll(), -signal.SIGTERM)
+        self.assertEqual(self.processes[-1].poll(), -_FAKE_SIGTERM)
 
     def test_spawn_failure_does_not_register_a_process(self):
         def fail_spawn(_command, **_kwargs):
@@ -458,7 +463,7 @@ class RuntimeMacOSTests(unittest.TestCase):
         adapter = self._adapter(identity_probe=interrupt_after_spawn)
         with self.assertRaises(KeyboardInterrupt):
             adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
-        self.assertEqual(self.processes[0].poll(), -signal.SIGTERM)
+        self.assertEqual(self.processes[0].poll(), -_FAKE_SIGTERM)
         self.assertEqual(adapter.registry.entries("session-a"), ())
 
     def test_partial_cleanup_failure_is_structured_and_registry_retains_control(self):
@@ -466,6 +471,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             identity_probe=lambda _process, _group: None,
             process_factory=self._factory(ignore_term=True, fail_wait=True),
         )
+        adapter._process_group_probe = lambda _group: True
         with patch("setup_cli.runtime.macos._process_group_exists", return_value=True):
             with self.assertRaises(RuntimeLifecycleError) as raised:
                 adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
@@ -483,6 +489,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             registry=BrokenRegistry(),
             signal_sender=self._sender(),
         )
+        adapter._process_group_probe = lambda _group: True
         with patch("setup_cli.runtime.macos._process_group_exists", return_value=True):
             with self.assertRaises(RuntimeLifecycleError) as raised:
                 adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
@@ -506,7 +513,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             RuntimeLifecycleError, "runtime.partial_start_failed"
         ):
             adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
-        self.assertEqual(self.processes[0].poll(), -signal.SIGTERM)
+        self.assertEqual(self.processes[0].poll(), -_FAKE_SIGTERM)
         self.assertEqual(adapter.registry.entries("session-a"), ())
 
     def test_shutdown_timeouts_must_be_finite_positive_numbers(self):
@@ -524,7 +531,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             report = adapter.cleanup_session("session-a")
         self.assertTrue(report.succeeded)
         self.assertEqual(report.cleaned, (ServiceId.OLLAMA,))
-        self.assertEqual(self.signals, [(handle.platform_control.pid, signal.SIGTERM)])
+        self.assertEqual(self.signals, [(handle.platform_control.pid, _FAKE_SIGTERM)])
 
     def test_ownership_requires_exact_session_registry_handle_and_identity(self):
         adapter = self._adapter()
@@ -591,7 +598,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             self.assertEqual(
                 adapter.state(ServiceId.OLLAMA, handle), ServiceState.STOPPED
             )
-        self.assertEqual(self.signals, [(self.processes[0].pid, signal.SIGTERM)])
+        self.assertEqual(self.signals, [(self.processes[0].pid, _FAKE_SIGTERM)])
 
     def test_completed_handle_identity_is_exact_and_generation_scoped(self):
         adapter = self._adapter()
@@ -635,7 +642,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             self.assertTrue(adapter.force_cleanup(handle, handle.identity_evidence))
         self.assertEqual(
             [sig for _group, sig in self.signals],
-            [signal.SIGTERM, signal.SIGKILL],
+            [_FAKE_SIGTERM, _FAKE_SIGKILL],
         )
 
     def test_force_cleanup_refuses_changed_identity_or_permission_error(self):
@@ -659,7 +666,7 @@ class RuntimeMacOSTests(unittest.TestCase):
             self.processes[0].pid,
         )
         self.assertFalse(adapter.force_cleanup(handle, handle.identity_evidence))
-        self.assertEqual([sig for _group, sig in self.signals], [signal.SIGTERM])
+        self.assertEqual([sig for _group, sig in self.signals], [_FAKE_SIGTERM])
 
         denied = self._adapter(
             signal_sender=lambda _group, _sig: (_ for _ in ()).throw(PermissionError())
@@ -678,6 +685,7 @@ class RuntimeMacOSTests(unittest.TestCase):
         handle = adapter.start(self.preflight, ServiceId.OLLAMA, "session-a")
         process = self.processes[0]
         process.returncode = 0
+        adapter._process_group_probe = lambda _group: True
         with patch("setup_cli.runtime.macos._process_group_exists", return_value=True):
             self.assertEqual(
                 adapter.state(ServiceId.OLLAMA, handle), ServiceState.UNKNOWN
@@ -835,8 +843,8 @@ class RuntimeMacOSTests(unittest.TestCase):
             self.assertRaises(KeyboardInterrupt),
         ):
             adapter.cleanup_session("session-a")
-        self.assertEqual(api.platform_control.poll(), -signal.SIGTERM)
-        self.assertEqual(ollama.platform_control.poll(), -signal.SIGTERM)
+        self.assertEqual(api.platform_control.poll(), -_FAKE_SIGTERM)
+        self.assertEqual(ollama.platform_control.poll(), -_FAKE_SIGTERM)
         self.assertIsNone(dashboard.platform_control.poll())
         self.assertEqual(len(adapter.registry.entries("session-a")), 1)
         self.assertEqual(

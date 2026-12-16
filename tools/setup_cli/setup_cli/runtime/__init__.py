@@ -51,6 +51,11 @@ from setup_cli.runtime.services import (
     ServiceIntegrationReport,
     TrustedServicePreflightRevalidator,
 )
+from setup_cli.runtime.session import (
+    RuntimeSessionController,
+    RuntimeSessionSnapshot,
+    SessionPhase,
+)
 from setup_cli.runtime.setup_integration import (
     SetupAuthorization,
     SetupIntegrationResult,
@@ -86,6 +91,8 @@ __all__ = [
     "RuntimeResult",
     "RuntimeServiceCoordinator",
     "RuntimeServicePlan",
+    "RuntimeSessionController",
+    "RuntimeSessionSnapshot",
     "RuntimeSessionStatus",
     "ServiceHandle",
     "ServiceId",
@@ -96,6 +103,7 @@ __all__ = [
     "ServiceSpec",
     "ServiceState",
     "SessionCleanupReport",
+    "SessionPhase",
     "SetupAuthorization",
     "SetupIntegrationResult",
     "SetupIntegrationStatus",
