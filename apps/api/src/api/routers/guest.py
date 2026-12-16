@@ -9,6 +9,7 @@ sends is stored in a project, a conversation or the database.
 import asyncio
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -208,13 +209,26 @@ def citations(sources: list[Passage]) -> list[dict[str, object]]:
     ]
 
 
+_CJK = re.compile(r"[\u3400-\u9fff]")
+
+
+def answer_language(question: str) -> str:
+    # Small models drift into English unless the language is named last.
+    if _CJK.search(question):
+        return "Write the answer in Traditional Chinese (繁體中文)."
+    return "Write the answer in the same language as the question."
+
+
 def _prompt(question: str, sources: list[Passage]) -> list[SystemMessage | HumanMessage]:
     numbered = "\n\n".join(
         f"[{i}] {p.title or p.url}\n{p.url}\n{p.text}" for i, p in enumerate(sources, start=1)
     )
     return [
         SystemMessage(GUEST_INSTRUCTIONS),
-        HumanMessage(f"Sources:\n\n{numbered or '(none)'}\n\nQuestion: {question}"),
+        HumanMessage(
+            f"Sources:\n\n{numbered or '(none)'}\n\nQuestion: {question}\n\n"
+            f"{answer_language(question)}"
+        ),
     ]
 
 

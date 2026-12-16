@@ -160,6 +160,7 @@ async def test_guest_chat_answers_from_the_page_and_the_crawled_site(
     prompt = model.prompts[0][1].content
     assert "工程五館" in prompt and "office@example.edu" in prompt
     assert "000" not in prompt  # another site's text never reaches the model
+    assert prompt.rstrip().endswith("(繁體中文).")
 
 
 async def test_guest_chat_leaves_no_records(client: AsyncClient, model: FakeModel) -> None:
@@ -260,3 +261,8 @@ async def test_a_guest_can_forget_a_site(client: AsyncClient, model: FakeModel) 
     ).status_code == 204
     device_id = verify_device_token(headers["X-Guest-Token"], get_settings().jwt_secret)
     assert guest.guest_index().search(device_id or "", SITE, "zeta") == []
+
+
+def test_the_answer_language_is_named_last() -> None:
+    assert "繁體中文" in guest.answer_language("系辦電話是多少？")
+    assert "same language" in guest.answer_language("Where is the office?")
