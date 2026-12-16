@@ -820,6 +820,8 @@ async def test_conversation_history_shows_which_model_answered(
     # The stage timings (rewrite, retrieval, generate ...) add up to the answer's duration.
     assert assistant["duration_ms"] is not None
     assert assistant["duration_ms"] >= 0
+    # The streamed answer recorded when its first words arrived.
+    assert 0 <= assistant["thinking_ms"] <= assistant["duration_ms"]
 
 
 async def test_a_refusal_is_marked_as_not_written_by_a_model(

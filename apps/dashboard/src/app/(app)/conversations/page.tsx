@@ -10,8 +10,14 @@ import { useAuth } from "@/lib/auth/context";
 import { conversationHref, conversationTraceHref } from "@/lib/conversation-links";
 import { formatDateTime, formatNumber } from "@/lib/format";
 import { errorMessage, useAsyncData, useDebounced } from "@/lib/hooks";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type Locale } from "@/lib/i18n";
 import styles from "./conversations.module.css";
+
+/** Milliseconds as seconds with one decimal, the precision the widget uses. */
+function formatSeconds(ms: number, locale: Locale): string {
+  return formatNumber(Math.round(ms / 100) / 10, locale);
+}
+
 
 function downloadCsv(csv: string, projectId: string) {
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
@@ -175,10 +181,18 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
                     </span>
                   )}
                   {message.role === "assistant" && message.duration_ms != null && (
-                    <span className={styles.usage}>
-                      {t("conversations.duration", {
-                        seconds: formatNumber(Math.round(message.duration_ms / 100) / 10, locale),
-                      })}
+                    <span
+                      className={styles.usage}
+                      title={t("conversations.durationHint")}
+                    >
+                      {message.thinking_ms != null && message.thinking_ms < message.duration_ms
+                        ? t("conversations.thinkingAndDuration", {
+                            thinking: formatSeconds(message.thinking_ms, locale),
+                            seconds: formatSeconds(message.duration_ms, locale),
+                          })
+                        : t("conversations.duration", {
+                            seconds: formatSeconds(message.duration_ms, locale),
+                          })}
                     </span>
                   )}
                   {message.role === "assistant" && message.refused && (

@@ -488,5 +488,7 @@ async def stream_answer(runtime: RagRuntime, prepared: PreparedAnswer) -> AsyncI
             prepared.completion_tokens = base_completion + stream_completion
         text = message_text(chunk.content)
         if text:
+            if prepared.trace.first_token_ms is None:
+                prepared.trace.first_token_ms = elapsed_ms(started)
             yield text
     prepared.trace.timings_ms["generate"] = elapsed_ms(started)

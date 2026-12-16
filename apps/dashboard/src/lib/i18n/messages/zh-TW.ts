@@ -438,6 +438,8 @@ const zhTW = {
     tokens: "{prompt} 輸入 / {completion} 輸出 Token",
     answeredBy: "由 {model} 回答",
     duration: "耗時 {seconds} 秒",
+    thinkingAndDuration: "思考 {thinking} 秒 · 總耗時 {seconds} 秒",
+    durationHint: "思考：開始回答前的時間，與 widget 顯示的「已思考」相同。總耗時：包含生成整段回答。",
     refusedReply: "固定拒答回覆",
     total: "共 {count} 段對話",
   },
