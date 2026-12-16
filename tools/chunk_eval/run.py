@@ -59,26 +59,6 @@ def evaluate(chunks, cases):
     }
 
 
-for filename, cases in CASES.items():
-    text = (ROOT / filename).read_text(encoding="utf-8")
-    if any(label not in text for _, label in cases):
-        raise ValueError("README changed, verify labels")
-    for strategy in ("recursive", "adaptive"):
-        samples = []
-        for _ in range(51):
-            start = time.perf_counter_ns()
-            chunks = chunk_text(text, strategy=strategy)
-            samples.append((time.perf_counter_ns() - start) / 1e6)
-        print(
-            filename,
-            strategy,
-            len(chunks),
-            sum(map(len, chunks)),
-            round(statistics.median(samples[1:]), 3),
-            evaluate(chunks, cases),
-        )
-
-
 def department_fixture():
     """Synthetic contrast set. Each long department section has identical policy vocabulary."""
     sections = []
@@ -95,7 +75,27 @@ def department_fixture():
     return "\n\n".join(sections), cases
 
 
-text, cases = department_fixture()
-for strategy in ("recursive", "adaptive"):
-    chunks = chunk_text(text, strategy=strategy)
-    print("Synthetic", strategy, len(chunks), sum(map(len, chunks)), evaluate(chunks, cases))
+if __name__ == "__main__":
+    for filename, cases in CASES.items():
+        text = (ROOT / filename).read_text(encoding="utf-8")
+        if any(label not in text for _, label in cases):
+            raise ValueError("README changed, verify labels")
+        for strategy in ("recursive", "adaptive"):
+            samples = []
+            for _ in range(51):
+                start = time.perf_counter_ns()
+                chunks = chunk_text(text, strategy=strategy)
+                samples.append((time.perf_counter_ns() - start) / 1e6)
+            print(
+                filename,
+                strategy,
+                len(chunks),
+                sum(map(len, chunks)),
+                round(statistics.median(samples[1:]), 3),
+                evaluate(chunks, cases),
+            )
+
+    text, cases = department_fixture()
+    for strategy in ("recursive", "adaptive"):
+        chunks = chunk_text(text, strategy=strategy)
+        print("Synthetic", strategy, len(chunks), sum(map(len, chunks)), evaluate(chunks, cases))
