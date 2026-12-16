@@ -195,6 +195,41 @@ describe("turn isolation", () => {
 
     expect(transport.mock.calls.map(([, id]) => id)).toEqual([null, "first-conversation", null]);
   });
+
+  it("redraws the stored conversation after a reload", async () => {
+    const answer = async (text: string, _id: string | null, handlers: Parameters<Transport>[2]) => {
+      handlers.onConversation?.("kept-conversation", `message-${text}`);
+      handlers.onToken?.(`Answer to ${text}`);
+      handlers.onCitations?.([{ chunkId: "c1", documentId: "d1", title: "Fees page", url: null, snippet: "" }]);
+      handlers.onDone?.(done);
+    };
+    const before = await mount(answer, { persist: true, projectId: "reload" });
+    await before.widget.ask("Tuition?");
+    await before.widget.ask("Deadline?");
+
+    const after = await mount(answer, { persist: true, projectId: "reload" });
+    const log = after.root.querySelector(".log")?.textContent ?? "";
+
+    expect(log).toContain("Tuition?");
+    expect(log).toContain("Answer to Deadline?");
+    expect(log).toContain("Fees page");
+    expect(after.root.querySelectorAll(".tray button").length).toBe(0);
+  });
+
+  it("forgets the transcript when the conversation is reset", async () => {
+    const answer: Transport = async (_text, _id, handlers) => {
+      handlers.onConversation?.("reset-conversation", "message");
+      handlers.onToken?.("Old answer");
+      handlers.onDone?.(done);
+    };
+    const before = await mount(answer, { persist: true, projectId: "reset" });
+    await before.widget.ask("Old question");
+    before.widget.reset();
+
+    const after = await mount(answer, { persist: true, projectId: "reset" });
+
+    expect(after.root.querySelector(".log")?.textContent).not.toContain("Old answer");
+  });
 });
 
 describe("completed network replies", () => {
