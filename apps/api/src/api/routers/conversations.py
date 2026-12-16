@@ -57,6 +57,8 @@ class MessagePayload(BaseModel):
     chat_model: str | None = None
     refused: bool = False
     duration_ms: float | None = None
+    # Time before the answer started streaming: what the widget shows as "thought for".
+    thinking_ms: float | None = None
     created_at: datetime
 
 
@@ -83,6 +85,23 @@ def _duration_ms(trace: dict[str, Any] | None) -> float | None:
         return None
     values = [value for value in timings.values() if isinstance(value, int | float)]
     return round(sum(values), 1) if values else None
+
+
+def _thinking_ms(trace: dict[str, Any] | None) -> float | None:
+    """Time until the answer's first words, as the widget's "thought for" measures it.
+
+    The stages before generation, plus the model reading the prompt (first_token_ms). Traces
+    stored before first_token_ms was recorded leave that wait out.
+    """
+    total = _duration_ms(trace)
+    if total is None:
+        return None
+    generate = (trace or {}).get("timings_ms", {}).get("generate")
+    if not isinstance(generate, int | float):
+        return total
+    first_token = (trace or {}).get("first_token_ms")
+    waited = first_token if isinstance(first_token, int | float) else 0.0
+    return round(max(total - generate + min(waited, generate), 0.0), 1)
 
 
 class ConversationSummary(BaseModel):
@@ -331,6 +350,7 @@ async def get_conversation(
             chat_model=_chat_model(message.retrieval_trace),
             refused=(message.retrieval_trace or {}).get("answered") is False,
             duration_ms=_duration_ms(message.retrieval_trace),
+            thinking_ms=_thinking_ms(message.retrieval_trace),
             created_at=message.created_at,
         )
         for message in result.scalars().all()

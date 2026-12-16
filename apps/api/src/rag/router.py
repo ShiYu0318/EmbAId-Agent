@@ -56,6 +56,16 @@ PHRASES: dict[str, frozenset[str]] = {
             "はじめまして",
         }
     ),
+    "identity": frozenset(
+        {
+            "who are you", "what are you", "whats your name", "what is your name",
+            "who am i talking to", "are you a bot", "are you human", "introduce yourself",
+            "你是誰", "妳是誰", "你是谁", "你叫什麼", "你叫什么", "你叫什麼名字", "你叫什么名字",
+            "你是什麼", "你是什么", "你是機器人嗎", "你是机器人吗", "自我介紹", "自我介绍",
+            "介紹一下你自己", "介绍一下你自己",
+            "あなたは誰", "あなたはだれ", "お名前は", "自己紹介して",
+        }
+    ),
     "thanks": frozenset(
         {
             "thanks", "thank you", "thx", "ty", "thanks a lot", "thank you so much",
@@ -125,11 +135,28 @@ def _too_long(raw: str, normalized: str) -> bool:
     return cjk > MAX_CJK_CHARS or words > MAX_WORDS or len(raw.strip()) > 80
 
 
+_CLAUSE_BREAK = re.compile(r"[,，、。.!！?？~～;；:：\n]+")
+
+
 def _phrase_intent(normalized: str) -> str | None:
     for intent, phrases in PHRASES.items():
         if normalized in phrases:
             return intent
     return None
+
+
+def _clauses_intent(question: str) -> str | None:
+    """The intent of a message made only of small-talk clauses ("你好，你是誰？").
+
+    Each punctuation-separated clause must be a known phrase; the last one names the intent,
+    since it is what the reply should address.
+    """
+    clauses = [normalize_message(part) for part in _CLAUSE_BREAK.split(question)]
+    clauses = [clause for clause in clauses if clause]
+    if len(clauses) < 2:
+        return None
+    intents = [_phrase_intent(clause) for clause in clauses]
+    return intents[-1] if all(intents) else None
 
 
 def _last_assistant_turn(history: Sequence[ChatTurn]) -> ChatTurn | None:
@@ -203,7 +230,7 @@ def route_by_rules(
     if not normalized or _too_long(question, normalized) or _DIGIT_OR_URL.search(question):
         return RETRIEVE
 
-    intent = _phrase_intent(normalized)
+    intent = _phrase_intent(normalized) or _clauses_intent(question)
     if intent is not None:
         return RouteDecision(route="direct", method="rule", intent=intent)
 

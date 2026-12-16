@@ -8,15 +8,15 @@ import type { RetrievalTrace } from "@/lib/api/types";
 const baseTrace: RetrievalTrace = {
   original_query: "退貨政策是什麼",
   rewritten_query: "貴公司的退貨政策內容",
-  vector_hits: [{ chunk_id: "chunk_a", document_id: "doc_a", score: 0.82, rank: 0 }],
-  lexical_hits: [{ chunk_id: "chunk_b", document_id: "doc_b", score: 0.4, rank: 0 }],
+  vector_hits: [{ chunk_id: "chunk_a", document_id: "doc_a", score: 0.82, rank: 1 }],
+  lexical_hits: [{ chunk_id: "chunk_b", document_id: "doc_b", score: 0.4, rank: 1 }],
   fused_hits: [
     {
       chunk_id: "chunk_a",
       document_id: "doc_a",
       rrf_score: 0.031,
       score: 0.82,
-      vector_rank: 0,
+      vector_rank: 1,
       lexical_rank: null,
       trust_score: 1,
       is_stale: false,
@@ -107,5 +107,16 @@ describe("TraceViewer", () => {
     renderTrace(baseTrace);
     expect(screen.getByText("embed")).toBeInTheDocument();
     expect(screen.getByText("rerank")).toBeInTheDocument();
+  });
+
+  it("shows search ranks as the API numbers them, starting at 1", () => {
+    renderTrace(baseTrace);
+
+    const rows = screen.getAllByRole("row").filter((row) => row.textContent?.includes("chunk_a"));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.textContent).not.toMatch(/(^|\D)2(\D|$)/);
+    }
+    expect(screen.getAllByRole("cell", { name: "1" }).length).toBeGreaterThanOrEqual(2);
   });
 });

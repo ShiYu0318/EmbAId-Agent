@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
-import { IconTrash } from "@/components/icons";
+import { IconPlus, IconRefresh, IconSparkle, IconTrash } from "@/components/icons";
 import { previewTransport, toEmbedConfig, useChatWidget } from "@/components/live-widget";
 import { PageHeader, RequireProject } from "@/components/page";
 import {
@@ -14,6 +14,7 @@ import {
   Dialog,
   Field,
   IconButton,
+  InlineError,
   InlineSuccess,
   Input,
   LoadingBlock,
@@ -22,11 +23,120 @@ import {
   Textarea,
 } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
-import type { ProjectTemplate, WidgetConfig } from "@/lib/api/types";
+import type { GeneratedQuestions, ProjectTemplate, WidgetConfig } from "@/lib/api/types";
+import { formatRelative } from "@/lib/format";
 import { errorMessage, useAsyncData } from "@/lib/hooks";
 import { refreshLaunchStatus } from "@/lib/launch";
 import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
+
+const MAX_SUGGESTED = 6;
+
+/** Drafts the API wrote from the crawled site; tapping one adds it to the editable list. */
+function GeneratedSuggestions({
+  projectId,
+  current,
+  onAdd,
+  t,
+  locale,
+}: {
+  projectId: string;
+  current: string[];
+  onAdd: (question: string) => void;
+  t: TranslateFn;
+  locale: Locale;
+}) {
+  const { api } = useAuth();
+  const [drafts, setDrafts] = useState<GeneratedQuestions | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api.projects
+      .generatedQuestions(projectId)
+      .then((result) => {
+        if (active) setDrafts(result);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [api, projectId]);
+
+  async function regenerate() {
+    setBusy(true);
+    setError(null);
+    try {
+      setDrafts(await api.projects.regenerateQuestions(projectId));
+    } catch (err) {
+      setError(errorMessage(t, err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const taken = new Set(current.map((question) => question.trim()));
+  const offered = (drafts?.questions ?? []).filter((question) => !taken.has(question));
+  const full = current.filter((question) => question.trim()).length >= MAX_SUGGESTED;
+  const hasDrafts = (drafts?.questions.length ?? 0) > 0;
+
+  return (
+    <section className="generated-suggestions" aria-labelledby="generated-suggestions-title">
+      <div className="generated-suggestions__head">
+        <div>
+          <h3 id="generated-suggestions-title" className="generated-suggestions__title">
+            <IconSparkle size={15} aria-hidden="true" />
+            {t("widget.generatedTitle")}
+          </h3>
+          <p className="generated-suggestions__hint">
+            {hasDrafts ? t("widget.generatedHint") : t("widget.generatedEmpty")}
+            {drafts?.generated_at && (
+              <>
+                {" "}
+                <span className="generated-suggestions__time">
+                  {t("widget.generatedAt", {
+                    time: formatRelative(drafts.generated_at, locale, t("common.justNow")),
+                  })}
+                </span>
+              </>
+            )}
+          </p>
+        </div>
+        <Button size="sm" loading={busy} onClick={() => void regenerate()}>
+          <IconRefresh size={14} aria-hidden="true" />
+          {hasDrafts ? t("widget.regenerate") : t("widget.generate")}
+        </Button>
+      </div>
+      {error && <InlineError>{error}</InlineError>}
+      {hasDrafts && offered.length === 0 && (
+        <p className="generated-suggestions__hint">{t("widget.generatedAllAdded")}</p>
+      )}
+      {offered.length > 0 && (
+        <ul className="generated-suggestions__list">
+          {offered.map((question) => (
+            <li key={question}>
+              <button
+                type="button"
+                className="generated-chip"
+                disabled={full}
+                title={full ? t("widget.generatedFull") : undefined}
+                aria-label={t("widget.generatedAdd", { question })}
+                onClick={() => onAdd(question)}
+              >
+                <IconPlus size={13} aria-hidden="true" />
+                {question}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {full && offered.length > 0 && (
+        <p className="generated-suggestions__hint">{t("widget.generatedFull")}</p>
+      )}
+    </section>
+  );
+}
 
 function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; locale: Locale }) {
   const { api } = useAuth();
@@ -114,7 +224,11 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
       bot_name: tpl.bot_name,
       greeting: tpl.greeting,
       persona: tpl.persona,
-      suggested_questions: [...tpl.suggested_questions],
+      // Starter questions already in the list were written from this site; a generic
+      // template set only fills an empty list.
+      suggested_questions: prev.suggested_questions.some((q) => q.trim())
+        ? prev.suggested_questions
+        : [...tpl.suggested_questions],
     }));
     setAppliedSystemPrompt(tpl.system_prompt);
     setTemplateKey(tpl.key);
@@ -255,13 +369,27 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
                   </IconButton>
                 </div>
               ))}
-              {config.suggested_questions.length < 6 && (
+              {config.suggested_questions.length < MAX_SUGGESTED && (
                 <Button size="sm" onClick={() => set("suggested_questions", [...config.suggested_questions, ""])}>
                   {t("widget.addQuestion")}
                 </Button>
               )}
             </div>
           </Field>
+          <GeneratedSuggestions
+            projectId={projectId}
+            current={config.suggested_questions}
+            t={t}
+            locale={locale}
+            onAdd={(question) => {
+              // Fill an empty row first, so "Add suggested question" leftovers are reused.
+              const list = [...config.suggested_questions];
+              const empty = list.findIndex((item) => !item.trim());
+              if (empty >= 0) list[empty] = question;
+              else list.push(question);
+              set("suggested_questions", list.slice(0, MAX_SUGGESTED));
+            }}
+          />
 
           {saved && <InlineSuccess>{t("widget.savedConfig")}</InlineSuccess>}
           <div className="row-actions">

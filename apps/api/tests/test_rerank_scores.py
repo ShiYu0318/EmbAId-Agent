@@ -1,3 +1,6 @@
+import sys
+import types
+
 import pytest
 
 from src.rag import rerank as rerank_module
@@ -58,6 +61,24 @@ async def test_raw_logits_are_converted_to_probabilities(
     assert ranked[2].rerank_score == pytest.approx(0.0025, abs=1e-4)
 
 
+async def test_the_encoder_reads_each_passage_under_its_page_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[list[tuple[str, str]]] = []
+
+    class Recording(FakeEncoder):
+        def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
+            seen.append(pairs)
+            return super().predict(pairs)
+
+    monkeypatch.setattr(rerank_module, "_ENCODER_CACHE", {"model": Recording([0.5])})
+    await rerank_module.rerank(
+        "question", [chunk("c0")], RetrievalTrace(original_query="question"), model_name="model"
+    )
+
+    assert seen == [[("question", "Doc\ncontent of c0")]]
+
+
 def scored(chunk_id: str, rerank_score: float | None) -> RetrievedChunk:
     item = chunk(chunk_id)
     item.rerank_score = rerank_score
@@ -90,3 +111,96 @@ def test_passages_without_rerank_scores_are_left_alone() -> None:
     chunks = [scored("a", None), scored("b", None), scored("c", None)]
 
     assert rerank_module.drop_weak_passages(chunks, 0.5) == chunks
+
+
+@pytest.mark.parametrize(("platform", "expected"), [("darwin", "TRUE"), ("linux", None)])
+def test_importing_the_encoder_allows_a_second_openmp_runtime_on_macos(
+    monkeypatch: pytest.MonkeyPatch, platform: str, expected: str | None
+) -> None:
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.delenv("KMP_DUPLICATE_LIB_OK", raising=False)
+    fake = types.ModuleType("sentence_transformers")
+    fake.CrossEncoder = FakeEncoder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+
+    assert rerank_module._import_cross_encoder() is FakeEncoder
+    assert rerank_module.os.environ.get("KMP_DUPLICATE_LIB_OK") == expected
+
+
+def test_importing_the_encoder_keeps_an_explicit_openmp_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setenv("KMP_DUPLICATE_LIB_OK", "FALSE")
+    fake = types.ModuleType("sentence_transformers")
+    fake.CrossEncoder = FakeEncoder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+
+    rerank_module._import_cross_encoder()
+
+    assert rerank_module.os.environ["KMP_DUPLICATE_LIB_OK"] == "FALSE"
+
+
+class LoadedEncoder:
+    def __init__(self, model_name: str, *, max_length: int, device: str) -> None:
+        self.model_name = model_name
+        self.max_length = max_length
+        self.device = types.SimpleNamespace(type=device)
+        self.model = types.SimpleNamespace(halved=False)
+        self.model.half = lambda: setattr(self.model, "halved", True)
+
+
+@pytest.mark.parametrize(("device", "halved"), [("mps", True), ("cuda", True), ("cpu", False)])
+def test_the_encoder_is_capped_and_halved_only_on_a_gpu(
+    monkeypatch: pytest.MonkeyPatch, device: str, halved: bool
+) -> None:
+    def factory(model_name: str, *, max_length: int) -> LoadedEncoder:
+        return LoadedEncoder(model_name, max_length=max_length, device=device)
+
+    monkeypatch.setattr(rerank_module, "_ENCODER_CACHE", {})
+    monkeypatch.setattr(rerank_module, "_import_cross_encoder", lambda: factory)
+
+    encoder = rerank_module._load_encoder("model")
+
+    assert encoder.max_length == rerank_module.RERANK_MAX_TOKENS
+    assert encoder.model.halved is halved
+
+
+async def test_warm_up_loads_the_local_encoder_and_scores_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.config import get_settings
+
+    monkeypatch.setenv("RERANK_ENABLED", "true")
+    monkeypatch.setenv("RERANK_PROVIDER", "local")
+    get_settings.cache_clear()
+    seen: list[list[tuple[str, str]]] = []
+
+    class WarmEncoder:
+        def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
+            seen.append(pairs)
+            return [0.0]
+
+    monkeypatch.setattr(rerank_module, "_load_encoder", lambda name: WarmEncoder())
+
+    await rerank_module.warm_up()
+
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(("enabled", "provider"), [("false", "local"), ("true", "cohere")])
+async def test_warm_up_skips_a_disabled_or_hosted_reranker(
+    monkeypatch: pytest.MonkeyPatch, enabled: str, provider: str
+) -> None:
+    from src.config import get_settings
+
+    monkeypatch.setenv("RERANK_ENABLED", enabled)
+    monkeypatch.setenv("RERANK_PROVIDER", provider)
+    get_settings.cache_clear()
+
+    def fail(name: str) -> None:
+        raise AssertionError("should not load")
+
+    monkeypatch.setattr(rerank_module, "_load_encoder", fail)
+
+    await rerank_module.warm_up()

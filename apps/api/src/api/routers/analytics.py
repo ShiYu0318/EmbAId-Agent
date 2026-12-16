@@ -130,6 +130,31 @@ def _totals(conversations: list[Conversation], messages: list[Message]) -> Perio
     )
 
 
+def _question_texts(messages: list[Message]) -> list[str]:
+    """Each visitor question as it was searched: a follow-up counts as its rewritten query.
+
+    The rewrite only runs on follow-ups ("那要準備哪些文件？"), so standalone questions keep
+    their own wording and repeated follow-ups about different topics stay apart.
+    """
+    ordered = sorted(messages, key=lambda message: (message.conversation_id, message.created_at))
+    texts: list[str] = []
+    for index, message in enumerate(ordered):
+        if message.role != "user":
+            continue
+        text = message.content.strip()
+        reply = ordered[index + 1] if index + 1 < len(ordered) else None
+        if (
+            reply is not None
+            and reply.role == "assistant"
+            and reply.conversation_id == message.conversation_id
+        ):
+            rewritten = (reply.retrieval_trace or {}).get("rewritten_query")
+            if isinstance(rewritten, str) and rewritten.strip():
+                text = rewritten.strip()
+        texts.append(text)
+    return texts
+
+
 def _histogram(values: list[float]) -> list[int]:
     buckets = [0] * CONFIDENCE_BUCKETS
     for value in values:
@@ -170,11 +195,12 @@ async def project_analytics(
     stale_documents = await session.scalar(
         select(func.count(Document.id)).where(
             Document.project_id == project.id,
-            (Document.last_verified_at.is_(None)) | (Document.last_verified_at < stale_cutoff),
+            # A document that never finished indexing is pending or failed, not outdated.
+            Document.last_verified_at < stale_cutoff,
         )
     )
 
-    counts = Counter(message.content.strip() for message in questions if message.content.strip())
+    counts = Counter(text for text in _question_texts(messages) if text)
 
     return AnalyticsPayload(
         project_id=project.id,

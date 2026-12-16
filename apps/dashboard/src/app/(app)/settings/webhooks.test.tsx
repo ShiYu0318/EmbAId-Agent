@@ -41,8 +41,8 @@ const sent: WebhookDelivery = {
 
 async function renderWebhooks() {
   window.localStorage.setItem("embaid.locale", "en");
+  window.history.replaceState(null, "", "/settings#webhooks");
   render(<I18nProvider><SettingsPage /></I18nProvider>);
-  fireEvent.click(screen.getByRole("tab", { name: "Webhooks" }));
   const first = await screen.findByRole("row", { name: /one\.example\.org/i });
   const second = screen.getByRole("row", { name: /two\.example\.org/ });
   return { first, second };
