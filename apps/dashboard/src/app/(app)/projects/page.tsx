@@ -9,7 +9,7 @@ import { projectInitial } from "@/components/project-switcher";
 import { Button, Input, Select, SkeletonCards, StateBlock } from "@/components/ui";
 import type { Project } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/context";
-import { formatNumber, formatPercent } from "@/lib/format";
+import { formatDate, formatNumber, formatPercent } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
 import { useProjects } from "@/lib/project-context";
@@ -36,11 +36,7 @@ function ProjectCard({
     [project.id],
   );
   const active = (data?.conversations ?? 0) > 0;
-  const created = new Date(project.created_at).toLocaleDateString(locale, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
+  const created = formatDate(project.created_at);
 
   return (
     <button

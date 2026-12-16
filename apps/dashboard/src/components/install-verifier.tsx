@@ -36,7 +36,7 @@ export function InstallVerifier({ projectId }: { projectId: string }) {
           <h2 className="verify__title">{live ? t("verify.liveTitle") : t("verify.waitingTitle")}</h2>
           <p className="verify__text">
             {live && data?.liveAt
-              ? t("verify.liveText").replace("{time}", formatDateTime(data.liveAt, locale))
+              ? t("verify.liveText").replace("{time}", formatDateTime(data.liveAt))
               : t("verify.waitingText")}
           </p>
           <ul className="verify__checks">
