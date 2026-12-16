@@ -11,9 +11,10 @@ import type {
   DocumentDetail,
   DocumentSummary,
   DocumentUpdateBody,
-  KnowledgeGap,
   GapApproved,
   GapDraft,
+  GeneratedQuestions,
+  KnowledgeGap,
   LoginBody,
   Project,
   ProjectCreateBody,
@@ -66,6 +67,10 @@ export function createApi(client: ApiClient) {
       getWidgetConfig: (id: string) => client.get<WidgetConfig>(`/v1/projects/${id}/widget-config`),
       putWidgetConfig: (id: string, body: WidgetConfig) =>
         client.put<WidgetConfig>(`/v1/projects/${id}/widget-config`, body),
+      generatedQuestions: (id: string) =>
+        client.get<GeneratedQuestions>(`/v1/projects/${id}/generated-questions`),
+      regenerateQuestions: (id: string) =>
+        client.post<GeneratedQuestions>(`/v1/projects/${id}/generated-questions`),
       reindex: (id: string) => client.post<{ project_id: string; status: string }>(`/v1/projects/${id}/reindex`),
     },
 

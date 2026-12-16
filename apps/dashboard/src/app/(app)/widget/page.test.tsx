@@ -1,0 +1,107 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import WidgetPage from "./page";
+import type { Project, WidgetConfig } from "@/lib/api/types";
+import { I18nProvider } from "@/lib/i18n";
+import { ProjectProvider } from "@/lib/project-context";
+
+const auth = vi.hoisted(() => ({
+  user: { id: "user-1" },
+  api: {
+    projects: {
+      list: vi.fn(),
+      templates: vi.fn(),
+      getWidgetConfig: vi.fn(),
+      generatedQuestions: vi.fn(),
+      regenerateQuestions: vi.fn(),
+    },
+  },
+}));
+
+vi.mock("@/lib/auth/context", () => ({ useAuth: () => auth }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock("@/components/live-widget", () => ({
+  useChatWidget: () => undefined,
+  previewTransport: () => undefined,
+  toEmbedConfig: () => ({}),
+}));
+
+const config: WidgetConfig = {
+  greeting: "",
+  suggested_questions: ["系辦在哪裡？"],
+  bot_name: "",
+  bot_avatar_url: null,
+  persona: "",
+  accent_color: "#0033ff",
+  theme: "auto",
+  position: "bottom-right",
+};
+
+const project: Project = {
+  id: "proj-1",
+  name: "CSIE",
+  org_id: "org-1",
+  template: null,
+  chat_provider: "openai",
+  embedding_provider: "openai",
+  chat_model: "gpt-test",
+  embedding_model: "embed-test",
+  default_locale: "en",
+  confidence_threshold: 0.35,
+  staleness_days: 90,
+  system_prompt: null,
+  widget_config: config,
+  created_at: "2026-11-30T10:00:00Z",
+};
+
+function renderStudio() {
+  window.localStorage.setItem("embaid.locale", "en");
+  render(<I18nProvider><ProjectProvider><WidgetPage /></ProjectProvider></I18nProvider>);
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  window.localStorage.removeItem("embaid.project");
+  auth.api.projects.list.mockResolvedValue([project]);
+  auth.api.projects.templates.mockResolvedValue([]);
+  auth.api.projects.getWidgetConfig.mockResolvedValue(config);
+});
+
+describe("suggestions written from the website", () => {
+  it("offers drafts not yet in the list and adds a tapped one", async () => {
+    auth.api.projects.generatedQuestions.mockResolvedValue({
+      questions: ["系辦在哪裡？", "學位考試何時截止？"],
+      generated_at: "2026-12-16T10:00:00Z",
+    });
+    renderStudio();
+
+    const add = await screen.findByRole("button", {
+      name: "Add suggested question: 學位考試何時截止？",
+    });
+    // A draft already in the list is not offered again.
+    expect(screen.queryByRole("button", { name: "Add suggested question: 系辦在哪裡？" })).toBeNull();
+
+    fireEvent.click(add);
+
+    expect(screen.getByDisplayValue("學位考試何時截止？")).toBeVisible();
+    expect(screen.getByText("Every suggestion is already in the list.")).toBeVisible();
+  });
+
+  it("writes drafts on request when there are none yet", async () => {
+    auth.api.projects.generatedQuestions.mockResolvedValue({ questions: [], generated_at: null });
+    auth.api.projects.regenerateQuestions.mockResolvedValue({
+      questions: ["獎學金怎麼申請？"],
+      generated_at: "2026-12-16T10:00:00Z",
+    });
+    renderStudio();
+
+    const section = (await screen.findByText("Suggestions from your website")).closest("section")!;
+    fireEvent.click(within(section).getByRole("button", { name: "Write suggestions" }));
+
+    expect(
+      await screen.findByRole("button", { name: "Add suggested question: 獎學金怎麼申請？" }),
+    ).toBeVisible();
+    expect(auth.api.projects.regenerateQuestions).toHaveBeenCalledWith("proj-1");
+  });
+});

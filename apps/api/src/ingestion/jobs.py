@@ -20,6 +20,7 @@ from ..db.models import (
     WebhookEndpoint,
 )
 from ..db.session import session_scope
+from ..rag import starters
 from ..search.base import IndexedChunk
 from ..security.api_keys import sign_payload
 from ..security.outbound import pinned_client
@@ -107,7 +108,7 @@ async def ingest_document(
         return outcome
     finally:
         if not duplicate:
-            await crawl_progress.document_done(crawl_run_id, document_id, indexed)
+            await _document_done(crawl_run_id, document_id, indexed)
 
 
 async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -> dict[str, Any]:
@@ -476,9 +477,7 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 logger.info(
                     "Crawl page %s could not be dispatched (%s)", document_id, type(exc).__name__
                 )
-                await crawl_progress.document_done(
-                    run_id, document_id, indexed=False, dispatch_failed=True
-                )
+                await _document_done(run_id, document_id, False, dispatch_failed=True)
     except asyncio.CancelledError:
         await crawl_progress.fail(run_id, "The crawl stopped before it could finish.")
         raise
@@ -670,6 +669,32 @@ async def deliver_webhook(ctx: dict[str, Any], delivery_id: str) -> dict[str, An
             "status_code": delivery.status_code,
             "attempts": delivery.attempts,
         }
+
+
+async def _document_done(
+    run_id: str, document_id: str, indexed: bool, *, dispatch_failed: bool = False
+) -> None:
+    finished = await crawl_progress.document_done(
+        run_id, document_id, indexed, dispatch_failed=dispatch_failed
+    )
+    if finished is not None:
+        project_id, source_id = finished
+        try:
+            await dispatch_starter_questions(project_id, source_id)
+        except Exception:
+            logger.warning("could not queue starter questions for %s", project_id, exc_info=True)
+
+
+async def generate_starters(ctx: dict[str, Any], project_id: str, source_id: str) -> None:
+    await starters.generate_after_crawl(project_id, source_id)
+
+
+async def dispatch_starter_questions(project_id: str, source_id: str) -> str | None:
+    """Write starter questions from a finished crawl: on the queue, or right here without one."""
+    job_id = await enqueue("generate_starters", project_id, source_id)
+    if job_id is None:
+        await starters.generate_after_crawl(project_id, source_id)
+    return job_id
 
 
 async def dispatch_document(
