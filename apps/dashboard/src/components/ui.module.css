@@ -398,12 +398,21 @@
   height: 16px;
   border-radius: 999px;
   background: #fff;
-  transition: transform 0.15s ease;
+  transition: transform 0.26s var(--ease-out), width 0.2s var(--ease-out);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
 }
 
 .toggleThumbOn {
   transform: translateX(16px);
+}
+
+/* Held down, the thumb stretches toward where it will go, like an iOS switch. */
+.toggle:active:not(:disabled) .toggleThumb {
+  width: 20px;
+}
+
+.toggle:active:not(:disabled) .toggleThumbOn {
+  transform: translateX(12px);
 }
 
 .spinner {
@@ -563,7 +572,7 @@
   justify-content: center;
   padding: 24px;
   z-index: 50;
-  animation: fade-in 0.15s ease;
+  animation: overlay-in 0.2s ease;
 }
 
 .dialog {
@@ -575,7 +584,21 @@
   max-width: 480px;
   max-height: calc(100vh - 48px);
   overflow-y: auto;
-  animation: fade-in 0.18s ease;
+  transform-origin: 50% 60%;
+  animation: dialog-in 0.28s var(--ease-out);
+}
+
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
 }
 
 .dialogWide {
@@ -619,6 +642,7 @@
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 13px;
+  animation: inline-in 0.24s var(--ease-out), inline-nudge 0.36s 0.08s var(--ease-out);
 }
 
 .inlineNotice {
@@ -641,6 +665,28 @@
   background: var(--success-soft);
   color: var(--success);
   font-size: 13px;
+  animation: inline-in 0.24s var(--ease-out);
+}
+
+.inlineNotice {
+  animation: inline-in 0.24s var(--ease-out);
+}
+
+@keyframes inline-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* One small sideways nudge draws the eye to an error without shaking the whole form. */
+@keyframes inline-nudge {
+  25% {
+    translate: -3px 0;
+  }
+  60% {
+    translate: 2px 0;
+  }
 }
 
 /* Deep frosted black in the dark theme: translucent, blurred, edge-lit. */
@@ -706,5 +752,18 @@
 @media (max-width: 600px) {
   .cardHeader {
     flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog,
+  .overlay,
+  .inlineError,
+  .inlineSuccess,
+  .inlineNotice {
+    animation: none;
+  }
+  .toggleThumb {
+    transition: none;
   }
 }
