@@ -1026,7 +1026,9 @@ class BootstrapScriptTests(unittest.TestCase):
 
     @macos_bootstrap_contract
     def test_delayed_decline_and_blank_answer_are_not_authorization(self):
-        for answer, delay in (("n\n", 5.1), ("\n", 0)):
+        # One read timeout is enough to exercise delayed refusal. The approval
+        # scenario above separately waits more than five seconds in the real TTY.
+        for answer, delay in (("n\n", 1.4), ("\n", 0)):
             with (
                 self.subTest(answer=repr(answer)),
                 tempfile.TemporaryDirectory(
@@ -1156,9 +1158,13 @@ class BootstrapScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="bootstrap venv internal path "
         ) as probe_directory:
-            probe_venv = Path(probe_directory) / "venv"
+            probe_root = Path(probe_directory) / "repo"
+            self._make_repository(probe_root)
+            self._platform_script(probe_root, "Darwin", "arm64")
+            self._fake_uv(probe_root)
+            probe_venv = probe_root / "tools/setup_cli/.venv"
             subprocess.run(
-                [sys.executable, "-m", "venv", str(probe_venv)],
+                [sys.executable, "-m", "venv", "--without-pip", str(probe_venv)],
                 check=True,
                 timeout=20,
                 stdout=subprocess.DEVNULL,
@@ -1177,6 +1183,27 @@ class BootstrapScriptTests(unittest.TestCase):
             site_packages_relative = (
                 Path(purelib).resolve().relative_to(probe_venv.resolve())
             )
+            valid_layout = subprocess.run(
+                [
+                    "/bin/bash",
+                    str(probe_root / "tools/setup_cli/setup.sh"),
+                    "--lang",
+                    "en",
+                    "--dry-run",
+                ],
+                cwd=probe_root,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            self.assertEqual(
+                valid_layout.returncode, 2, valid_layout.stdout + valid_layout.stderr
+            )
+            self.assertIn(
+                "CLI environment and locked dependencies: Require preparation",
+                valid_layout.stdout,
+            )
 
         for relative in (Path("bin"), Path("lib"), site_packages_relative):
             with (
@@ -1191,7 +1218,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 self._platform_script(root, "Darwin", "arm64")
                 venv_path = root / "tools/setup_cli/.venv"
                 subprocess.run(
-                    [sys.executable, "-m", "venv", str(venv_path)],
+                    [sys.executable, "-m", "venv", "--without-pip", str(venv_path)],
                     check=True,
                     timeout=20,
                     stdout=subprocess.DEVNULL,
@@ -1209,7 +1236,13 @@ class BootstrapScriptTests(unittest.TestCase):
                 target.symlink_to(outside, target_is_directory=True)
                 before_outside = self._tree_snapshot(outside)
                 result = subprocess.run(
-                    ["/bin/bash", str(root / "tools/setup_cli/setup.sh"), "--dry-run"],
+                    [
+                        "/bin/bash",
+                        str(root / "tools/setup_cli/setup.sh"),
+                        "--lang",
+                        "en",
+                        "--dry-run",
+                    ],
                     cwd=base,
                     capture_output=True,
                     text=True,
@@ -1217,6 +1250,12 @@ class BootstrapScriptTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                expected = (
+                    "CLI virtual environment bin directory is unsafe"
+                    if relative == Path("bin")
+                    else "CLI virtual environment identity is unsafe"
+                )
+                self.assertIn(expected, result.stdout + result.stderr)
                 self.assertEqual(self._tree_snapshot(outside), before_outside)
 
     def _isolate_python_fallback_fixture(

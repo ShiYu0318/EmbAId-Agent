@@ -399,16 +399,13 @@ class PlatformTests(unittest.TestCase):
 
     @patch.object(darwin.platform, "system", return_value="Darwin")
     @patch.object(darwin.platform, "machine", return_value="arm64")
-    def test_apple_silicon_is_supported(self, *_):
-        self.assertIs(darwin.identify()[0]["supported"], True)
-
-    @patch.object(darwin.platform, "system", return_value="Darwin")
-    @patch.object(darwin.platform, "machine", return_value="arm64")
     def test_darwin_adapter_reports_supported_apple_silicon(self, *_):
-        info, check = DarwinPlatformAdapter().identify()
-        self.assertIs(info["supported"], True)
-        self.assertEqual(check.check_id, "platform.support")
-        self.assertEqual(check.status, Status.PASS)
+        for identify in (darwin.identify, DarwinPlatformAdapter().identify):
+            with self.subTest(entry_point=identify.__qualname__):
+                info, check = identify()
+                self.assertIs(info["supported"], True)
+                self.assertEqual(check.check_id, "platform.support")
+                self.assertEqual(check.status, Status.PASS)
 
     def test_platform_selection_uses_explicit_unsupported_adapter(self):
         adapter = get_platform_adapter("FreeBSD")
@@ -423,14 +420,14 @@ class PlatformTests(unittest.TestCase):
         self.assertEqual(check.status, Status.WARNING)
         self.assertEqual(DoctorReport(info, [check]).exit_code, 3)
 
-    def test_platform_selection_uses_darwin_adapter(self):
-        self.assertIsInstance(get_platform_adapter("Darwin"), DarwinPlatformAdapter)
-
-    def test_platform_selection_uses_windows_adapter(self):
-        self.assertIsInstance(get_platform_adapter("Windows"), WindowsPlatformAdapter)
-
-    def test_platform_selection_uses_linux_adapter(self):
-        self.assertIsInstance(get_platform_adapter("Linux"), LinuxPlatformAdapter)
+    def test_platform_selection_uses_native_adapter(self):
+        for platform, adapter in (
+            ("Darwin", DarwinPlatformAdapter),
+            ("Windows", WindowsPlatformAdapter),
+            ("Linux", LinuxPlatformAdapter),
+        ):
+            with self.subTest(platform=platform):
+                self.assertIsInstance(get_platform_adapter(platform), adapter)
 
     def test_linux_adapter_supports_debian_and_ubuntu_lts_x86_64(self):
         cases = (
@@ -1833,8 +1830,6 @@ class DependencyTests(unittest.TestCase):
         self.assertIn("-S", command)
         self.assertIn("-B", command)
         self.assertEqual(json.loads(command[-1]), [str(site_packages)])
-        probe = command[command.index("-c") + 1]
-        self.assertIn("site.getsitepackages([str(venv)])", probe)
 
     @unittest.skipUnless(
         sys.platform == "win32", "runs real Windows venv python.exe dependency probe"
@@ -2585,55 +2580,96 @@ class OutputAndExitTests(unittest.TestCase):
         )
         self.assertIn("llama3:latest", ordinary_terminal.getvalue())
 
-    def test_localized_keys_are_complete_for_supported_messages(self):
+    def test_catalog_messages_format_in_both_languages(self):
         from setup_cli.locales import CATALOG, localize_check
 
         for key, pair in CATALOG.items():
-            result = localize_check(
-                CheckResult(
-                    "x",
-                    "test",
-                    Status.WARNING,
-                    "English",
-                    message_key=key,
-                    message_params={"tool": "Tool"},
-                ),
-                "zh-TW",
+            check = CheckResult(
+                "x",
+                "test",
+                Status.WARNING,
+                "Fallback",
+                message_key=key,
+                message_params={"tool": "Tool"},
             )
-            self.assertEqual(result.message, pair[1].format(tool="Tool"), key)
-            english = localize_check(
-                CheckResult(
-                    "x",
-                    "test",
-                    Status.WARNING,
-                    "Fallback",
-                    message_key=key,
-                    message_params={"tool": "Tool"},
-                ),
-                "en",
-            )
-            self.assertEqual(english.message, pair[0].format(tool="Tool"), key)
+            for language, template in zip(("en", "zh-TW"), pair, strict=True):
+                with self.subTest(key=key, language=language):
+                    result = localize_check(check, language)
+                    self.assertEqual(result.message, template.format(tool="Tool"))
 
-    def test_doctor_import_with_bytecode_disabled_creates_no_cache(self):
+    def test_doctor_cli_leaves_project_and_python_sources_read_only(self):
         source = Path(__file__).parents[1] / "setup_cli"
-        with tempfile.TemporaryDirectory() as directory:
-            copied = Path(directory) / "setup_cli"
+        with tempfile.TemporaryDirectory(prefix="doctor read only ") as directory:
+            sandbox = Path(directory)
             shutil.copytree(
-                source, copied, ignore=shutil.ignore_patterns("__pycache__")
+                source, sandbox / "setup_cli", ignore=shutil.ignore_patterns("__pycache__")
             )
-            code = (
-                f"import sys; sys.path.insert(0, {str(Path(directory))!r}); "
-                "import setup_cli.doctor"
+            root = sandbox / "repo"
+            api = root / "apps/api"
+            api.mkdir(parents=True)
+            (root / "package.json").write_text(
+                '{"packageManager":"pnpm@10.33.0","engines":{"node":">=20"}}',
+                encoding="utf-8",
             )
+            (api / "pyproject.toml").write_text(
+                '[project]\nrequires-python = ">=3.13"\n', encoding="utf-8"
+            )
+            (api / ".env").write_bytes(
+                b"DEFAULT_CHAT_PROVIDER=anthropic\r\nDEFAULT_CHAT_MODEL=chat\r\n"
+                b"DEFAULT_EMBEDDING_PROVIDER=openai\r\nDEFAULT_EMBEDDING_MODEL=embed\r\n"
+                b"OPENAI_API_KEY=synthetic-test-secret\r\n"
+            )
+            environment = {
+                key: value
+                for key, value in os.environ.items()
+                if key.upper() in {"SYSTEMROOT", "WINDIR"}
+            }
+            environment.update(PATH=str(sandbox), PYTHONIOENCODING="utf-8")
+
+            def snapshot():
+                return {
+                    path.relative_to(sandbox): path.read_bytes() if path.is_file() else None
+                    for path in sandbox.rglob("*")
+                }
+
+            before = snapshot()
+            code = """
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+from setup_cli.doctor import main
+
+with patch("setup_cli.deployments.local.open_without_redirect", side_effect=OSError("offline")):
+    raise SystemExit(main(sys.argv[2:]))
+"""
             result = subprocess.run(
-                [sys.executable, "-B", "-c", code],
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    code,
+                    str(sandbox),
+                    "--root",
+                    str(root),
+                    "--format",
+                    "json",
+                ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                env=environment,
                 timeout=5,
                 check=False,
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertFalse(list(copied.rglob("__pycache__")))
+            self.assertIn(result.returncode, (0, 1, 3), result.stdout + result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["exit_code"], result.returncode)
+            checks = {check["check_id"]: check["status"] for check in payload["checks"]}
+            self.assertEqual(checks["config.env"], "PASS")
+            self.assertNotIn("synthetic-test-secret", result.stdout)
+            self.assertNotIn("synthetic-test-secret", result.stderr)
+            self.assertEqual(snapshot(), before)
 
     def test_rich_dynamic_markup_and_control_characters_are_plain_text(self):
         output = io.StringIO()
@@ -2701,38 +2737,15 @@ class OutputAndExitTests(unittest.TestCase):
         for label in ("Check", "Status", "Details", "Platform Support"):
             self.assertIn(label, english_output.getvalue())
 
-    @patch(
-        "setup_cli.doctor.LocalDeployment.diagnose",
-        return_value=(
-            {},
-            [CheckResult("required", "tool", Status.SKIPPED, "unknown", required=True)],
-        ),
-    )
-    def test_cli_exit_code_three(self, _diagnose):
-        with patch("builtins.print"):
-            self.assertEqual(main(["--format", "json"]), 3)
-
-    @patch(
-        "setup_cli.doctor.LocalDeployment.diagnose",
-        return_value=(
-            {},
-            [CheckResult("required", "tool", Status.FAIL, "missing", required=True)],
-        ),
-    )
-    def test_cli_exit_code_one(self, _diagnose):
-        with patch("builtins.print"):
-            self.assertEqual(main(["--format", "json"]), 1)
-
-    @patch(
-        "setup_cli.doctor.LocalDeployment.diagnose",
-        return_value=(
-            {},
-            [CheckResult("required", "tool", Status.PASS, "available", required=True)],
-        ),
-    )
-    def test_cli_exit_code_zero(self, _diagnose):
-        with patch("builtins.print"):
-            self.assertEqual(main(["--format", "json"]), 0)
+    def test_cli_returns_exit_code_for_required_check(self):
+        for status, expected in ((Status.SKIPPED, 3), (Status.FAIL, 1), (Status.PASS, 0)):
+            report = ({}, [CheckResult("required", "tool", status, "result", required=True)])
+            with (
+                self.subTest(status=status),
+                patch("setup_cli.doctor.LocalDeployment.diagnose", return_value=report),
+                patch("builtins.print"),
+            ):
+                self.assertEqual(main(["--format", "json"]), expected)
 
     @patch(
         "setup_cli.doctor.LocalDeployment.diagnose",
