@@ -88,7 +88,10 @@ class HttpPageFetcher:
         self,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         user_agent: str = USER_AGENT,
+        *,
+        follow_redirects: bool = True,
     ) -> None:
+        self.follow_redirects = follow_redirects
         self.timeout = timeout
         self.user_agent = user_agent
         self._client: object | None = None
@@ -111,6 +114,8 @@ class HttpPageFetcher:
                 await assert_public_url(current)
                 async with client.stream("GET", current) as response:  # type: ignore[attr-defined]
                     if response.is_redirect:
+                        if not self.follow_redirects:
+                            return None
                         location = response.headers.get("location")
                         if not location:
                             return None

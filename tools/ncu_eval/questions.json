@@ -1,0 +1,62 @@
+{
+  "ncu-teaching": {
+    "zh": "文學院除了中、英、法文系之外，還有哪些人文研究所？",
+    "en": "Which graduate institutes in philosophy and the arts are listed in NCU's liberal arts college?",
+    "evidence": ["哲學研究所", "藝術學研究所", "歷史研究所"]
+  },
+  "admission-transport": {
+    "zh": "走國道三號到中央大學，應該從哪個交流道下來，轉哪條快速公路？",
+    "en": "Which exit and expressway should I take to reach campus from Freeway 3?",
+    "evidence": ["大溪交流道", "台66線快速公路"]
+  },
+  "admission-undergrad": {
+    "zh": "校方在哪個入學管道總覽列出了繁星、特殊選才和運動績優？",
+    "en": "Which admissions overview lists Star Plan recommendations and athletic achievement routes?",
+    "evidence": ["繁星推薦", "特殊選才", "運動績優"]
+  },
+  "admission-masters": {
+    "zh": "想邊工作邊念碩士，哪個招生頁面同時列出產業和在職兩種專班？",
+    "en": "Which admissions page lists both industry and part-time master's programs?",
+    "evidence": ["產業碩士專班", "碩士在職專班"]
+  },
+  "admission-phd": {
+    "zh": "TIGP 國際研究生學程列在哪個學位層級的招生頁面？",
+    "en": "At which degree level is TIGP listed as an admissions option?",
+    "evidence": ["博士班", "國際研究生學程", "TIGP"]
+  },
+  "cc-hours": {
+    "zh": "平日到電算中心服務櫃台求助，幾點以前要到、在哪棟樓？",
+    "en": "Where is the computing service desk and when does it close on weekdays?",
+    "evidence": ["週一至週五08:00-17:00", "志希館1F"]
+  },
+  "cc-student": {
+    "zh": "剛入學要啟用帳號、查宿舍網路，該看哪個電算中心專區？",
+    "en": "Where can a new student activate their account and find dorm network services?",
+    "evidence": ["學生專區", "學生宿網", "新生帳號啟動介面"]
+  },
+  "cc-history": {
+    "zh": "中大的電算中心剛設立時隸屬哪個單位？早期租了什麼型號的 IBM 電腦？",
+    "en": "Which IBM model did the university computing center rent in its early years?",
+    "evidence": ["隸屬於教務處", "IBM 370/125"]
+  },
+  "emba-classroom": {
+    "zh": "高階主管班的研究討論室有幾間？在管理二館幾樓？",
+    "en": "How many group discussion rooms are available to EMBA students and on which floor?",
+    "evidence": ["管理二館二樓", "三間EMBA研究討論室"]
+  },
+  "emba-history": {
+    "zh": "開辦高階主管碩士學分班的管理學術研究中心何時成立？",
+    "en": "When was the management research center behind the executive MBA credit courses founded?",
+    "evidence": ["管理學術研究中心成立於民國八十四年二月"]
+  },
+  "emba-feature": {
+    "zh": "2022 年 Cheers 雜誌的經理人就讀意願調查中，中央 EMBA 在北部排名第幾？",
+    "en": "How did NCU's executive MBA rank in northern Taiwan in the 2022 Cheers survey?",
+    "evidence": ["Cheers", "2022", "北部地區第2名"]
+  },
+  "emba-curriculum": {
+    "zh": "中央 EMBA 要修滿幾學分？未完成論文還可以再延長多久？",
+    "en": "How many credits are required for the executive MBA and how long is the thesis extension?",
+    "evidence": ["36學分", "延長修業年限1年"]
+  }
+}

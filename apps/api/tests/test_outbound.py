@@ -267,3 +267,11 @@ async def test_headless_requests_are_checked() -> None:
     assert not await web.request_allowed("http://169.254.169.254/latest/meta-data/")
     assert not await web.request_allowed("http://localhost:6379/")
     assert not await web.request_allowed("file:///etc/passwd")
+
+
+async def test_fixed_source_fetcher_stops_before_public_redirect(public_dns: None) -> None:
+    client = _Client({"https://example.com/": _Response(301, {"location": "/other"})})
+    fetcher = HttpPageFetcher(follow_redirects=False)
+    fetcher._client = client
+    assert await fetcher.fetch("https://example.com/") is None
+    assert client.requested == ["https://example.com/"]
