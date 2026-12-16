@@ -180,8 +180,13 @@ def _persona(project: Project) -> str:
     if not name:
         return persona
     # The name visitors see in the widget header; without it the model calls itself
-    # "a support assistant" when greeted.
-    return f"{persona}\nYour name is {name}. When you introduce yourself, use this name."
+    # "a support assistant" when greeted. Told to introduce itself by name, llama3 opened
+    # most answers with "小幫手 here!" and carried on in English, so the name is kept for
+    # when the visitor asks who it is.
+    return (
+        f"{persona}\nYour name is {name}. Say your name when the user asks who you are or "
+        "greets you; do not open answers to questions with a self-introduction."
+    )
 
 
 def build_system_prompt(project: Project, locale: str) -> str:
