@@ -1103,11 +1103,20 @@ export class ChatWidget {
       button.appendChild(this.icon(value, 15));
       button.setAttribute("aria-label", this.t(value === "up" ? "feedbackUp" : "feedbackDown"));
       button.setAttribute("aria-pressed", "false");
+      button.dataset.value = value;
+      button.addEventListener("animationend", (event) => {
+        if (event.target === button || (event.target as Element).localName === "svg") delete button.dataset.pop;
+      });
       button.addEventListener("click", () => {
+        if (button.getAttribute("aria-pressed") === "true") return;
         for (const sibling of Array.from(row.children)) {
           sibling.setAttribute("aria-pressed", "false");
         }
         button.setAttribute("aria-pressed", "true");
+        // Restart the press animation even on a quick second tap.
+        delete button.dataset.pop;
+        void button.offsetWidth;
+        button.dataset.pop = value;
         this.status.textContent = this.t("feedbackThanks");
         void this.api.sendFeedback(messageId, value);
       });
