@@ -625,11 +625,56 @@ async def test_rewrite_uses_history_only_for_followups() -> None:
     assert not model.prompts
 
     followup = "What about exchanges?"
-    assert await rewrite_query(model, followup, history) == followup
+    # Echoing a history turn is unusable, so the search keeps the previous question's topic.
+    assert await rewrite_query(model, followup, history) == f"{previous} {followup}"
     assert len(model.prompts) == 1
 
     model.reply = "How do I start an exchange?"
     assert await rewrite_query(model, followup, history) == model.reply
+
+
+@pytest.mark.parametrize(
+    ("followup", "reply", "expected"),
+    [
+        ("那要準備哪些文件？", "學位考試申請要準備哪些文件？", "學位考試申請要準備哪些文件？"),
+        ("那申請資格是什麼？", "健鼎獎學金的申請資格是什麼？", "健鼎獎學金的申請資格是什麼？"),
+        (
+            "那要準備哪些文件？",
+            "What documents are needed for the oral defense?",
+            "研究生學位考試申請什麼時候截止？ 那要準備哪些文件？",
+        ),
+        ("那要準備哪些文件？", "", "研究生學位考試申請什麼時候截止？ 那要準備哪些文件？"),
+    ],
+)
+async def test_chinese_followups_are_rewritten_in_chinese(
+    followup: str, reply: str, expected: str
+) -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="研究生學位考試申請什麼時候截止？")]
+    model = FakeChatModel(reply=reply)
+
+    assert await rewrite_query(model, followup, history) == expected
+    assert len(model.prompts) == 1
+
+
+async def test_unusable_rewrite_falls_back_to_the_last_standalone_question() -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [
+        ChatTurn(role="user", content="研究生學位考試申請什麼時候截止？"),
+        ChatTurn(role="assistant", content="115年12月24日前提出申請。"),
+        ChatTurn(role="user", content="那要準備哪些文件？"),
+        ChatTurn(role="assistant", content="抱歉，目前沒有足夠的資料。"),
+    ]
+    model = FakeChatModel(reply="What documents are needed?")
+
+    assert (
+        await rewrite_query(model, "那可以線上申請嗎？", history)
+        == "研究生學位考試申請什麼時候截止？ 那可以線上申請嗎？"
+    )
 
 
 @pytest.mark.parametrize(
