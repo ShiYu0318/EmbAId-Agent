@@ -16,8 +16,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from setup_cli.core.models import CheckResult, DoctorReport, Status
 from setup_cli.core.commands import CommandResult
+from setup_cli.core.models import CheckResult, DoctorReport, Status
 from setup_cli.installation.command import InstallCommandResult
 from setup_cli.installation.configuration import ConfigurationManager
 from setup_cli.installation.context import ExecutionContext
@@ -634,13 +634,24 @@ class OllamaPreparationTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            executable = self._write_tool(root / "ollama", "sleep 4; echo '0.5.0'")
-            runner = unittest.mock.Mock()
-            result = self.execute(
-                MacOSInstallerAdapter(runner=runner),
-                action,
-                ExecutionContext(root, ollama_path=executable),
+            executable = self._write_tool(
+                root / ("ollama.exe" if os.name == "nt" else "ollama"), "exit 0"
             )
+            runner = unittest.mock.Mock()
+            with (
+                patch(
+                    "setup_cli.providers.ollama.run_command",
+                    return_value=CommandResult(str(executable), None, timed_out=True),
+                ) as probe,
+                patch("setup_cli.installation.macos._find_brew", return_value=None) as brew,
+            ):
+                result = self.execute(
+                    MacOSInstallerAdapter(runner=runner),
+                    action,
+                    ExecutionContext(root, ollama_path=executable),
+                )
+        probe.assert_called_once()
+        brew.assert_not_called()
         self.assertEqual(result.status, ActionStatus.FAILED)
         runner.run.assert_not_called()
 
