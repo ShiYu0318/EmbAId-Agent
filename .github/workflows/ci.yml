@@ -100,11 +100,15 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
-      # qdrant and bedrock so their backend and provider tests run too
-      # --frozen: test exactly what uv.lock pins, and fail if the lockfile is out of date
-      - run: uv sync --frozen --extra dev --extra qdrant --extra bedrock --extra ocr
+      # Exercise optional adapters with local fixtures and no provider credentials.
+      - run: uv sync --locked --extra dev --extra qdrant --extra bedrock --extra ocr --extra sqlite-vec --extra scrapling
       - run: uv run --frozen ruff check .
       - run: uv run --frozen pytest -q -rs
+      - name: Exercise the MCP bridge against the API
+        working-directory: tools/embaid_mcp
+        run: |
+          uv run --locked ruff check .
+          uv run --locked pytest -q
 
   web:
     needs: scope
