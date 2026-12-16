@@ -207,6 +207,36 @@ async def test_crawl_site_skips_failing_subpages_and_blocked_robots(
     assert "Useful home content" in pages[0].text
 
 
+async def test_crawl_site_keeps_one_copy_of_a_page_served_at_several_urls() -> None:
+    home = (
+        "<html><title>Home</title><main>"
+        '<a href="/index.php">Home</a><a href="/app/index.php">Home</a><a href="/news">News</a>'
+        + "Department home. " * 20
+        + "</main></html>"
+    )
+    news = "<html><title>News</title><main>" + "Latest news. " * 20 + "</main></html>"
+    fetcher = _StaticFetcher(
+        {
+            "https://example.test": home,
+            "https://example.test/index.php": home,
+            "https://example.test/app/index.php": home,
+            "https://example.test/news": news,
+        }
+    )
+
+    pages = await crawl_site(
+        "https://example.test/",
+        max_pages=2,
+        fetcher=fetcher,
+        respect_robots=False,
+        allow_render=False,
+        delay=0,
+    )
+
+    # The two duplicates do not use up the page limit, so the news page still fits.
+    assert [page.url for page in pages] == ["https://example.test", "https://example.test/news"]
+
+
 @pytest.mark.parametrize(
     ("status_code", "message"),
     [(401, "HTTP 401"), (403, "403 Forbidden"), (404, "HTTP 404"), (429, "HTTP 429"), (503, "503")],
