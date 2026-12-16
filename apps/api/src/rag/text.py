@@ -50,6 +50,19 @@ def tokenize(text: str) -> list[str]:
     return [token.strip() for token in tokenizer.cut(text) if token.strip()]  # type: ignore[attr-defined]
 
 
+def with_title(title: str | None, text: str) -> str:
+    """A passage as search and the reranker read it: its page title, then the passage.
+
+    Many pages state their topic only in the title (an announcement titled "健鼎獎學金，1月15日截止"
+    whose body never names the scholarship again), so a passage cut from the middle of the page
+    would otherwise never match a question about that topic.
+    """
+    title = (title or "").strip()
+    if not title or text.startswith(title):
+        return text
+    return f"{title}\n{text}"
+
+
 def lexical_query(text: str) -> str:
     return " ".join(tokenize(text))
 

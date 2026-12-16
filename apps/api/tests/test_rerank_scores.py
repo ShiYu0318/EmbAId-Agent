@@ -61,6 +61,24 @@ async def test_raw_logits_are_converted_to_probabilities(
     assert ranked[2].rerank_score == pytest.approx(0.0025, abs=1e-4)
 
 
+async def test_the_encoder_reads_each_passage_under_its_page_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[list[tuple[str, str]]] = []
+
+    class Recording(FakeEncoder):
+        def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
+            seen.append(pairs)
+            return super().predict(pairs)
+
+    monkeypatch.setattr(rerank_module, "_ENCODER_CACHE", {"model": Recording([0.5])})
+    await rerank_module.rerank(
+        "question", [chunk("c0")], RetrievalTrace(original_query="question"), model_name="model"
+    )
+
+    assert seen == [[("question", "Doc\ncontent of c0")]]
+
+
 def scored(chunk_id: str, rerank_score: float | None) -> RetrievedChunk:
     item = chunk(chunk_id)
     item.rerank_score = rerank_score
