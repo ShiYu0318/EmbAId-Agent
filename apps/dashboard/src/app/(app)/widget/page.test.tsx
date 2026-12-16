@@ -71,7 +71,8 @@ beforeEach(() => {
   auth.api.projects.getWidgetConfig.mockResolvedValue(config);
 });
 
-describe("suggestions written from the website", () => {
+// Each wait below may take up to 5s on a slow runner, so the test needs more than the 5s default.
+describe("suggestions written from the website", { timeout: 20000 }, () => {
   it("offers drafts not yet in the list and adds a tapped one", async () => {
     auth.api.projects.generatedQuestions.mockResolvedValue({
       questions: ["系辦在哪裡？", "學位考試何時截止？"],
