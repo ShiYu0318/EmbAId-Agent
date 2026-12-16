@@ -49,6 +49,7 @@ def macos_bootstrap_contract(test):
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = REPOSITORY_ROOT / "tools" / "setup_cli" / "setup.sh"
+LAUNCH_SCRIPT = REPOSITORY_ROOT / "tools" / "setup_cli" / "launch.sh"
 BOOTSTRAP_SCRIPT = REPOSITORY_ROOT / "tools" / "setup_cli" / "bootstrap.sh"
 BASE_PYTHON = Path(getattr(sys, "_base_executable", sys.executable))
 
@@ -68,6 +69,36 @@ def _process_group_exists(process_group_id: int) -> bool:
         # owns every process in the group, so no live member is left to signal.
         return False
     return True
+
+
+def _make_fake_curl_with_sentinel(base: Path) -> tuple[Path, Path]:
+    fake_dir = base / "fake curl; tools"
+    fake_dir.mkdir(parents=True, exist_ok=True)
+    fake_curl = fake_dir / "curl"
+    sentinel = base / "curl invocation sentinel"
+    fake_curl.write_text(
+        "#!/bin/sh\n"
+        f": > {shlex.quote(str(sentinel))}\n"
+        "exit 97\n",
+        encoding="utf-8",
+    )
+    fake_curl.chmod(0o755)
+    return fake_curl, sentinel
+
+
+def _install_fixture_curl_sentinel(root: Path, base: Path) -> Path:
+    fake_curl, sentinel = _make_fake_curl_with_sentinel(base)
+    bootstrap = root / "tools/setup_cli/bootstrap.sh"
+    source = bootstrap.read_text(encoding="utf-8")
+    original_curl = "/usr/bin/curl"
+    if source.count(original_curl) == 0:
+        raise AssertionError("Bootstrap curl substitution did not match")
+    quoted_fake_curl = shlex.quote(str(fake_curl))
+    patched_source = source.replace(original_curl, quoted_fake_curl)
+    if original_curl in patched_source or quoted_fake_curl not in patched_source:
+        raise AssertionError("Bootstrap curl substitution was not isolated")
+    bootstrap.write_text(patched_source, encoding="utf-8")
+    return sentinel
 
 
 def _owned_child_group(
@@ -822,6 +853,58 @@ class BootstrapScriptTests(unittest.TestCase):
             with self.subTest(option=option):
                 self.assertIn(option, result.stdout)
 
+    def test_public_launcher_wrapper_selects_fixed_target_without_side_effects(self):
+        with tempfile.TemporaryDirectory(prefix="launcher wrapper ") as temp:
+            root = Path(temp) / "repo"
+            self._make_repository(root)
+            wrapper = root / "tools/setup_cli/launch.sh"
+            result = subprocess.run(
+                ["/bin/bash", str(wrapper), "--no-browser", "--help"],
+                cwd=temp,
+                env={**os.environ, "EMBAID_BOOTSTRAP_TARGET": "wizard"},
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("--no-browser", result.stdout)
+            self.assertNotIn("--mode", result.stdout)
+            self.assertIn("Usage: bash tools/setup_cli/launch.sh", result.stdout)
+            self.assertNotIn(
+                "does not provide a public Launcher command", result.stdout
+            )
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
+    def test_launcher_dry_run_is_rejected_before_bootstrap_preparation(self):
+        with tempfile.TemporaryDirectory(prefix="launcher dry run ") as temp:
+            root = Path(temp) / "repo"
+            self._make_repository(root)
+            wrapper = root / "tools/setup_cli/launch.sh"
+            rejected = subprocess.run(
+                ["/bin/bash", str(wrapper), "--dry-run"],
+                cwd=temp,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            help_precedence = subprocess.run(
+                ["/bin/bash", str(wrapper), "--dry-run", "--help"],
+                cwd=temp,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(rejected.returncode, 2)
+            self.assertIn("--dry-run is only supported", rejected.stderr)
+            self.assertEqual(help_precedence.returncode, 0)
+            self.assertIn("--help", help_precedence.stdout)
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
     def test_public_setup_wrapper_anchors_repository_from_its_own_location(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap wrapper repo ") as temp:
             base = Path(temp)
@@ -842,10 +925,9 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             output = result.stdout + result.stderr
             self.assertEqual(result.returncode, 2, output)
-            self.assertTrue(
-                "Repository: Validated" in output
-                or "Repository: Structure checked" in output,
+            self.assertRegex(
                 output,
+                r"Repository: (?:Validated|Structure checked; full manifest validation pending Python availability)",
             )
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
@@ -966,7 +1048,8 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertEqual(launcher.returncode, 0, launcher.stdout + launcher.stderr)
             self.assertIn("--no-browser", launcher.stdout)
             self.assertNotIn("--mode", launcher.stdout)
-            self.assertIn("does not provide a public Launcher command", launcher.stdout)
+            self.assertIn("Usage: bash tools/setup_cli/launch.sh", launcher.stdout)
+            self.assertIn("不自動開啟 Dashboard", launcher.stdout)
             self.assertEqual(unknown.returncode, 2, unknown.stdout + unknown.stderr)
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
@@ -975,6 +1058,7 @@ class BootstrapScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="bootstrap launcher missing ") as temp:
             root = Path(temp) / "repo"
             self._make_repository(root)
+            (root / "tools/setup_cli/setup_cli/launcher.py").unlink()
             result = subprocess.run(
                 ["/bin/bash", str(root / "tools/setup_cli/bootstrap.sh"), "launcher"],
                 cwd=temp,
@@ -994,6 +1078,7 @@ class BootstrapScriptTests(unittest.TestCase):
             root = Path(temp) / "repo"
             self._make_repository(root)
             self._platform_script(root, "Linux", "x86_64")
+            sentinel = _install_fixture_curl_sentinel(root, Path(temp))
             result = subprocess.run(
                 [
                     "/bin/bash",
@@ -1011,9 +1096,48 @@ class BootstrapScriptTests(unittest.TestCase):
             output = result.stdout + result.stderr
             self.assertEqual(result.returncode, 2, output)
             self.assertIn("Interactive Launcher supports macOS Apple Silicon only", output)
-            self.assertNotIn("Downloading pinned uv", output)
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
+            self.assertFalse(sentinel.exists())
+
+    def test_public_launcher_rejects_linux_before_bootstrap_or_runtime(self):
+        with tempfile.TemporaryDirectory(prefix="public linux launcher ") as temp:
+            root = Path(temp) / "repo"
+            self._make_repository(root)
+            self._platform_script(root, "Linux", "x86_64")
+            sentinel = _install_fixture_curl_sentinel(root, Path(temp))
+            wrapper = root / "tools/setup_cli/launch.sh"
+            result = subprocess.run(
+                ["/bin/bash", str(wrapper), "--lang", "en"],
+                cwd=temp,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 2, output)
+            self.assertIn(
+                "Interactive Launcher supports macOS Apple Silicon only", output
+            )
+            self.assertNotIn("Starting the Launcher", output)
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+            self.assertFalse(sentinel.exists())
+
+    def test_fake_curl_positive_control_creates_sentinel(self):
+        with tempfile.TemporaryDirectory(prefix="fake curl positive control ") as temp:
+            fake_curl, sentinel = _make_fake_curl_with_sentinel(Path(temp))
+            result = subprocess.run(
+                [str(fake_curl)],
+                cwd=temp,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 97, result.stdout + result.stderr)
+            self.assertTrue(sentinel.is_file())
 
     def test_help_output_failure_does_not_return_success(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap help output ") as temporary:
@@ -4693,6 +4817,7 @@ class BootstrapScriptTests(unittest.TestCase):
         )
         fixture_setup = root / "tools/setup_cli/setup.sh"
         shutil.copy2(SCRIPT, fixture_setup)
+        shutil.copy2(LAUNCH_SCRIPT, root / "tools/setup_cli/launch.sh")
         shutil.copy2(BOOTSTRAP_SCRIPT, root / "tools/setup_cli/bootstrap.sh")
         (root / "package.json").write_text(
             '{\n  "name": "embaid-agent",\n  "private": true,\n'

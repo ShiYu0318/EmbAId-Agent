@@ -820,7 +820,7 @@ class WizardOrchestrator:
                     context,
                     preview,
                 )
-            if not _cleanup_allows_rediagnosis(result):
+            if not installation_cleanup_confirmed(result):
                 _safe_post_result_message(
                     self.interaction, "wizard.cleanup_requires_attention", language
                 )
@@ -907,6 +907,11 @@ def _safe_post_result_message(
 
 def _cleanup_allows_rediagnosis(result: InstallationResult) -> bool:
     """Do not offer a normal retry while this run may still own a service."""
+    return installation_cleanup_confirmed(result)
+
+
+def installation_cleanup_confirmed(result: InstallationResult) -> bool:
+    """Read-only shared policy for whether an installation left cleanup duties."""
     if {
         "executor.cleanup.incomplete",
         "executor.cleanup.resource_still_owned",
@@ -942,5 +947,6 @@ __all__ = [
     "WizardOrchestrator",
     "WizardOutcome",
     "bootstrap_readiness",
+    "installation_cleanup_confirmed",
     "repository_root",
 ]

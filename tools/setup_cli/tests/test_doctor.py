@@ -1937,6 +1937,12 @@ class DependencyTests(unittest.TestCase):
             with (
                 patch("setup_cli.deployments.local.run_command", side_effect=fake_run),
                 patch("setup_cli.deployments.local._find_python", return_value="python"),
+                # This test simulates Windows while running on the host OS.
+                # Keep Darwin's Apple Python shim probe out of the Windows fixture.
+                patch(
+                    "setup_cli.deployments.local._apple_python_shim_state",
+                    return_value="available",
+                ),
                 patch(
                     "setup_cli.deployments.local._api_dependencies",
                     return_value=CheckResult(

@@ -12,11 +12,13 @@ import signal
 import stat
 import subprocess
 import threading
+import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from setup_cli.core.http import validate_loopback_http_url
 from setup_cli.installation.context import ExecutionContext
 from setup_cli.runtime.models import (
     ProcessIdentityEvidence,
@@ -564,8 +566,23 @@ class MacOSRuntimeAdapter:
         return tuple(dict.fromkeys(active))
 
     def open_browser(self, endpoint: str) -> bool:
-        """Browser opening is deliberately left to the Launcher UI phase."""
-        return False
+        """Open only a numeric loopback HTTP endpoint supplied by the UI gate."""
+        safe, error = validate_loopback_http_url(endpoint)
+        if error is not None or safe is None:
+            return False
+        parsed = urlsplit(safe)
+        if (
+            parsed.scheme != "http"
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or parsed.port is None
+        ):
+            return False
+        try:
+            return bool(webbrowser.open(safe, new=2, autoraise=True))
+        except Exception:  # noqa: BLE001 - browser failures never affect Runtime
+            return False
 
     def _spawn_registered(
         self,

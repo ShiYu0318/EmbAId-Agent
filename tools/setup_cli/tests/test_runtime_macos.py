@@ -896,9 +896,18 @@ class RuntimeMacOSTests(unittest.TestCase):
             "runtime.cleanup_failed",
         )
 
-    def test_open_browser_is_explicitly_not_integrated(self):
+    def test_open_browser_only_accepts_loopback_http_endpoint(self):
         adapter = self._adapter()
-        self.assertFalse(adapter.open_browser("http://localhost:3000"))
+        with patch(
+            "setup_cli.runtime.macos.webbrowser.open", return_value=True
+        ) as open_browser:
+            self.assertTrue(adapter.open_browser("http://localhost:3000"))
+            open_browser.assert_called_once_with(
+                "http://127.0.0.1:3000", new=2, autoraise=True
+            )
+            self.assertFalse(adapter.open_browser("https://example.invalid/"))
+            self.assertFalse(adapter.open_browser("file:///tmp/dashboard"))
+            open_browser.assert_called_once()
         self.assertEqual(self.processes, [])
 
 

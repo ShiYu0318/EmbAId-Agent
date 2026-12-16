@@ -65,18 +65,21 @@ Bootstrap 支援 Apple Silicon macOS 與原生 Debian 12/13 或 Ubuntu 22.04/24.
 HELP
     else
         /bin/cat <<'HELP'
-EmbAId Agent Internal Launcher Bootstrap Target
+EmbAId Agent Interactive Launcher
 
-Usage: bash tools/setup_cli/bootstrap.sh launcher [OPTIONS]
+Usage: bash tools/setup_cli/launch.sh [OPTIONS]
 
-This is an internal handoff target. It does not provide a public Launcher command.
+Interactive local runtime launcher for macOS Apple Silicon.
 
 Options:
-  --lang en|zh-TW       Launcher language
-  --dry-run             Read-only preflight
-  --verbose             Show safe diagnostic details
-  --no-browser          Do not open a browser
-  --help                Show this help
+  --lang en|zh-TW       Interface language / 介面語言
+  --verbose             Show safe diagnostic identifiers / 顯示安全診斷識別字
+  --no-browser          Do not open Dashboard automatically / 不自動開啟 Dashboard
+  --help                Show this help / 顯示說明
+
+The Launcher supports macOS Apple Silicon only. Help does not prepare the
+CLI environment, change product settings, or start services.
+Launcher 僅支援 Apple Silicon macOS。顯示說明不會準備 CLI 環境、修改產品設定或啟動服務。
 HELP
     fi
 }
@@ -247,6 +250,8 @@ while [ "$#" -gt 0 ]; do
             shift 2
             ;;
         --dry-run)
+            [ "$BOOTSTRAP_TARGET" = "wizard" ] \
+                || fail 2 "--dry-run is only supported by the Setup Wizard." "--dry-run 僅支援 Setup Wizard。"
             [ "$SEEN_DRY_RUN" -eq 0 ] || fail 2 "Duplicate --dry-run option." "--dry-run 不可重複指定。"
             DRY_RUN=1
             FORWARDED_ARGS+=(--dry-run)
