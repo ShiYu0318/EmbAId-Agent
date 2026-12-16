@@ -197,3 +197,31 @@ async def test_factory_defaults_to_sqlite_backend_and_caches() -> None:
         assert get_search_backend() is first
     finally:
         set_search_backend(None)
+
+
+async def test_replace_same_local_id_keeps_other_project_searchable(backend):
+    await backend.upsert([chunk("shared", "a", "d", "apple", [1.0])])
+    await backend.upsert([chunk("shared", "b", "e", "banana", [1.0])])
+    await backend.upsert([chunk("shared", "a", "f", "pear", [1.0])])
+    assert not await backend.lexical_search("a", "apple", 1)
+    assert (await backend.lexical_search("b", "banana", 1))[0].document_id == "e"
+    assert (await backend.lexical_search("a", "pear", 1))[0].document_id == "f"
+
+
+async def test_id_map_after_reload_replacement_and_deletion(tmp_path):
+    backend = SqliteFaissBackend(tmp_path)
+    try:
+        await seed(backend)
+    finally:
+        await backend.aclose()
+    backend = SqliteFaissBackend(tmp_path)
+    try:
+        await backend.upsert([chunk("c1", "proj_a", "new", "new", [0.0, 0.0, 1.0])])
+        await backend.delete_document("proj_a", "doc_1")
+        hits = await backend.vector_search("proj_a", [0.0, 0.0, 1.0], 3)
+        assert [(h.chunk_id, h.document_id) for h in hits] == [("c1", "new")]
+        await backend.delete_project("proj_a")
+        await backend.upsert([chunk("fresh", "proj_a", "next", "new", [1.0])])
+        assert (await backend.vector_search("proj_a", [1.0], 1))[0].chunk_id == "fresh"
+    finally:
+        await backend.aclose()
