@@ -512,7 +512,8 @@ async def test_similar_followup_runs_retrieval_and_generation_again(
     assert [turn.type for turn in prompt[1:-1]] == ["human", "ai"]
     assert str(prompt[-1].content).endswith(
         "</user_question>\n\n"
-        "Answer only the latest question. Include only facts needed to answer it."
+        "Answer only the latest question. Include only facts needed to answer it. "
+        "Write your answer in English."
     )
 
 
@@ -852,6 +853,27 @@ def test_the_widget_name_is_part_of_the_persona(builder: str) -> None:
     )
 
     assert "Your name is 中央資工小幫手." in messages[0].content
+
+
+@pytest.mark.parametrize(
+    ("locale", "language"),
+    [("zh-TW", "Traditional Chinese (繁體中文)"), ("en", "English"), ("ja", "Japanese (日本語)")],
+)
+@pytest.mark.parametrize("builder", ["direct", "grounded"])
+def test_the_answer_language_is_repeated_after_the_question(
+    builder: str, locale: str, language: str
+) -> None:
+    from src.db.models import Project
+    from src.rag.prompt import build_direct_messages, build_messages
+
+    project = Project(system_prompt=None, default_locale="zh-TW", widget_config={})
+    messages = (
+        build_direct_messages(project, "畢業要修幾學分？", [], locale)
+        if builder == "direct"
+        else build_messages(project, [], "畢業要修幾學分？", [], locale)
+    )
+
+    assert str(messages[-1].content).endswith(f"Write your answer in {language}.")
 
 
 def test_a_project_without_a_widget_name_keeps_the_plain_persona() -> None:
