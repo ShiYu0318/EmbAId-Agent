@@ -21,6 +21,7 @@ from ..db.models import (
 )
 from ..db.session import session_scope
 from ..rag import starters
+from ..rag.text import with_title
 from ..search.base import IndexedChunk
 from ..security.api_keys import sign_payload
 from ..security.outbound import pinned_client
@@ -215,7 +216,8 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
                     enabled=get_settings().contextual_embedding_enabled,
                 )
                 vectors = await _embed(
-                    runtime.embeddings(ctx, project), embedding_inputs(chunks, contextual)
+                    runtime.embeddings(ctx, project),
+                    embedding_inputs(chunks, contextual, title or document.title),
                 )
                 if len(vectors) != len(chunks):
                     raise CrawlFailure(
@@ -314,7 +316,7 @@ async def _index_document(
                 chunk_id=row.id,
                 project_id=project.id,
                 document_id=document.id,
-                text=row.contextual_content or row.content,
+                text=with_title(document.title, row.contextual_content or row.content),
                 embedding=vector,
                 trust_score=row.trust_score,
                 metadata={"title": document.title, "url": document.url, "ordinal": row.ordinal},

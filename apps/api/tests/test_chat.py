@@ -512,7 +512,8 @@ async def test_similar_followup_runs_retrieval_and_generation_again(
     assert [turn.type for turn in prompt[1:-1]] == ["human", "ai"]
     assert str(prompt[-1].content).endswith(
         "</user_question>\n\n"
-        "Answer only the latest question. Include only facts needed to answer it."
+        "Answer only the latest question. Include only facts needed to answer it. "
+        "Write your answer in English."
     )
 
 
@@ -657,6 +658,65 @@ async def test_chinese_followups_are_rewritten_in_chinese(
 
     assert await rewrite_query(model, followup, history) == expected
     assert len(model.prompts) == 1
+
+
+@pytest.mark.parametrize(
+    ("question", "rewritten"),
+    [
+        # Follow-ups that drop their subject name no reference word but are short.
+        ("在哪間教室？", True),
+        ("申請資料要交給誰？", True),
+        ("他的實驗室在哪裡？", True),
+        ("Which room?", True),
+        # A full question stands on its own and is searched as asked.
+        ("博士班資格考的報名期限到什麼時候？", False),
+        ("Which room is the PhD qualifying exam held in?", False),
+    ],
+)
+def test_short_followups_without_reference_words_are_rewritten(
+    question: str, rewritten: bool
+) -> None:
+    from src.rag.rewrite import needs_rewrite
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="博士班資格考什麼時候考？")]
+
+    assert needs_rewrite(question, history) is rewritten
+    assert needs_rewrite(question, []) is False
+
+
+async def test_followup_echoed_back_keeps_the_previous_topic() -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="范國清教授是哪個實驗室的？")]
+    model = FakeChatModel(reply="他的實驗室在哪裡？")
+
+    assert (
+        await rewrite_query(model, "他的實驗室在哪裡？", history)
+        == "范國清教授是哪個實驗室的？ 他的實驗室在哪裡？"
+    )
+
+
+@pytest.mark.parametrize("question", ["資工系系辦幾點開門？", "Where is the department office?"])
+async def test_standalone_question_echoed_back_is_searched_alone(question: str) -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="Who is the current chair of the department?")]
+    model = FakeChatModel(reply=question)
+
+    assert await rewrite_query(model, question, history) == question
+
+
+async def test_short_followup_echoed_back_keeps_the_previous_topic() -> None:
+    from src.rag.rewrite import rewrite_query
+    from src.rag.types import ChatTurn
+
+    history = [ChatTurn(role="user", content="計算機概論在哪裡上課？")]
+    model = FakeChatModel(reply="幾點開始？")
+
+    assert await rewrite_query(model, "幾點開始？", history) == "計算機概論在哪裡上課？ 幾點開始？"
 
 
 async def test_unusable_rewrite_falls_back_to_the_last_standalone_question() -> None:
@@ -852,6 +912,29 @@ def test_the_widget_name_is_part_of_the_persona(builder: str) -> None:
     )
 
     assert "Your name is 中央資工小幫手." in messages[0].content
+    # Introducing itself in every answer pulled small models into English.
+    assert "do not open answers to questions with a self-introduction" in messages[0].content
+
+
+@pytest.mark.parametrize(
+    ("locale", "language"),
+    [("zh-TW", "Traditional Chinese (繁體中文)"), ("en", "English"), ("ja", "Japanese (日本語)")],
+)
+@pytest.mark.parametrize("builder", ["direct", "grounded"])
+def test_the_answer_language_is_repeated_after_the_question(
+    builder: str, locale: str, language: str
+) -> None:
+    from src.db.models import Project
+    from src.rag.prompt import build_direct_messages, build_messages
+
+    project = Project(system_prompt=None, default_locale="zh-TW", widget_config={})
+    messages = (
+        build_direct_messages(project, "畢業要修幾學分？", [], locale)
+        if builder == "direct"
+        else build_messages(project, [], "畢業要修幾學分？", [], locale)
+    )
+
+    assert str(messages[-1].content).endswith(f"Write your answer in {language}.")
 
 
 def test_a_project_without_a_widget_name_keeps_the_plain_persona() -> None:

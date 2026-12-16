@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Query, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -141,8 +141,9 @@ def _staleness_cutoff(project: Project) -> datetime:
 
 
 def _is_stale(document: Document, cutoff: datetime) -> bool:
+    # Never verified means it never finished indexing: pending or failed, not outdated.
     if document.last_verified_at is None:
-        return True
+        return False
     verified = document.last_verified_at
     if verified.tzinfo is None:
         verified = verified.replace(tzinfo=UTC)
@@ -238,9 +239,7 @@ async def list_documents(
     if stale_only:
         # Filter in the query, before paging: filtering a fetched page would hide stale
         # documents that sit beyond it and return short pages.
-        query = query.where(
-            or_(Document.last_verified_at.is_(None), Document.last_verified_at < cutoff)
-        )
+        query = query.where(Document.last_verified_at < cutoff)
 
     result = await session.execute(
         query.order_by(Document.created_at.desc()).limit(limit).offset(offset)
