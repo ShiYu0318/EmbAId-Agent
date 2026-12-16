@@ -70,7 +70,7 @@ jobs:
     # pgvector so the Postgres search tests run instead of being skipped
     services:
       postgres:
-        image: pgvector/pgvector:pg17
+        image: mirror.gcr.io/pgvector/pgvector:pg17
         env:
           POSTGRES_USER: embaid
           POSTGRES_PASSWORD: embaid
@@ -84,7 +84,7 @@ jobs:
           --health-retries 10
       # a real Redis so the shared rate limiter's script runs on a server, not only a fake
       redis:
-        image: redis:7-alpine
+        image: mirror.gcr.io/library/redis:7-alpine
         ports:
           - 6379:6379
         options: >-
