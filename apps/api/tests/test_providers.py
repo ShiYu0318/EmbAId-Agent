@@ -3,6 +3,7 @@ from httpx import AsyncClient
 
 from src.config import Settings
 from src.providers import registry
+from src.providers.embedding_tasks import with_task_prefixes
 from src.providers.registry import (
     CHAT_PROVIDERS,
     EMBEDDING_PROVIDERS,
@@ -11,6 +12,7 @@ from src.providers.registry import (
     build_embeddings,
     provider_status,
 )
+from tests.fakes import FakeEmbeddings
 
 
 @pytest.fixture
@@ -160,3 +162,28 @@ def test_claude_has_room_to_think_before_answering(monkeypatch: pytest.MonkeyPat
 def test_settings_strips_control_characters_from_api_keys() -> None:
     settings = Settings(gemini_api_key="\x16\x16\x16AIzaSyFakeTestKey123\x16")
     assert settings.gemini_api_key == "AIzaSyFakeTestKey123"
+
+
+async def test_nomic_embeddings_mark_queries_and_passages(settings: Settings) -> None:
+    seen: list[str] = []
+
+    class Recording(FakeEmbeddings):
+        async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+            seen.extend(texts)
+            return await super().aembed_documents(texts)
+
+        async def aembed_query(self, text: str) -> list[float]:
+            seen.append(text)
+            return await super().aembed_query(text)
+
+    embeddings = with_task_prefixes(Recording(), "nomic-embed-text:latest")
+    await embeddings.aembed_documents(["系辦在 E6-A202"])
+    await embeddings.aembed_query("系辦在哪？")
+
+    assert seen == ["search_document: 系辦在 E6-A202", "search_query: 系辦在哪？"]
+
+
+def test_models_without_task_prefixes_receive_raw_text() -> None:
+    inner = FakeEmbeddings()
+    assert with_task_prefixes(inner, "text-embedding-3-small") is inner
+    assert with_task_prefixes(inner, "bge-m3") is inner
