@@ -17,7 +17,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from src.config import strip_control_chars
+from src.config import DEFAULT_LOCAL_CHAT_MODEL, strip_control_chars
 
 API_ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,7 +43,7 @@ PRESETS: dict[str, Preset] = {
         "Ollama on this machine: free, nothing leaves your computer",
         {
             "DEFAULT_CHAT_PROVIDER": "ollama",
-            "DEFAULT_CHAT_MODEL": "llama3",
+            "DEFAULT_CHAT_MODEL": DEFAULT_LOCAL_CHAT_MODEL,
             **OLLAMA_EMBEDDINGS,
         },
     ),
@@ -51,7 +51,7 @@ PRESETS: dict[str, Preset] = {
         "Anthropic for answers, OpenAI for embeddings",
         {
             "DEFAULT_CHAT_PROVIDER": "anthropic",
-            "DEFAULT_CHAT_MODEL": "claude-sonnet-5",
+            "DEFAULT_CHAT_MODEL": "claude-sonnet-5-5",
             "DEFAULT_EMBEDDING_PROVIDER": "openai",
             "DEFAULT_EMBEDDING_MODEL": "text-embedding-3-small",
             "EMBEDDING_DIMENSIONS": "1536",
@@ -61,8 +61,8 @@ PRESETS: dict[str, Preset] = {
             ("OPENAI_API_KEY", "https://platform.openai.com/api-keys"),
         ],
         chat_model_choices=[
-            ("claude-sonnet-5", "Claude Sonnet 5 (default)"),
-            ("claude-sonnet-5-5", "Claude Sonnet 5.5, the newest Sonnet, same price"),
+            ("claude-sonnet-5-5", "Claude Sonnet 5.5 (default)"),
+            ("claude-sonnet-5", "Claude Sonnet 5"),
         ],
     ),
     "openai": Preset(

@@ -25,6 +25,7 @@ def test_ollama_preset_writes_a_working_local_setup(env_path: Path) -> None:
     settings = Settings(_env_file=env_path)
     assert len(settings.jwt_secret) == 64
     assert settings.default_chat_provider == "ollama"
+    assert settings.default_chat_model == "qwen3.5:4b"
     assert settings.default_embedding_model == "nomic-embed-text"
     assert settings.embedding_dimensions == 768
     assert settings.queue_enabled is False
@@ -45,7 +46,7 @@ def test_rerunning_keeps_the_secret_and_switches_models(env_path: Path) -> None:
 def test_interactive_run_stores_the_keys_it_asks_for(
     env_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    answers = iter(["2", "2"])  # Anthropic + OpenAI, then Claude Sonnet 5.5
+    answers = iter(["2", ""])  # Anthropic + OpenAI, then Claude Sonnet 5.5
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     keys = iter(["sk-ant-test", ""])  # skip the OpenAI key
     monkeypatch.setattr(setup.getpass, "getpass", lambda prompt="": next(keys))

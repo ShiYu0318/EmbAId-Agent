@@ -40,7 +40,7 @@ def expand(text):
 enc = tiktoken.get_encoding("o200k_base")
 for filename, cases in CASES.items():
     text = (ROOT / filename).read_text(encoding="utf-8")
-    chunks = chunk_text(text)
+    chunks = chunk_text(text, strategy="recursive")
     db = sqlite3.connect(":memory:")
     db.execute("CREATE VIRTUAL TABLE docs USING fts5(tokens)")
     db.executemany("INSERT INTO docs VALUES (?)", [(lexical_query(c),) for c in chunks])

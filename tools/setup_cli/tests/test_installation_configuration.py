@@ -760,7 +760,7 @@ class ConfigurationManagerTests(unittest.TestCase):
             result = authorized_call(manager, preview, action)
             self.assertTrue(result.success, result.error_code)
             text = env_path.read_text()
-            self.assertIn("DEFAULT_CHAT_MODEL=llama3", text)
+            self.assertIn("DEFAULT_CHAT_MODEL=qwen3.5:4b", text)
             secret = next(
                 line.split("=", 1)[1]
                 for line in text.splitlines()
@@ -844,7 +844,7 @@ class ConfigurationManagerTests(unittest.TestCase):
             self.assertTrue(path.is_file())
 
             changed = path.read_text().replace(
-                "DEFAULT_CHAT_MODEL=llama3", "DEFAULT_CHAT_MODEL=different-valid-model"
+                "DEFAULT_CHAT_MODEL=qwen3.5:4b", "DEFAULT_CHAT_MODEL=different-valid-model"
             )
             path.write_text(changed)
             verifier = next(
@@ -1628,7 +1628,7 @@ class ConfigurationManagerTests(unittest.TestCase):
                             "tool.python": "3.13.0",
                         }.get(check_id),
                         model_name=(
-                            "llama3:latest"
+                            "qwen3.5:4b"
                             if check_id == "ollama.chat_model"
                             else "nomic-embed-text:latest"
                             if check_id == "ollama.embedding_model"

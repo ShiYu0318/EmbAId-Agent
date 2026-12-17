@@ -162,7 +162,7 @@ if __name__ == "__main__":
     parser.add_argument("--negatives", action="store_true")
     parser.add_argument("--top-k", type=int, default=6)
     parser.add_argument("--min-score", type=float, default=0.0)
-    parser.add_argument("--strategy", choices=["adaptive", "recursive"], default="recursive")
+    parser.add_argument("--strategy", choices=["auto", "adaptive", "recursive"], default="recursive")
     for name in ("rerank", "compress", "retry", "search-only"):
         parser.add_argument("--" + name, action="store_true")
     asyncio.run(main(parser.parse_args()))

@@ -232,7 +232,7 @@ grant authorization. Bootstrap readiness is returned as typed evidence on its de
 does not add a Doctor Check ID. Plans include Widget build/verification and final Installation Ready verification,
 but do not claim Runtime Ready. The API and Dashboard services are optional and are never started.
 When the caller confirms effective configuration is absent, the planner's defaults are chat model
-`llama3`, embedding model `nomic-embed-text`, dimension `768` for that default embedding model, and
+`qwen3.5:4b`, embedding model `nomic-embed-text`, dimension `768` for that default embedding model, and
 Ollama URL `http://localhost:11434`. A custom embedding selection does not inherit the default
 dimension. Existing custom dimensions are retained; a dimension change needs an explicit target and
 individual confirmation. Unknown configuration is never treated as missing. Existing settings and
@@ -294,7 +294,7 @@ fields may be preserved without being rewritten. A candidate edit is rejected if
 changes any unmanaged effective value. This is intentionally narrower than full `python-dotenv`
 compatibility.
 
-API defaults in `apps/api/src/config.py` describe API behavior; Wizard defaults (`ollama`, `llama3`,
+API defaults in `apps/api/src/config.py` describe API behavior; Wizard defaults (`ollama`, `qwen3.5:4b`,
 `nomic-embed-text`, 768 dimensions, and the loopback Ollama URL) apply only when preparing an
 explicit new local Ollama profile. The manager does not treat API fallback providers as a user's
 choice. Effective precedence is process environment, `.env`, then API defaults. The manager keeps a
@@ -898,7 +898,7 @@ SKIPPED 上的 typed evidence 不會取代新鮮成功的驗證或建置。
 這些型別操作由 Executor 消費；Planner 本身不會執行操作或授予執行權限。Bootstrap 就緒狀態由專屬閘門以
 型別化證據回報，不會增加 Doctor Check ID。計畫包含 Widget 建置／驗證及
 Installation Ready 最終驗證，但不宣稱 Runtime Ready。API 與 Dashboard 屬選用服務，規劃階段不會啟動。
-呼叫端明確確認有效設定不存在時，預設聊天模型為 `llama3`、嵌入模型為 `nomic-embed-text`，該預設嵌入模型的
+呼叫端明確確認有效設定不存在時，預設聊天模型為 `qwen3.5:4b`、嵌入模型為 `nomic-embed-text`，該預設嵌入模型的
 預設維度為 `768`，Ollama URL 為 `http://localhost:11434`。自訂嵌入模型不會套用預設維度；既有自訂維度會保留。
 修改維度必須提供明確目標並要求個別確認。未知設定不會被視為缺失。既有設定及模型選擇須以結構化資訊傳入；
 除非另外明確選擇修改設定，否則會保留原值。
@@ -936,7 +936,7 @@ Executor 會在一般例外與 `KeyboardInterrupt` 後透過結構化清理嘗�
 格式錯誤、重複受管理欄位、受管理欄位插值與不支援的續行會阻擋修改。未受管理的多行值可保留但不重寫；若編輯改變
 未受管理欄位的插值結果，也會阻擋。這不是完整 `python-dotenv` 相容實作。
 
-`apps/api/src/config.py` 的 API 預設值描述 API 行為；Wizard 預設值（Ollama、`llama3`、`nomic-embed-text`、768 維及
+`apps/api/src/config.py` 的 API 預設值描述 API 行為；Wizard 預設值（Ollama、`qwen3.5:4b`、`nomic-embed-text`、768 維及
 loopback URL）只用於明確建立本機 Ollama profile，不會把 API fallback provider 當成使用者選擇。有效值優先順序為程序環境、
 `.env`、API 預設值。管理器保存私有程序環境快照；授權操作前環境若改變，會要求重新檢查。程序環境值不會複製進檔案，
 環境提供的 JWT 可滿足有效設定，但不會持久化。

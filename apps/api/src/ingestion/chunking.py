@@ -4,6 +4,8 @@ from typing import Literal
 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+ChunkStrategy = Literal["auto", "recursive", "adaptive"]
+
 CHUNK_SIZE = 800
 CHUNK_OVERLAP = 120
 MIN_CHUNK_CHARS = 12
@@ -47,14 +49,16 @@ def chunk_text(
     chunk_size: int = CHUNK_SIZE,
     chunk_overlap: int = CHUNK_OVERLAP,
     *,
-    strategy: Literal["recursive", "adaptive"] = "recursive",
+    strategy: ChunkStrategy = "auto",
 ) -> list[str]:
     if not text or not text.strip():
         return []
 
     splitter = build_splitter(chunk_size, chunk_overlap)
-    if strategy == "adaptive":
-        return _adaptive(text, splitter, chunk_size, chunk_overlap)
+    if strategy != "recursive":
+        sections = list(_sections(text))
+        if strategy == "adaptive" or any(heading for heading, _ in sections):
+            return _adaptive(sections, splitter, chunk_size, chunk_overlap)
     chunks = [chunk.strip() for chunk in splitter.split_text(text)]
     kept = [chunk for chunk in chunks if len(chunk) >= MIN_CHUNK_CHARS]
     if kept:
@@ -86,7 +90,7 @@ def _sections(text: str) -> Iterator[tuple[str, str]]:
 
 
 def _adaptive(
-    text: str,
+    sections: list[tuple[str, str]],
     splitter: RecursiveCharacterTextSplitter,
     size: int,
     overlap: int,
@@ -94,7 +98,7 @@ def _adaptive(
     # Pack adjacent small sections whole. Never discard a short final fact or identifier.
     chunks: list[str] = []
     pending = ""
-    for heading, section in _sections(text):
+    for heading, section in sections:
         if pending and len(pending) + len(section) > size:
             chunks.append(pending.strip())
             pending = ""

@@ -12,6 +12,9 @@ def strip_control_chars(value: str) -> str:
     ).strip()
 
 
+DEFAULT_LOCAL_CHAT_MODEL = "qwen3.5:4b"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
@@ -81,7 +84,7 @@ class Settings(BaseSettings):
         "vertex",
         "openai_compatible",
     ] = "anthropic"
-    default_chat_model: str = "claude-sonnet-5"
+    default_chat_model: str = "claude-sonnet-5-5"
     default_embedding_provider: Literal[
         "openai", "ollama", "gemini", "openai_compatible", "azure_openai", "bedrock", "vertex"
     ] = "openai"
@@ -111,8 +114,8 @@ class Settings(BaseSettings):
     adaptive_retrieval_enabled: bool = False
     max_retrieval_rounds: int = 2
     contextual_embedding_enabled: bool = True
-    context_compression_enabled: bool = False
-    chunk_strategy: Literal["recursive", "adaptive"] = "recursive"
+    context_compression_enabled: bool = True
+    chunk_strategy: Literal["auto", "recursive", "adaptive"] = "auto"
     # OCR for PDF pages without a text layer: a vision-capable chat model transcribes them.
     # Empty provider and model reuse the project's chat model. Needs the 'ocr' extra.
     ocr_enabled: bool = False

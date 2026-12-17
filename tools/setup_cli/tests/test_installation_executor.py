@@ -39,7 +39,7 @@ from setup_cli.installation.planner import (
 )
 
 ROOT = Path(__file__).resolve().parents[3]
-CHAT_MODEL = "llama3"
+CHAT_MODEL = "qwen3.5:4b"
 EMBED_MODEL = "nomic-embed-text"
 ENDPOINT = "http://localhost:11434"
 
