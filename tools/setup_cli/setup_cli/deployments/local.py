@@ -1450,8 +1450,22 @@ def run_diagnostics(
     py_min_match = re.search(r'requires-python\s*=\s*">=([0-9.]+)"', pyproject)
     python_min = py_min_match.group(1) if py_min_match else None
     operating_system = platform_info.get("operating_system")
+    selected_pnpm = selected_tools.get("pnpm")
+    pnpm_needs_node = local_pnpm_selected
+    if (
+        not pnpm_needs_node
+        and selected_pnpm is not None
+        and selected_pnpm.suffix.casefold() in {".js", ".cjs", ".mjs"}
+    ):
+        try:
+            from setup_cli.installation.context import is_pnpm_javascript_entrypoint
+
+            if is_pnpm_javascript_entrypoint(selected_pnpm):
+                pnpm_needs_node = True
+        except (OSError, ValueError):
+            local_pnpm_error = True
     pnpm_node = selected_tools.get("node")
-    if pnpm_node is None and local_pnpm_selected:
+    if pnpm_node is None and pnpm_needs_node:
         path_value = (
             next(
                 (value for key, value in environment.items() if key.lower() == "path"),
@@ -1468,7 +1482,7 @@ def run_diagnostics(
         try:
             from setup_cli.installation.context import is_pnpm_javascript_entrypoint
 
-            if not is_pnpm_javascript_entrypoint(selected_tools.get("pnpm")):
+            if not is_pnpm_javascript_entrypoint(selected_pnpm):
                 local_pnpm_error = True
         except (OSError, ValueError):
             local_pnpm_error = True
@@ -1491,8 +1505,8 @@ def run_diagnostics(
             exact=True,
             cwd=root,
             environment=environment,
-            executable=selected_tools.get("pnpm"),
-            node_executable=pnpm_node if local_pnpm_selected else None,
+            executable=selected_pnpm,
+            node_executable=pnpm_node if pnpm_needs_node else None,
         )
     )
     homebrew_check = (

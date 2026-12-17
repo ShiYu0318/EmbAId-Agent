@@ -1668,6 +1668,50 @@ class WindowsUiAndEndToEndTests(unittest.TestCase):
             self.assertFalse(bad_result.installation_ready)
             self.assertEqual(bad_result.exit_code, WizardExitCode.FAILED)
 
+    def test_doctor_runs_external_pnpm_js_handoff_via_node(self) -> None:
+        from setup_cli.core.commands import CommandResult
+        from setup_cli.deployments.local import run_diagnostics
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            _make_repo(root, env_bytes=VALID_ENV.encode("utf-8"))
+            external_dir = Path(tmp) / "roaming-npm"
+            node_exe = external_dir / "node.exe"
+            pnpm_js = external_dir / "node_modules" / "corepack" / "dist" / "pnpm.js"
+            pnpm_js.parent.mkdir(parents=True)
+            node_exe.write_bytes(b"MZ")
+            node_exe.chmod(0o700)
+            pnpm_js.write_text("#!/usr/bin/env node\nconsole.log('10.33.0');\n", encoding="utf-8")
+            pnpm_js.chmod(0o700)
+
+            context = ExecutionContext(root, node_path=node_exe, pnpm_path=pnpm_js)
+            captured_cmds: list[list[str]] = []
+
+            def fake_run(cmd, **_kwargs):
+                captured_cmds.append(list(cmd))
+                if len(cmd) >= 2 and str(pnpm_js) in cmd:
+                    return CommandResult(
+                        command=list(cmd), returncode=0, stdout="10.33.0\n", stderr=""
+                    )
+                return CommandResult(
+                    command=list(cmd),
+                    returncode=1,
+                    stdout="",
+                    stderr="",
+                    error="not_found",
+                )
+
+            with patch("setup_cli.deployments.local.run_command", side_effect=fake_run):
+                _plat, checks = run_diagnostics(
+                    root,
+                    platform_adapter=_StubWindowsPlatformAdapter(_windows_platform()),
+                    execution_context=context,
+                )
+            pnpm_check = next(c for c in checks if c.check_id == "tool.pnpm")
+            self.assertEqual(pnpm_check.status, Status.PASS, pnpm_check)
+            self.assertEqual(pnpm_check.detected_version, "10.33.0")
+            self.assertIn([str(node_exe), str(pnpm_js), "--version"], captured_cmds)
+
 
 if __name__ == "__main__":
     unittest.main()
