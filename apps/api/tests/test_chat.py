@@ -1148,3 +1148,32 @@ async def test_an_unanswered_followup_is_flagged_with_its_topic(
             )
         ).scalar_one()
     assert flagged.question_text == "What documents do I need to return an item?"
+
+
+async def test_rerank_reads_a_question_about_us_as_about_the_site(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,
+    stub_providers: FakeChatModel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.db.models import Document
+    from src.db.session import session_scope
+
+    project_id, raw_key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+    async with session_scope() as session:
+        for page in ("營業時間", "門市地址", "會員方案"):
+            session.add(Document(project_id=project_id, title=f"{page} - 光年書店"))
+    seen: list[str] = []
+
+    async def recording_rerank(query: str, chunks: list, trace: object, **_: object) -> list:
+        seen.append(query)
+        return chunks
+
+    monkeypatch.setattr(pipeline, "rerank", recording_rerank)
+
+    await authed_client.post(
+        "/v1/chat", json={"message": "你們的退貨政策是什麼？"}, headers={"X-API-Key": raw_key}
+    )
+
+    assert seen[0] == "你們的退貨政策是什麼？（光年書店）"
