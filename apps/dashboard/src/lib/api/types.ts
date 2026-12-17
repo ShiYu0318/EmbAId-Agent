@@ -384,6 +384,13 @@ export interface TracePayload {
   confidence_score: number | null;
   created_at: string;
   trace: RetrievalTrace;
+  /** The retrieved chunks that still exist, by id. */
+  chunks?: Record<string, TraceChunk>;
+}
+
+export interface TraceChunk {
+  document_title: string;
+  excerpt: string;
 }
 
 export interface KnowledgeGap {

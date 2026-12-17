@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { TraceViewer } from "@/components/trace-viewer";
 import { I18nProvider } from "@/lib/i18n";
-import type { RetrievalTrace } from "@/lib/api/types";
+import type { RetrievalTrace, TraceChunk } from "@/lib/api/types";
 
 const baseTrace: RetrievalTrace = {
   original_query: "退貨政策是什麼",
@@ -30,17 +30,26 @@ const baseTrace: RetrievalTrace = {
   timings_ms: { embed: 12.4, rerank: 30.1 },
 };
 
-function renderTrace(trace: RetrievalTrace) {
+function renderTrace(trace: RetrievalTrace, chunks: Record<string, TraceChunk> = {}) {
   // The assertions read the Traditional Chinese copy; pin it instead of following the browser.
   window.localStorage.setItem("embaid.locale", "zh-TW");
   return render(
     <I18nProvider>
-      <TraceViewer trace={trace} />
+      <TraceViewer trace={trace} chunks={chunks} />
     </I18nProvider>,
   );
 }
 
 describe("TraceViewer", () => {
+  it("names each passage by its page and opening words, keeping the id for unknown ones", () => {
+    renderTrace(baseTrace, { chunk_a: { document_title: "退貨說明", excerpt: "七天內可申請退貨。" } });
+    expect(screen.getAllByText("退貨說明").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("七天內可申請退貨。").length).toBeGreaterThan(0);
+    expect(screen.queryByText("chunk_a")).not.toBeInTheDocument();
+    // chunk_b was deleted by a later crawl: show what we have.
+    expect(screen.getByText("chunk_b")).toBeInTheDocument();
+  });
+
   it("renders the original and rewritten queries", () => {
     renderTrace(baseTrace);
     expect(screen.getByText("退貨政策是什麼")).toBeInTheDocument();

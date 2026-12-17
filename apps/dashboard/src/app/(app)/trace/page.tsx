@@ -61,7 +61,7 @@ function TraceBody({ messageId, projectId, query }: {
       {loading ? <LoadingBlock label={t("common.loading")} /> :
         error || !data || !hasRetrievalTrace(data.trace) ? (
           <StateBlock tone="error" title={t("trace.notAvailable")} text={error ? errorMessage(t, error) : undefined} />
-        ) : <TraceViewer trace={data.trace} />}
+        ) : <TraceViewer trace={data.trace} chunks={data.chunks} />}
     </>
   );
 }
