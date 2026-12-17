@@ -97,7 +97,7 @@ VALID_ENV = (
     "EMBEDDING_DIMENSIONS=768\r\n"
     "OLLAMA_BASE_URL=http://localhost:11434\r\n"
 )
-
+COMPLETE_ENV = VALID_ENV + "QUEUE_ENABLED=false\r\n"
 
 def _make_repo(root: Path, *, nvmrc: str = "22", env_bytes: bytes | None = None) -> None:
     for rel in (
@@ -950,7 +950,7 @@ class WindowsInstallerAdapterTests(unittest.TestCase):
                     adapter,
                     "_inspect_tool_for_action",
                     side_effect=lambda *_a, **_kw: next(inspect_calls),
-                ),
+                ) as inspect,
                 patch.object(adapter, "_resolve_tool", return_value=None),
             ):
                 res = adapter.execute(
@@ -964,6 +964,8 @@ class WindowsInstallerAdapterTests(unittest.TestCase):
             self.assertEqual(res.status, ActionStatus.SUCCESS, res.error_code)
             self.assertIsNotNone(res.context_update)
             self.assertEqual(res.context_update.executable, installed_cjs)
+            self.assertEqual(inspect.call_args.args[2], installed_cjs)
+            self.assertEqual(inspect.call_args.kwargs["timeout"], 15.0)
 
     def test_windows_repository_runtime_discovery(self) -> None:
         if os.name != "nt":
@@ -1538,7 +1540,7 @@ class WindowsUiAndEndToEndTests(unittest.TestCase):
     def test_executor_end_to_end_windows_ready_and_failure_never_reports_ready(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _make_repo(root, env_bytes=VALID_ENV.encode("utf-8"))
+            _make_repo(root, env_bytes=COMPLETE_ENV.encode("utf-8"))
             context = ExecutionContext(root)
             manager = ConfigurationManager(context, environ={})
             inspection = manager.inspect()
@@ -1560,16 +1562,28 @@ class WindowsUiAndEndToEndTests(unittest.TestCase):
                     embedding_model="nomic-embed-text",
                     embedding_dimension=768,
                     ollama_base_url="http://localhost:11434",
+                    queue_enabled=False,
                 )
             )
             assert preview.snapshot_id is not None
             config_ids = tuple(
                 a.action_id for a in planning.plan.actions if a.action_id.startswith("config.")
             )
+            expected_individual_action_ids = frozenset(
+                {"model.chat.download", "model.embedding.download"}
+            )
+            actual_individual_action_ids = frozenset(
+                action.action_id
+                for action in planning.plan.actions
+                if action.confirmation_type == ConfirmationType.INDIVIDUAL
+            )
+            self.assertEqual(
+                actual_individual_action_ids, expected_individual_action_ids
+            )
             auth = ExecutionAuthorization(
                 planning_fingerprint(planning, context),
                 True,
-                frozenset(),
+                expected_individual_action_ids,
                 frozenset((aid, preview.snapshot_id) for aid in config_ids),
             )
 
@@ -1613,7 +1627,7 @@ class WindowsUiAndEndToEndTests(unittest.TestCase):
                 patch.object(
                     adapter,
                     "_inspect_tool_for_action",
-                    side_effect=lambda cid, _tool, _exe, _ctx: CheckResult(
+                    side_effect=lambda cid, _tool, _exe, _ctx, **_kwargs: CheckResult(
                         cid, "tool", Status.PASS, "ok", required=True, detected_version="10.33.0"
                     ),
                 ),
@@ -1658,7 +1672,7 @@ class WindowsUiAndEndToEndTests(unittest.TestCase):
                 patch.object(
                     bad_adapter,
                     "_inspect_tool_for_action",
-                    side_effect=lambda cid, _tool, _exe, _ctx: CheckResult(
+                    side_effect=lambda cid, _tool, _exe, _ctx, **_kwargs: CheckResult(
                         cid, "tool", Status.PASS, "ok", required=True, detected_version="10.33.0"
                     ),
                 ),

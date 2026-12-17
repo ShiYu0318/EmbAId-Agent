@@ -80,6 +80,9 @@ class ConfigurationFacts:
     ollama_base_url: str | None = None
     chat_provider: str | None = None
     embedding_provider: str | None = None
+    queue_enabled: bool | None = None
+    queue_enabled_valid: bool | None = None
+    queue_enabled_present: bool | None = None
     configuration_sources: tuple[str, ...] = field(default=("unknown",), repr=False)
 
     def __post_init__(self) -> None:
@@ -114,6 +117,30 @@ class ConfigurationFacts:
             self.config_file_exists, bool
         ):
             raise TypeError("config_file_exists must be a boolean or None")
+        if self.queue_enabled is not None and not isinstance(self.queue_enabled, bool):
+            raise TypeError("queue_enabled must be a boolean or None")
+        if self.queue_enabled_valid is not None and not isinstance(
+            self.queue_enabled_valid, bool
+        ):
+            raise TypeError("queue_enabled_valid must be a boolean or None")
+        if self.queue_enabled_present is not None and not isinstance(
+            self.queue_enabled_present, bool
+        ):
+            raise TypeError("queue_enabled_present must be a boolean or None")
+        if self.queue_enabled is not None and self.queue_enabled_valid is False:
+            raise ValueError("invalid Queue evidence cannot contain a parsed value")
+        if self.queue_enabled_present is False and self.queue_enabled is not None:
+            raise ValueError("absent Queue setting cannot contain a value")
+        if (
+            self.queue_enabled_present is True
+            and self.queue_enabled_valid is True
+            and self.queue_enabled is None
+        ):
+            raise ValueError("valid Queue setting evidence requires a parsed value")
+        if self.queue_enabled_valid is False and self.queue_enabled_present is not True:
+            raise ValueError(
+                "invalid Queue setting evidence must be explicitly present"
+            )
         sources = tuple(self.configuration_sources)
         allowed_sources = {
             "process_environment",
@@ -568,6 +595,17 @@ def plan_installation(
                 "configuration_invalid",
                 "planner.configuration.invalid",
                 "config.required",
+            )
+        )
+    if (
+        config.queue_enabled_valid is False
+        and config.state != ConfigurationState.INVALID
+    ):
+        issues.append(
+            PlanIssue(
+                "queue_configuration_invalid",
+                "planner.configuration.invalid",
+                "config.env",
             )
         )
     if config.state == ConfigurationState.UNKNOWN:
@@ -1055,6 +1093,12 @@ def plan_installation(
         (options.configure_model_selection and selected_model_changed)
         or (options.embedding_change_confirmed and dimension_changed)
     )
+    queue_setting_missing = (
+        config.state == ConfigurationState.VALID_OLLAMA
+        and config.jwt_secret_validated is True
+        and config.queue_enabled is None
+        and config.queue_enabled_present is False
+    )
     if update_valid_ollama:
         embedding_model_changed = (
             options.selected_embedding_model is not None
@@ -1089,6 +1133,11 @@ def plan_installation(
             "jwt_action": "preserve",
             "embedding_dimension": str(target_dimension or ""),
         }
+        if config.queue_enabled_present is True or (
+            queue_setting_missing
+            and (options.mode == SetupMode.QUICK or options.configure_missing_settings)
+        ):
+            model_params["queue_enabled"] = "true" if config.queue_enabled else "false"
         model_backup = add(
             "config.models.backup",
             ActionType.BACKUP,
@@ -1110,6 +1159,54 @@ def plan_installation(
             deps=(model_config,),
         )
         config_actions = (model_config_verify,)
+    elif queue_setting_missing:
+        queue_repair_params = {
+            "chat_provider": config.chat_provider or "ollama",
+            "chat_model": config.chat_model or "",
+            "embedding_provider": config.embedding_provider or "ollama",
+            "embedding_model": config.embedding_model or "",
+            "embedding_dimension": str(config.embedding_dimension or ""),
+            "ollama_base_url": config.ollama_base_url or DEFAULT_OLLAMA_BASE_URL,
+            "jwt_action": "preserve",
+            "queue_enabled": ("true" if config.queue_enabled is True else "false"),
+        }
+        if options.mode == SetupMode.CUSTOM and not options.configure_missing_settings:
+            config_verification = add(
+                "config.verify",
+                ActionType.VERIFY,
+                ("config.env", "config.required", "config.provider"),
+            )
+            config_actions = (config_verification,)
+            issues.append(
+                PlanIssue(
+                    "configuration_choice_required",
+                    "planner.configuration.choice_required",
+                    "config.required",
+                )
+            )
+        else:
+            queue_backup = add(
+                "config.configure.backup",
+                ActionType.BACKUP,
+                ("config.env",),
+                confirm=ConfirmationType.INDIVIDUAL,
+            )
+            queue_configure = add(
+                "config.configure",
+                ActionType.CONFIGURE,
+                ("config.env", "config.required", "config.provider"),
+                deps=(queue_backup,),
+                confirm=ConfirmationType.INDIVIDUAL,
+                params=queue_repair_params,
+            )
+            config_actions = (
+                add(
+                    "config.configure.verify",
+                    ActionType.VERIFY,
+                    ("config.env", "config.required", "config.provider"),
+                    deps=(queue_configure,),
+                ),
+            )
     elif (
         config.state == ConfigurationState.VALID_OLLAMA
         and config.jwt_secret_validated is True
@@ -1123,6 +1220,8 @@ def plan_installation(
             "ollama_base_url": config.ollama_base_url or DEFAULT_OLLAMA_BASE_URL,
             "jwt_action": "preserve",
         }
+        if config.queue_enabled_present is True:
+            reuse_params["queue_enabled"] = "true" if config.queue_enabled else "false"
         config_actions = (
             add(
                 "config.reuse",
@@ -1139,6 +1238,9 @@ def plan_installation(
             "embedding_model": embed or DEFAULT_EMBEDDING_MODEL,
             "ollama_base_url": config.ollama_base_url or DEFAULT_OLLAMA_BASE_URL,
             "jwt_action": _jwt_action(config, options, issues),
+            # Preserve an explicit opt-in for deployments which require a
+            # Queue Worker. Only a missing value receives the local default.
+            "queue_enabled": "true" if config.queue_enabled is True else "false",
         }
         selected_dimension = options.selected_embedding_dimension
         dimension_choice_missing = (

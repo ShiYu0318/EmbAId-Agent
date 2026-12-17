@@ -23,6 +23,7 @@ from setup_cli.core.models import CheckResult, ProbeFailureReason, Status
 from setup_cli.deployments.local import (
     _api_dependencies,
     _api_venv_python,
+    _default_tool_version_probe_timeout_seconds,
     _find_python,
     _frontend_dependencies,
     _python_tool_check,
@@ -84,6 +85,8 @@ from setup_cli.installation.planner import ConfigurationState, PlanningResult
 from setup_cli.installation.requirements import read_repository_requirements
 from setup_cli.platforms.darwin import DarwinPlatformAdapter
 from setup_cli.providers.ollama import check_installation_in_context
+
+POST_INSTALL_VERSION_PROBE_TIMEOUT_SECONDS = 15.0
 
 
 class CommandRunner(Protocol):
@@ -1383,6 +1386,8 @@ class MacOSInstallerAdapter(InstallerAdapter):
             candidate_target.relative_to(prefix_target)
         except (OSError, ValueError):
             return _result(action, False, "installer.install_path_invalid")
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
         check = _inspect_tool(
             {
                 "node": "tool.node",
@@ -1393,7 +1398,10 @@ class MacOSInstallerAdapter(InstallerAdapter):
             tool,
             candidate,
             context,
+            timeout=POST_INSTALL_VERSION_PROBE_TIMEOUT_SECONDS,
         )
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
         if check.status != Status.PASS:
             diagnostic = (
                 _optional_post_install_diagnostic(
@@ -1465,7 +1473,11 @@ class MacOSInstallerAdapter(InstallerAdapter):
         tool: str | None,
         executable: Path | None,
         context: ExecutionContext,
+        *,
+        timeout: float | None = None,
     ) -> CheckResult:
+        if timeout is not None:
+            return _inspect_tool(check_id, tool, executable, context, timeout=timeout)
         return _inspect_tool(check_id, tool, executable, context)
 
     def _install_pnpm(
@@ -1567,12 +1579,22 @@ class MacOSInstallerAdapter(InstallerAdapter):
                 except (TypeError, ValueError):
                     pass
             return failed
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
         executable = self._pnpm_installed_executable(runtime)
         if not _secure_runtime_executable(
             root=context.repo_root, runtime=runtime, executable=executable
         ):
             return _result(action, False, "installer.runtime_path_unsafe")
-        check = self._inspect_tool_for_action("tool.pnpm", "pnpm", executable, context)
+        check = self._inspect_tool_for_action(
+            "tool.pnpm",
+            "pnpm",
+            executable,
+            context,
+            timeout=POST_INSTALL_VERSION_PROBE_TIMEOUT_SECONDS,
+        )
+        if cancellation.is_cancelled:
+            return _result(action, False, "installer.cancelled", cancelled=True)
         if check.status != Status.PASS:
             return _result(action, False, "installer.post_install_validation_failed")
         return _result(
@@ -1926,6 +1948,14 @@ def _widget_artifact_state(
         return False, None
 
 
+def inspect_widget_artifact(root: Path) -> tuple[bool, bool]:
+    """Return ``(safe_to_inspect, present_and_valid)`` for the built widget bundle."""
+    safe, identity = _widget_artifact_state(
+        root, root / "apps" / "widget" / "dist" / "widget.js"
+    )
+    return safe, identity is not None
+
+
 def _result(
     action: InstallAction,
     success: bool,
@@ -2175,8 +2205,11 @@ def _inspect_tool(
     tool: str | None,
     executable: Path | None,
     context: ExecutionContext,
+    *,
+    timeout: float | None = None,
 ) -> CheckResult:
     env = context.subprocess_environment()
+    probe_options = {} if timeout is None else {"timeout": timeout}
     if tool == "homebrew":
         return _tool(
             check_id,
@@ -2185,6 +2218,7 @@ def _inspect_tool(
             cwd=context.repo_root,
             environment=env,
             executable=executable,
+            **probe_options,
         )
     if executable is None:
         return _tool(
@@ -2194,6 +2228,7 @@ def _inspect_tool(
             cwd=context.repo_root,
             environment=env,
             executable=Path("/definitely/not/available"),
+            **probe_options,
         )
     if not executable.is_file() or not os.access(executable, os.X_OK):
         return CheckResult(
@@ -2223,6 +2258,7 @@ def _inspect_tool(
                 if executable == context.api_base_python_path
                 else None
             ),
+            timeout=timeout,
         )
     if tool == "pnpm":
         if context.node_path is None or not _is_pnpm_javascript_entrypoint(executable):
@@ -2239,6 +2275,7 @@ def _inspect_tool(
             cwd=context.repo_root,
             environment=env,
             executable=context.node_path,
+            **probe_options,
         )
     if tool == "node":
         minimum = _node_minimum(context.repo_root)
@@ -2252,8 +2289,18 @@ def _inspect_tool(
             cwd=context.repo_root,
             environment=env,
             executable=executable,
+            **probe_options,
         )
     if tool == "ollama":
+        if timeout is not None:
+            return check_installation_in_context(True, env, executable, timeout=timeout)
+        if os.name == "nt":
+            return check_installation_in_context(
+                True,
+                env,
+                executable,
+                timeout=_default_tool_version_probe_timeout_seconds(),
+            )
         return check_installation_in_context(True, env, executable)
     return _tool(
         check_id,
@@ -2262,6 +2309,7 @@ def _inspect_tool(
         cwd=context.repo_root,
         environment=env,
         executable=executable,
+        **probe_options,
     )
 
 

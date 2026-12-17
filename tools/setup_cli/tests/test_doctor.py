@@ -69,6 +69,59 @@ def _api_venv_layout(root: Path) -> tuple[Path, Path]:
 
 
 class VersionTests(unittest.TestCase):
+    def test_tool_probe_timeout_uses_platform_default_and_honors_explicit_value(self):
+        from setup_cli.deployments import local
+        from setup_cli.installation.context import ExecutionContext
+        from setup_cli.installation.macos import _inspect_tool
+
+        with patch("setup_cli.deployments.local.os.name", "nt"):
+            self.assertEqual(local._default_tool_version_probe_timeout_seconds(), 6.0)
+        with patch("setup_cli.deployments.local.os.name", "posix"):
+            self.assertEqual(local._default_tool_version_probe_timeout_seconds(), 3.0)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            context = ExecutionContext(root)
+            for default_timeout in (3.0, 6.0):
+                with self.subTest(default_timeout=default_timeout):
+                    with (
+                        patch(
+                            "setup_cli.deployments.local._default_tool_version_probe_timeout_seconds",
+                            return_value=default_timeout,
+                        ),
+                        patch(
+                            "setup_cli.deployments.local.run_command",
+                            return_value=CommandResult(
+                                "uv --version", 0, "uv 0.13.13\n"
+                            ),
+                        ) as run,
+                    ):
+                        _inspect_tool("tool.uv", "uv", Path(sys.executable), context)
+                    self.assertEqual(run.call_args.kwargs["timeout"], default_timeout)
+
+            for timeout in (3.0, 15.0):
+                with self.subTest(explicit_timeout=timeout):
+                    with (
+                        patch(
+                            "setup_cli.deployments.local._default_tool_version_probe_timeout_seconds",
+                            return_value=6.0,
+                        ),
+                        patch(
+                            "setup_cli.deployments.local.run_command",
+                            return_value=CommandResult(
+                                "uv --version", 0, "uv 0.13.13\n"
+                            ),
+                        ) as run,
+                    ):
+                        _inspect_tool(
+                            "tool.uv",
+                            "uv",
+                            Path(sys.executable),
+                            context,
+                            timeout=timeout,
+                        )
+                    self.assertEqual(run.call_args.kwargs["timeout"], timeout)
+
     @unittest.skipUnless(
         os.name == "posix",
         "simulates macOS /usr/bin and CommandLineTools POSIX path semantics",
@@ -1937,6 +1990,12 @@ class DependencyTests(unittest.TestCase):
             with (
                 patch("setup_cli.deployments.local.run_command", side_effect=fake_run),
                 patch("setup_cli.deployments.local._find_python", return_value="python"),
+                # This test simulates Windows while running on the host OS.
+                # Keep Darwin's Apple Python shim probe out of the Windows fixture.
+                patch(
+                    "setup_cli.deployments.local._apple_python_shim_state",
+                    return_value="available",
+                ),
                 patch(
                     "setup_cli.deployments.local._api_dependencies",
                     return_value=CheckResult(

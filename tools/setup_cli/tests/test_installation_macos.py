@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from setup_cli.core.commands import CommandResult
-from setup_cli.core.models import CheckResult, DoctorReport, Status
+from setup_cli.core.models import CheckResult, DoctorReport, ProbeFailureReason, Status
 from setup_cli.installation.command import InstallCommandResult
 from setup_cli.installation.context import (
     ExecutionContext,
@@ -52,6 +52,7 @@ class FakeCommandRunner:
         self.calls: list[tuple[Path, tuple[str, ...], Path]] = []
         self.extra_environments: list[dict[str, str] | None] = []
         self.prefix = prefix
+        self.prefix_output: str | None = None
 
     def run(self, executable, args, context, *, cwd, cancellation, **kwargs):
         self.calls.append((executable, args, cwd))
@@ -67,7 +68,8 @@ class FakeCommandRunner:
             python.write_text("synthetic", encoding="utf-8")
             python.chmod(0o700)
         if args[:1] == ("--prefix",) and self.prefix is not None:
-            return InstallCommandResult(0, f"{self.prefix}\n")
+            output = self.prefix_output or str(self.prefix)
+            return InstallCommandResult(0, f"{output}\n")
         if (
             args
             and args[0] == "install"
@@ -211,9 +213,7 @@ class MacOSInstallerTests(unittest.TestCase):
             with (
                 patch(
                     "setup_cli.installation.executor.platform",
-                    SimpleNamespace(
-                        system=lambda: "Darwin", machine=lambda: "arm64"
-                    ),
+                    SimpleNamespace(system=lambda: "Darwin", machine=lambda: "arm64"),
                 ),
                 patch(
                     "setup_cli.installation.macos.platform.system",
@@ -241,6 +241,112 @@ class MacOSInstallerTests(unittest.TestCase):
         (api / "pyproject.toml").write_text(
             '[project]\nrequires-python = ">=3.13"\n', encoding="utf-8"
         )
+
+    def test_post_install_node_probe_uses_isolated_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.write_requirements(root)
+            node = root / "node"
+            node.write_text("synthetic", encoding="utf-8")
+            node.chmod(0o700)
+            context = ExecutionContext(root)
+
+            for timeout in (3.0, 15.0):
+                with self.subTest(timeout=timeout):
+                    with (
+                        patch("setup_cli.deployments.local.os.name", "posix"),
+                        patch(
+                            "setup_cli.deployments.local.run_command",
+                            return_value=CommandResult(
+                                "node --version", 0, "v22.24.0\n"
+                            ),
+                        ) as run,
+                    ):
+                        check = _inspect_tool(
+                            "tool.node",
+                            "node",
+                            node,
+                            context,
+                            **({} if timeout == 3.0 else {"timeout": timeout}),
+                        )
+                    self.assertEqual(check.status, Status.PASS)
+                    self.assertEqual(run.call_args.args[0], [str(node), "--version"])
+                    self.assertEqual(run.call_args.kwargs["timeout"], timeout)
+
+    def test_post_install_node_timeout_fails_without_retry_or_context_update(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(
+            dir=Path.cwd() if os.name == "nt" else None
+        ) as temporary:
+            root = Path(temporary)
+            self.write_requirements(root)
+            (root / ".nvmrc").write_text("22\n", encoding="utf-8")
+            prefix = root / "brew-formula"
+            runner = FakeCommandRunner(prefix)
+            if os.name == "nt":
+                drive_root = Path.cwd().anchor
+                self.assertEqual(prefix.anchor.casefold(), drive_root.casefold())
+                runner.prefix_output = "/" + os.path.relpath(
+                    prefix, drive_root
+                ).replace(os.sep, "/")
+                self.assertEqual(Path(os.path.abspath(runner.prefix_output)), prefix)
+            adapter = MacOSInstallerAdapter(runner=runner)
+            planned = action(
+                "node.install",
+                ActionType.INSTALL,
+                required_version=">=20",
+                preferred_version="22",
+            )
+            timeout_check = CheckResult(
+                "tool.node",
+                "tool",
+                Status.ERROR,
+                "Could not inspect this tool.",
+                message_key="tool.execution_error",
+                probe_failure_reason=ProbeFailureReason.TIMEOUT,
+            )
+            with (
+                patch(
+                    "setup_cli.installation.macos._find_brew",
+                    return_value=Path("/fake/brew"),
+                ),
+                patch(
+                    "setup_cli.installation.macos._formula_prefix_valid",
+                    return_value=True,
+                ),
+                patch(
+                    "setup_cli.installation.macos._inspect_tool",
+                    side_effect=(
+                        CheckResult("tool.node", "tool", Status.FAIL, "missing"),
+                        CheckResult("tool.homebrew", "tool", Status.PASS, "ok"),
+                        timeout_check,
+                    ),
+                ) as inspect,
+            ):
+                result = adapter.execute(
+                    planned,
+                    ExecutionContext(root),
+                    cancellation=CancellationToken(),
+                    prior_results=(),
+                    owned_resources=(),
+                    register_owned_resource=lambda _handle: None,
+                )
+            self.assertEqual(result.status, ActionStatus.FAILED)
+            self.assertEqual(
+                result.error_code, "installer.post_install_validation_failed"
+            )
+            self.assertIsNone(result.context_update)
+            self.assertIsNotNone(result.post_install_diagnostic)
+            self.assertEqual(
+                result.post_install_diagnostic.failure_reason,
+                ProbeFailureReason.TIMEOUT,
+            )
+            self.assertEqual(runner.calls[0][1], ("install", "node@22"))
+            self.assertEqual(len(runner.calls), 2)
+            self.assertEqual(runner.calls[1][1], ("--prefix", "node@22"))
+            self.assertEqual(inspect.call_count, 3)
+            self.assertEqual(inspect.call_args.kwargs["timeout"], 15.0)
 
     @staticmethod
     def write_fake_node(root: Path, version: str = "10.33.0") -> Path:
@@ -469,6 +575,106 @@ class MacOSInstallerTests(unittest.TestCase):
                 str(result.context_update.executable).startswith(str(root / ".setup"))
             )
 
+    def test_pnpm_post_install_probe_honors_cancellation_and_extended_timeout(self):
+        for cancel_at in ("before_probe", "after_probe"):
+            with (
+                self.subTest(cancel_at=cancel_at),
+                tempfile.TemporaryDirectory() as temporary,
+            ):
+                root = Path(temporary)
+                self.write_requirements(root)
+                node = root / "bin" / "node"
+                node.parent.mkdir(parents=True)
+                node.write_text("synthetic node", encoding="utf-8")
+                node.chmod(0o700)
+                npm = node.parent / "npm"
+                npm.write_text("#!/usr/bin/env node\n", encoding="utf-8")
+                npm.chmod(0o700)
+                cancellation = CancellationToken()
+
+                class CancellingRunner(FakeCommandRunner):
+                    def run(
+                        self, executable, args, context, *, cwd, cancellation, **kwargs
+                    ):
+                        result = super().run(
+                            executable,
+                            args,
+                            context,
+                            cwd=cwd,
+                            cancellation=cancellation,
+                            **kwargs,
+                        )
+                        cancellation.cancel()
+                        return result
+
+                adapter = MacOSInstallerAdapter(
+                    runner=(
+                        CancellingRunner()
+                        if cancel_at == "before_probe"
+                        else FakeCommandRunner()
+                    )
+                )
+                inspected = CheckResult(
+                    "tool.pnpm", "tool", Status.PASS, "ok", detected_version="10.33.0"
+                )
+
+                def inspect_after_probe(
+                    *_args, _cancellation=cancellation, _inspected=inspected, **_kwargs
+                ):
+                    _cancellation.cancel()
+                    return _inspected
+
+                inspect_patch = patch.object(
+                    adapter,
+                    "_inspect_tool_for_action",
+                    side_effect=(
+                        inspect_after_probe
+                        if cancel_at == "after_probe"
+                        else AssertionError("post-install probe should not run")
+                    ),
+                )
+                with (
+                    patch.object(adapter, "_resolve_npm_cli", return_value=npm),
+                    patch(
+                        "setup_cli.installation.macos._create_npm_config_files",
+                        return_value=SimpleNamespace(
+                            userconfig=root / "user.npmrc",
+                            globalconfig=root / "global.npmrc",
+                            cleanup=lambda: True,
+                        ),
+                    ),
+                    patch(
+                        "setup_cli.installation.macos._secure_runtime_directory",
+                        return_value=True,
+                    ),
+                    patch(
+                        "setup_cli.installation.macos._npm_project_config_absent",
+                        return_value=True,
+                    ),
+                    patch(
+                        "setup_cli.installation.macos._secure_runtime_executable",
+                        return_value=True,
+                    ),
+                    inspect_patch as inspect,
+                ):
+                    result = adapter._install_pnpm(
+                        action(
+                            "pnpm.install",
+                            ActionType.INSTALL,
+                            required_version="==10.33.0",
+                        ),
+                        ExecutionContext(root, node_path=node),
+                        cancellation,
+                        None,
+                    )
+
+                self.assertEqual(result.error_code, "installer.cancelled")
+                self.assertEqual(result.status, ActionStatus.CANCELLED)
+                if cancel_at == "before_probe":
+                    inspect.assert_not_called()
+                else:
+                    self.assertEqual(inspect.call_args.kwargs["timeout"], 15.0)
+
     @unittest.skipUnless(
         os.name == "posix"
         and hasattr(os, "O_NOFOLLOW")
@@ -485,9 +691,9 @@ class MacOSInstallerTests(unittest.TestCase):
             adapter = MacOSInstallerAdapter(runner=runner)
             probes = []
 
-            def record_probe(*args):
-                checked = _inspect_tool(*args)
-                probes.append((args[:3], checked))
+            def record_probe(*args, **kwargs):
+                checked = _inspect_tool(*args, **kwargs)
+                probes.append((args[:3], kwargs, checked))
                 return checked
 
             planned = action(
@@ -519,8 +725,9 @@ class MacOSInstallerTests(unittest.TestCase):
             self.assertEqual(
                 result.status, ActionStatus.SUCCESS, (probes, runner.calls)
             )
+            self.assertEqual(probes[-1][1]["timeout"], 15.0)
             self.assertEqual(
-                [probe.status for _, probe in probes], [Status.FAIL, Status.PASS]
+                [probe.status for _, _, probe in probes], [Status.FAIL, Status.PASS]
             )
             self.assertEqual(
                 result.context_update.executable, discover_repository_pnpm(root)
@@ -625,7 +832,9 @@ class MacOSInstallerTests(unittest.TestCase):
                 ),
             ):
                 reused = MacOSInstallerAdapter(runner=runner).execute(
-                    action("pnpm.reuse", ActionType.REUSE, required_version="==10.33.0"),
+                    action(
+                        "pnpm.reuse", ActionType.REUSE, required_version="==10.33.0"
+                    ),
                     ExecutionContext(root, node_path=node),
                     cancellation=CancellationToken(),
                     prior_results=(),
@@ -1634,9 +1843,7 @@ class MacOSInstallerTests(unittest.TestCase):
             with (
                 patch(
                     "setup_cli.installation.executor.platform",
-                    SimpleNamespace(
-                        system=lambda: "Darwin", machine=lambda: "arm64"
-                    ),
+                    SimpleNamespace(system=lambda: "Darwin", machine=lambda: "arm64"),
                 ),
                 patch(
                     "setup_cli.installation.macos._find_executable",

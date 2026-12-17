@@ -15,6 +15,7 @@ _OLLAMA_VERSION_LABEL = re.compile(
     r"(?:[ \t]+is)?[ \t]*:?[ \t]*",
     flags=re.IGNORECASE,
 )
+DEFAULT_VERSION_PROBE_TIMEOUT_SECONDS = 3.0
 _OLLAMA_VERSION_VALUE = re.compile(
     r"v?(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2})",
     flags=re.IGNORECASE,
@@ -55,21 +56,25 @@ def check_installation_in_context(
     required: bool,
     environment: Mapping[str, str],
     executable: Path | None,
+    *,
+    timeout: float = DEFAULT_VERSION_PROBE_TIMEOUT_SECONDS,
 ) -> CheckResult:
     command = (
         [str(executable), "--version"]
         if executable is not None
         else ["ollama", "--version"]
     )
-    return _check_installation(command, required, environment)
+    return _check_installation(command, required, environment, timeout=timeout)
 
 
 def _check_installation(
     command: list[str],
     required: bool,
     environment: Mapping[str, str] | None = None,
+    *,
+    timeout: float = DEFAULT_VERSION_PROBE_TIMEOUT_SECONDS,
 ) -> CheckResult:
-    options = {"timeout": 3}
+    options = {"timeout": timeout}
     if environment is not None:
         options["env"] = environment
     result = run_command(command, **options)

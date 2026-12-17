@@ -342,13 +342,18 @@ class CancellationToken:
 
     def __init__(self) -> None:
         self._event = threading.Event()
+        self._signal_cancelled = False
 
     def cancel(self) -> None:
         self._event.set()
 
+    def cancel_from_signal(self) -> None:
+        """Record signal intent without acquiring Event's condition lock."""
+        self._signal_cancelled = True
+
     @property
     def is_cancelled(self) -> bool:
-        return self._event.is_set()
+        return self._signal_cancelled or self._event.is_set()
 
 
 class WizardExitCode(IntEnum):

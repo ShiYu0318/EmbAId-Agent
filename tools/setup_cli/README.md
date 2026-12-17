@@ -1,4 +1,4 @@
-# Environment Doctor / 環境診斷工具
+# Environment Doctor, Setup Wizard & Interactive Launcher / 環境診斷、安裝精靈與互動式 Launcher
 
 ## English
 
@@ -803,6 +803,150 @@ network downloads and live non-sandboxed Ollama model pulling, as well as Window
 tests (which require `SeCreateSymbolicLinkPrivilege` on non-elevated Windows accounts), remain to be
 confirmed on a clean Windows 10/11 machine and GitHub Actions `windows-latest`.
 
+### Phase 3 Interactive Launcher
+
+The Launcher is a foreground, interactive local profile for **macOS Apple Silicon (`arm64`) only**.
+It supports local Ollama for chat and embeddings, SQLite, FAISS, and inline jobs
+(`QUEUE_ENABLED=false`). It does not expand the Doctor or Wizard platform support, and it does not
+replace the manual local or Docker workflows.
+
+Run it from the repository root (the script also locates its repository when invoked by path):
+
+```sh
+bash tools/setup_cli/launch.sh
+bash tools/setup_cli/launch.sh --lang en
+bash tools/setup_cli/launch.sh --lang zh-TW
+bash tools/setup_cli/launch.sh --no-browser
+bash tools/setup_cli/launch.sh --lang en --no-browser
+bash tools/setup_cli/launch.sh --verbose
+bash tools/setup_cli/launch.sh --help
+```
+
+These are the Launcher options: `--lang en|zh-TW`, `--no-browser`, `--verbose`, and `--help`.
+Wizard-only `--mode` / `--dry-run` and Doctor-only `--format json` are not Launcher options.
+Help does not prepare the CLI environment, change product settings, start services, or open a
+browser. Normal Launcher use requires an interactive Terminal; non-TTY use returns an incomplete
+result rather than granting setup approval or leaving foreground services unmanaged.
+
+Bootstrap is shared by the Wizard and Launcher. It prepares the isolated CLI environment when
+needed, separately asks before required downloads or locked dependency sync, and hands off to the
+fixed allowlisted target. The CLI environment (`tools/setup_cli/.venv`) remains separate from the
+API environment (`apps/api/.venv`). Existing per-operation installation approvals, configuration
+preview, executable selection and path checks remain in force.
+
+The normal flow is:
+
+```text
+Bootstrap → Installation Readiness → approved Setup Wizard when required
+          → fresh context/readiness verification → Runtime Preflight
+          → Runtime Startup → Runtime Ready → interactive menu → cleanup
+```
+
+Bootstrap Ready means the CLI can run. Installation Ready means required installation artifacts
+and settings passed their checks; it does not mean product services are running. Missing required
+installation conditions can lead to an explicitly approved Wizard. UNVERIFIED conditions are
+handled by the Runtime Preflight policy; only its supported deferred Ollama verification path may
+proceed without a complete initial Ollama check. Diagnostic ERROR blocks automatic setup. After
+the Wizard, Launcher revalidates the effective `ExecutionContext` and installation state rather
+than reusing the old report. Runtime Ready is a fresh aggregate check of the supported services,
+model presence, embedding dimension and applicable health evidence. It is not a claim that chat
+inference, RAG, every product feature, or a production deployment has been accepted.
+
+The Launcher starts Ollama, Backend API and Dashboard in that order. Default ports are 11434,
+8000 and 3000; effective configuration and Preflight determine the approved loopback endpoints.
+The Launcher may reuse an external Ollama only after applicable protocol, model and dimension
+checks. It never stops or restarts external Ollama, and does not terminate an unknown process merely
+because it occupies a port. API and Dashboard external listeners are conflicts rather than takeover
+candidates.
+
+The localized menu provides **Open Dashboard**, **Check Service Status**, **Restart Services**, and
+**Stop and Exit**. Restart requires explicit confirmation, completes cleanup of previously owned
+services, and obtains fresh readiness and preflight evidence before creating a new generation.
+Foreground health inspection is bounded and periodic; an unhealthy service revokes Runtime Ready.
+There is no automatic repair or restart loop. Stop cleans up Launcher-owned resources in reverse
+dependency order. If process ownership or cleanup cannot be confirmed, the Launcher reports a
+cleanup failure instead of claiming success. It cannot guarantee cleanup of descendants that
+deliberately leave the managed process group.
+
+The Launcher does not support Windows, Linux or Intel macOS; cloud-provider, Docker or production
+service management; PostgreSQL or an external queue worker in this local profile; background
+daemons or cross-Terminal session management; general automatic repair, upgrades, uninstall or
+rollback; Agent Skills or a GUI Launcher. These limits do not remove the Windows Doctor profile or
+the existing manual and Docker deployment workflows.
+
+The Dashboard opens once after the first Runtime Ready by default. `--no-browser` suppresses that
+automatic opening but does not disable the menu action. A browser error does not invalidate an
+otherwise healthy runtime. Restart does not automatically open another browser window.
+
+Ctrl+C and SIGTERM request foreground cancellation; the Launcher then attempts bounded cleanup.
+EOF also enters the stop-and-exit path. Cleanup can be delayed by a synchronous bounded probe, and
+cleanup failure takes precedence over normal completion. The Python Launcher exit codes are:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Normal completion after cleanup |
+| 1 | Failure or unresolved cleanup |
+| 2 | Incomplete or unsupported conditions |
+| 130 | Cancellation |
+
+While Bash Bootstrap is still preparing the CLI, its signal contract is separate: SIGINT retains
+130 and SIGTERM retains 143. These Bootstrap preparation results should not be confused with the
+Python Launcher’s Runtime result.
+
+#### Launcher troubleshooting
+
+- **Homebrew or Command Line Tools missing:** prepare them yourself. Bootstrap does not install
+  Homebrew or Command Line Tools.
+- **Installation plan blocked or approval declined:** inspect the structured reason. Re-run a fresh
+  diagnosis and review a fresh plan before authorizing another attempt.
+- **Node.js post-install version probe timeout:** the general probe remains 3 seconds; the
+  post-install Node.js, pnpm, uv and Ollama probes use one bounded 15-second attempt. A timeout
+  does not retry the probe or installation. Synchronous probe cancellation may not be immediate;
+  a cancelled action does not hand off a successful context.
+- **Unsupported provider, database, search backend, queue or network profile:** use the documented
+  local Ollama profile or continue with the manual deployment workflow. Launcher does not rewrite
+  an existing deployment configuration.
+- **Port conflict:** identify the listener safely; Launcher does not kill it or change the port.
+- **Missing model or embedding dimension mismatch:** review the selected model and its actual
+  dimension through the approved setup flow. Launcher does not silently download a model or alter
+  the configured dimension.
+- **Startup or cleanup failure:** preserve the diagnostic and cleanup result. Do not kill by port or
+  process name, delete a database or settings file, or reinstall every tool as a first response.
+  Installation is not transactional and does not promise rollback.
+
+#### Phase 3 acceptance record
+
+**Physical Mac.** Recorded acceptance covered English and Traditional Chinese operation, Runtime
+startup and independent HTTP health checks, Restart, Stop and process-group cleanup, reuse and
+preservation of external Ollama, safe port-conflict blocking, and Ctrl+C, SIGTERM and EOF flows.
+Individual exit codes, every process-group inspection, and browser behavior were not all recorded
+as separate acceptance checks.
+
+**littleMac clean-environment VM.** The test host was a macOS 26.6.2 ARM64 VM with 8 GiB RAM and 4
+CPUs. At the beginning it had no Homebrew, uv, compatible Python, Node.js, pnpm or Ollama; Git,
+Command Line Tools and Homebrew were manually prepared prerequisites. Bootstrap prepared the CLI,
+and the Launcher entered the Wizard. The first Node.js post-install version probe timed out and
+blocked later work and Runtime startup. After fresh diagnosis, authorized reuse and setup completed
+with 23 SUCCESS, 2 SKIPPED and 0 FAILED; Installation Ready and temporary-service cleanup passed,
+then the Wizard handed control back to the Launcher and Runtime Ready. Independent HTTP checks
+passed for all three services. Restart removed the six recorded service PIDs and three PGIDs,
+created a new generation, and passed HTTP checks. The first Ready opened Safari; Restart did not
+open another window or tab, as confirmed by the user. Stop returned 0, with no observed service
+ports, six service processes, three process groups or Launcher process remaining.
+
+This littleMac installation was completed before A06 and after a failed first probe; it is not a
+one-pass clean-install acceptance of the final A06 version.
+
+**A06 targeted verification.** On the physical Mac, an isolated slow executable used the production
+probe path after the fix. The default probe returned ERROR/TIMEOUT after 3.01 seconds; the
+post-install probe passed after 4.12 seconds and reported version 22.24.0. This did not run a full
+Homebrew installation. The original first-run delay remains unexplained.
+
+**Automated A06 regression.** The final A06 code ran 878 tests: 874 passed, 4 Windows-specific
+tests skipped, 0 failed and 0 errors. Ruff lint, changed-file format check and `git diff --check`
+passed. These are local automated results; GitHub CI was not run on a pushed revision.
+
+
 ## 繁體中文
 
 ### 支援範圍與執行方式
@@ -1379,3 +1523,88 @@ Phase 2 準備安裝並驗證必要產物與設定，不會啟動 API、Dashboar
 `test_bootstrap_windows.py`）全數通過，其餘 `setup_cli` 測試無回歸。全新乾淨 Windows 10/11 機器上的
 實際外部網路下載與非沙盒 Ollama 模型拉取一次完成驗收，以及需 `SeCreateSymbolicLinkPrivilege` 的符號連結
 回歸測試，仍待於乾淨 Windows 實機與 GitHub Actions `windows-latest` CI 確認。
+
+### Phase 3 互動式 Launcher
+
+Launcher 是前景互動式本機 profile，**目前僅支援 macOS Apple Silicon（`arm64`）**。支援本機 Ollama 作為聊天與嵌入模型供應商，
+使用 SQLite、FAISS 與 inline jobs（`QUEUE_ENABLED=false`）。此支援範圍不會擴大 Doctor 或 Wizard 的平台支援，也不取代手動本機或 Docker 流程。
+
+可在 repository 根目錄執行（以腳本路徑呼叫時也會自行定位 repository）：
+
+```sh
+bash tools/setup_cli/launch.sh
+bash tools/setup_cli/launch.sh --lang en
+bash tools/setup_cli/launch.sh --lang zh-TW
+bash tools/setup_cli/launch.sh --no-browser
+bash tools/setup_cli/launch.sh --lang en --no-browser
+bash tools/setup_cli/launch.sh --verbose
+bash tools/setup_cli/launch.sh --help
+```
+
+Launcher 公開選項為 `--lang en|zh-TW`、`--no-browser`、`--verbose` 與 `--help`。Wizard 專用的 `--mode`／`--dry-run`，以及 Doctor 專用的
+`--format json` 都不是 Launcher 選項。Help 不會準備 CLI 環境、修改產品設定、啟動服務或開啟瀏覽器。一般 Launcher 操作需要互動式 Terminal；
+非 TTY 執行會回報未完成，不會視為使用者授權，也不會留下需前景管理的服務。
+
+Wizard 與 Launcher 共用 Bootstrap。必要時 Bootstrap 會準備隔離的 CLI 環境，並在所需下載或鎖定依賴同步前分別詢問授權，再交給固定 allowlist 目標。
+CLI 環境（`tools/setup_cli/.venv`）與 API 環境（`apps/api/.venv`）分離。原有逐項安裝授權、設定預覽、executable 選擇及路徑檢查仍然有效。
+
+一般流程如下：
+
+```text
+Bootstrap → Installation Readiness → 必要時經授權的 Setup Wizard
+          → 重新驗證有效 context／安裝狀態 → Runtime Preflight
+          → Runtime Startup → Runtime Ready → 互動選單 → 清理
+```
+
+Bootstrap Ready 代表 CLI 可執行。Installation Ready 代表必要安裝產物與設定通過檢查，不代表產品服務正在運行。缺少必要安裝條件時，可在明確同意後進入 Wizard；
+UNVERIFIED 條件依 Runtime Preflight 規則判定，只有支援的 Ollama deferred verification 路徑可在初始 Ollama 檢查未完成時繼續。診斷 ERROR 會阻擋自動安裝。
+Wizard 完成後，Launcher 會重新驗證有效 `ExecutionContext` 與安裝狀態，不沿用舊報告。Runtime Ready 是針對支援服務、模型存在性、Embedding Dimension 與適用健康證據的
+新鮮整體檢查；不代表聊天推論、RAG、所有產品功能或正式部署已驗收。
+
+服務依序為 Ollama、Backend API、Dashboard。預設連接埠為 11434、8000、3000；實際核准 loopback endpoint 依有效設定與 Preflight 決定。外部 Ollama 只有通過適用的
+protocol、模型及維度檢查後才能重用；Launcher 不會停止或重新啟動外部 Ollama，也不會只因程序佔用連接埠就終止未知程序。外部 API 與 Dashboard listener 會視為衝突，不會接管。
+
+在地化選單提供 **開啟 Dashboard**、**查看服務狀態**、**重新啟動服務**、**停止服務並離開**。Restart 需要明確確認，先清理舊有 Launcher 所擁有的服務，
+再取得新的 Readiness 與 Preflight 證據並建立新 generation。前景健康檢查有界且定期執行；必要服務不健康會撤銷 Runtime Ready。沒有自動修復或重啟迴圈。
+Stop 依反向依賴順序清理 Launcher 自行啟動的資源。無法確認程序所有權或清理結果時，會回報清理失敗，不宣稱已成功停止。刻意離開受管理程序群組的後代程序無法保證清理。
+
+Launcher 不支援 Windows、Linux 或 Intel macOS；不管理雲端供應商、Docker 或 production services；此本機 profile 不支援 PostgreSQL 或外部 queue worker；也不提供背景 daemon、跨 Terminal session 管理、一般自動修復、升級、解除安裝、rollback、Agent Skills 或 GUI Launcher。這些限制不會取消 Doctor 對 Windows 的診斷支援，也不影響既有手動與 Docker 部署流程。
+
+首次 Runtime Ready 後預設只開啟一次 Dashboard。`--no-browser` 會停用自動開啟，但不會關閉選單的手動操作。瀏覽器失敗不會使原本健康的 Runtime 失效；Restart 不會自動再開新視窗。
+
+Ctrl+C 與 SIGTERM 會提出前景取消要求，Launcher 隨後嘗試有界清理。EOF 也會進入停止並離開流程。同步且有界的探測可能延遲取消；清理失敗優先於正常完成。Python Launcher Exit Code：
+
+| Code | 意義 |
+| --- | --- |
+| 0 | 清理後正常完成 |
+| 1 | 失敗或清理責任未完成 |
+| 2 | 未完成或條件不支援 |
+| 130 | 取消 |
+
+Bash Bootstrap 尚在準備 CLI 時使用另一套訊號契約：SIGINT 保留 130，SIGTERM 保留 143。不要將 Bootstrap 準備階段結果與 Python Launcher 的 Runtime 結果混為一談。
+
+#### Launcher 疑難排解
+
+- **缺少 Homebrew 或 Command Line Tools：** 請自行準備；Bootstrap 不會安裝 Homebrew 或 Command Line Tools。
+- **安裝計畫受阻或授權遭拒：** 查看結構化原因。重新診斷並檢視新計畫後，才決定是否再次授權。
+- **Node.js 安裝後版本探測逾時：** 一般探測維持 3 秒；Node.js、pnpm、uv 與 Ollama 安裝後探測使用單次 15 秒上限。逾時不會重試探測或安裝。同步探測中的取消不保證立即生效；取消後不會交付成功的 context。
+- **供應商、資料庫、搜尋、佇列或網路設定不支援：** 使用文件所列的本機 Ollama profile，或改用手動部署流程。Launcher 不會改寫既有部署設定。
+- **連接埠衝突：** 安全確認 listener；Launcher 不會終止該程序或更換連接埠。
+- **模型缺少或 Embedding Dimension 不符：** 使用已核准的 Setup 流程檢查模型與實際維度。Launcher 不會靜默下載模型或修改設定維度。
+- **Startup 或清理失敗：** 保留診斷及清理結果。不要依連接埠／程序名稱 kill、刪除資料庫／設定檔，或一開始就重裝所有工具。安裝不是交易式操作，也不保證 rollback。
+
+#### Phase 3 驗收紀錄
+
+**實體 Mac。** 記錄的驗收涵蓋英文與繁體中文操作、Runtime 啟動與獨立 HTTP 健康檢查、Restart、Stop 與程序群組清理、重用並保留外部 Ollama、安全阻擋連接埠衝突，以及 Ctrl+C、SIGTERM、EOF 流程。
+個別 Exit Code、每一項程序群組檢查與瀏覽器行為，並非全部都有獨立紀錄。
+
+**littleMac 乾淨環境 VM。** 測試環境為 macOS 26.6.2 ARM64 VM、8 GiB RAM、4 CPU。初始沒有 Homebrew、uv、相容 Python、Node.js、pnpm 或 Ollama；Git、Command Line Tools 與 Homebrew 是人工準備的前置條件。
+Bootstrap 成功準備 CLI，Launcher 引導進入 Wizard。第一次 Node.js 安裝後版本探測逾時，後續操作與 Runtime Startup 因而受阻。重新診斷後，核准重用與安裝流程完成：23 SUCCESS、2 SKIPPED、0 FAILED；
+Installation Ready 與暫時服務清理成功，Wizard 隨後交還 Launcher 並達到 Runtime Ready。三項服務的獨立 HTTP 檢查通過。Restart 後記錄的六個服務 PID 與三個 PGID 均不存在，並建立新 generation、通過 HTTP 檢查。
+首次 Ready 開啟 Safari；依使用者確認，Restart 沒有再開新視窗或分頁。Stop exit code 0；未觀察到三個服務連接埠、六個服務程序、三個程序群組或 Launcher 殘留。
+
+littleMac 驗收發生於 A06 前且第一次探測失敗後；這不是最終 A06 版本從乾淨環境一次安裝成功的證據。
+
+**A06 定向驗證。** 修正後在實體 Mac 使用隔離慢速 executable 走過 production probe path。預設探測於 3.01 秒回報 ERROR／TIMEOUT；安裝後探測於 4.12 秒通過，回報版本 22.24.0。這不是完整 Homebrew 安裝。首次執行延遲的原始原因仍未查明。
+
+**A06 自動化回歸。** 最終 A06 程式版本執行 878 項：874 通過、4 項 Windows 專用測試略過、0 失敗、0 錯誤。Ruff lint、修改檔案 format check 與 `git diff --check` 通過。這些是本機自動化結果；尚未 Push 的版本沒有 GitHub CI 結果。

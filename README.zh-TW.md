@@ -58,6 +58,7 @@ commit 規範與 PR 流程；審查責任見 [MAINTAINERS.md](MAINTAINERS.md)，
 **跑起來**
 
 - [快速開始](#快速開始)
+  - [引導式本機啟動](#引導式本機啟動)
 - [建立你的第一個 Agent](#建立你的第一個-agent)
 - [設定](#設定)
 - [疑難排解](#疑難排解)
@@ -113,7 +114,7 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 | [Chrome 擴充功能](apps/extension) | 在任何網站上，根據目前頁面和同站最多 20 個爬取頁面提供訪客模式回答。 |
 | [SDK](packages/sdk-js) | `@embaid/sdk-js`，支援串流對話與管理操作的型別化用戶端。 |
 | [MCP 伺服器](tools/embaid_mcp) | 讓受信任的本機 MCP host 檢視專案，並在使用者核准後新增筆記或啟動爬取。 |
-| [環境檢查與安裝精靈](tools/setup_cli) | 檢查電腦環境，並在 macOS Apple Silicon 與 Debian、Ubuntu 上安裝本機部署。 |
+| [環境檢查、Bootstrap、安裝精靈與互動式 Launcher](tools/setup_cli) | Doctor 檢查 macOS Apple Silicon、Windows 10/11 x64 與受支援 Linux 部署環境。Bootstrap 與安裝精靈支援 macOS Apple Silicon、原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64，排除 WSL），以及原生 Windows 10/11 x64。Launcher 僅支援文件列出的 macOS Apple Silicon 本機設定。 |
 | [評估工具](tools) | 可重現的檢索、爬蟲、切塊、提示壓縮與回答品質實驗。 |
 | [官網](apps/landing) | 靜態行銷網站，有 WebGL 首屏，並以真正的 Widget 當現場示範。 |
 
@@ -603,24 +604,48 @@ flowchart LR
 
 | 方式 | 需要 | 適合 |
 | --- | --- | --- |
-| **引導式安裝** | macOS Apple Silicon，或 Debian 12/13、Ubuntu 22.04/24.04（x86_64） | 想讓腳本檢查電腦、補裝缺少的工具並寫好設定。 |
+| **引導式安裝** | macOS Apple Silicon；原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64，非 WSL）；原生 Windows 10/11 x64 | 想讓各平台專用腳本檢查電腦、補裝缺少的工具並寫好設定。 |
 | **A. 本機 + Ollama** | Python、Node、[Ollama](https://ollama.com) | 想免費使用，或資料絕對不能離開這台電腦。 |
 | **B. 本機 + 雲端模型** | Python、Node、模型供應商金鑰 | 想要最好的回答品質，可以接受依用量付費。 |
 | **C. Docker** | Docker 與 Compose | 想要正式環境的架構：Postgres、Redis 和獨立 worker。 |
 
 A 和 B 不需要資料庫伺服器、Redis 或 Docker：預設就是 SQLite、FAISS 和行程內的工作執行器。
 
+### 引導式本機啟動
+
+互動式 Launcher 是 **方式 A** 的引導選項，不是第四種部署架構。目前僅支援 **macOS Apple Silicon（`arm64`）**、本機 Ollama 聊天與嵌入模型、SQLite、FAISS、inline 背景工作（`QUEUE_ENABLED=false`）及互動式 Terminal。不支援 Windows、Linux、雲端模型或 Docker。
+
+```bash
+bash tools/setup_cli/launch.sh --lang en
+bash tools/setup_cli/launch.sh --lang zh-TW
+bash tools/setup_cli/launch.sh --lang en --no-browser
+```
+
+使用 `--verbose` 顯示額外診斷，使用 `--help` 查看 Launcher 選項。必要時 Bootstrap 會準備共用 CLI 環境，並在必要下載或依賴同步前詢問授權。Launcher 先檢查就緒狀態；若需要 Setup Wizard，會先詢問是否進入。Wizard 保留設定預覽與各項操作的個別授權；完成後 Launcher 會重新驗證有效 context 與就緒狀態，再啟動 Runtime。
+
+達到 **Runtime Ready** 後預設開啟 Dashboard，Launcher 會留在前景。互動選單可檢查服務狀態、重新啟動服務，或停止並離開。`--no-browser` 停用自動開啟瀏覽器，但仍可從選單手動開啟。清理只處理 Launcher 自行啟動的服務：通過驗證後可重用合格的外部 Ollama，但不會停止或重啟它；也不會依連接埠或程序名稱終止未知程序。生命週期、授權、疑難排解及驗收紀錄請見 [Setup CLI 指南](tools/setup_cli/README.md#phase-3-互動式-launcher)。原有方式 A／B 手動流程與 Docker 流程仍可使用。
+
 ### 引導式安裝
 
-[安裝精靈](tools/setup_cli/README.md)會在需要時下載固定版本、驗證過 checksum 的 `uv` 和 Python 3.13，安裝相依套件、
-產生設定檔，也可以幫你設定 Ollama。`--dry-run` 只顯示計畫，不做任何變更。
+[安裝精靈](tools/setup_cli/README.md)會在需要時下載固定版本、驗證過 checksum 的 `uv` 和 Python 3.13，安裝相依套件、產生設定檔，也可以幫你設定 Ollama。`--dry-run` 只顯示計畫，不做任何變更。
+
+在 macOS Apple Silicon 與受支援原生 Linux（Debian 12/13 或 Ubuntu 22.04/24.04 LTS、64 位元 x86_64、排除 WSL）上：
 
 ```bash
 bash tools/setup_cli/setup.sh --lang zh-TW --mode quick   # 或 --mode custom、--dry-run
 ```
 
-**環境檢查（Environment Doctor）**是唯讀的，也能在 Windows 10/11 上執行。它會做 17 項檢查（工具版本、API 的虛擬環境與相依套件、
-`apps/api/.env`、Ollama 等），以中文或英文、純文字或 JSON 回報：
+原生 Windows 10/11 x64 使用 Windows PowerShell 5.1+ 或 PowerShell 7+：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup_cli\setup.ps1 --lang zh-TW --mode quick
+# PowerShell 7+：
+pwsh -NoProfile -File tools\setup_cli\setup.ps1 --lang zh-TW --mode quick
+```
+
+Windows 安裝使用原生 PowerShell 入口，不需要 WSL；不支援 Windows Server 或 Windows on ARM。完整架構與平台限制請見 Setup CLI 指南。
+
+**環境檢查（Environment Doctor）**是唯讀的，支援 macOS Apple Silicon、受支援的原生 Linux 發行版與 Windows 10/11 x64。它會做 17 項檢查（工具版本、API 的虛擬環境與相依套件、`apps/api/.env`、Ollama 等），以中文或英文、純文字或 JSON 回報：
 
 ```bash
 uv run --project tools/setup_cli --no-sync python -B -m setup_cli.doctor --lang zh-TW
@@ -921,6 +946,9 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `expected N dimensions, not M` | `EMBEDDING_DIMENSIONS` 和模型不符。**設定**頁會顯示實際維度；修正後重新索引。 |
 | Ollama：connection refused | 啟動 Ollama（`ollama serve`）並檢查 `OLLAMA_BASE_URL`；從 Docker 連時主機是 `host.docker.internal`。 |
 | 新增網站時出現 `unsafe_url` | 網址指向這台機器或私有網路。改用公開位址，或在受信任的部署環境設定 `ALLOW_PRIVATE_NETWORK_TARGETS=true`。 |
+| Launcher 回報平台或部署方式不支援 | Launcher 僅支援文件列出的 macOS Apple Silicon 本機 Ollama 設定；其他方式請使用方式 A／B 手動流程或 Docker 指引。 |
+| Launcher 回報連接埠衝突或清理失敗 | 不要依連接埠或程序名稱任意終止程序。先查看結構化診斷並確認服務所有權，再決定是否重試或重新啟動。 |
+| Node.js 安裝後版本探測逾時 | Wizard 會進行一次有界的 15 秒安裝後探測。逾時不會自動重試探測或安裝；請查看診斷，重新診斷後再授權新的安裝嘗試。 |
 | 後台連不到 API，或出現 CORS 錯誤 | 把後台的來源加進 `CORS_ORIGINS`，並檢查 `NEXT_PUBLIC_API_URL`。 |
 | Widget 沒有出現在網站上 | 看瀏覽器主控台。`widget.js` 404：建置 Widget。`403`：把網站加進金鑰允許的來源。混合內容：API 改用 https。 |
 | 擴充功能說模型逾時或金鑰被拒 | 檢查訪客模式的模型設定和供應商金鑰；訊息來自串流的[錯誤代碼](#錯誤代碼)。 |
@@ -1355,7 +1383,7 @@ uv run arq src.tasks.worker.WorkerSettings
 
 `docker/docker-compose.yml` 會啟動 API、worker、後台、含 pgvector 的 Postgres 和 Redis，適合當單機部署的起點。
 請備份 `postgres_data` 和 `app_data` 兩個 volume，所有資料都在裡面。官網是靜態網站：設定 `LANDING_DASHBOARD_URL` 後建置，
-再把 `apps/landing/dist` 發布到任何靜態主機。部署筆記在 [docs/deploy](docs/deploy)。
+再把 `apps/landing/dist` 發布到任何靜態主機。部署指引請見[部署](#部署)。
 
 ---
 
@@ -1415,7 +1443,7 @@ EmbAId-Agent/
 ├── packages/
 │   └── sdk-js/                  @embaid/sdk-js
 ├── tools/
-│   ├── setup_cli/               環境檢查與安裝精靈
+│   ├── setup_cli/               環境診斷工具、安裝精靈與互動式 Launcher
 │   ├── embaid_mcp/              給本機 Agent 的 MCP 伺服器
 │   ├── dev.mjs                  `pnpm dev`：在同一個終端機跑 API 和後台
 │   └── *_eval, crawler_*, ncu_* 評估工具與記錄下來的結果

@@ -257,6 +257,36 @@ def _action_result(
 
 
 class WizardTests(unittest.TestCase):
+    def test_custom_mode_requires_explicit_choice_to_repair_missing_queue_setting(self):
+        from rich.console import Console
+
+        report = _synthetic_report()
+        facts = ConfigurationFacts(
+            state=ConfigurationState.VALID_OLLAMA,
+            chat_provider="ollama",
+            chat_model="llama3",
+            embedding_provider="ollama",
+            embedding_model="nomic-embed-text",
+            embedding_dimension=768,
+            jwt_secret_validated=True,
+            queue_enabled_present=False,
+        )
+        for consent, expected in ((False, False), (True, True)):
+            with self.subTest(consent=consent):
+                ui = RichWizardInteraction(Console(file=io.StringIO(), width=100))
+                with mock.patch.object(
+                    ui, "_confirm", side_effect=[consent, False, False, False]
+                ):
+                    options = ui.collect_options(
+                        SetupMode.CUSTOM,
+                        report,
+                        facts,
+                        widget_bundle_present=True,
+                        bootstrap_ready=True,
+                        language="en",
+                    )
+                self.assertIs(options.configure_missing_settings, expected)
+
     def setUp(self):
         # Wizard tests use an explicit macOS ARM64 target with controlled
         # adapters. The executor still has a separate real unsupported-host
@@ -333,7 +363,8 @@ class WizardTests(unittest.TestCase):
             "DEFAULT_EMBEDDING_PROVIDER=ollama\n"
             "DEFAULT_EMBEDDING_MODEL=nomic-embed-text\n"
             "EMBEDDING_DIMENSIONS=768\n"
-            "OLLAMA_BASE_URL=http://localhost:11434\n",
+            "OLLAMA_BASE_URL=http://localhost:11434\n"
+            "QUEUE_ENABLED=false\n",
             encoding="utf-8",
         )
         (root / "apps" / "widget" / "dist" / "widget.js").write_text(
@@ -1042,7 +1073,13 @@ class WizardTests(unittest.TestCase):
                     ),
                 )
                 self.assertFalse(planning.blocking_issues, planning.issues)
-                preview = manager.preview(_configuration_request(planning))
+                request = _configuration_request(planning)
+                self.assertIs(request.queue_enabled, False)
+                preview = manager.preview(request)
+                self.assertIn(
+                    "QUEUE_ENABLED=false",
+                    {f"{change.key}={change.value}" for change in preview.changes},
+                )
                 output = io.StringIO()
                 ui = RichWizardInteraction(
                     Console(file=output, width=width, record=True)
@@ -2645,9 +2682,7 @@ class WizardTests(unittest.TestCase):
                         message_key="platform.supported",
                     )
 
-            def diagnostics_for_supported_target(
-                selected_root, *, execution_context
-            ):
+            def diagnostics_for_supported_target(selected_root, *, execution_context):
                 return run_diagnostics(
                     selected_root,
                     platform_adapter=SyntheticDarwinPlatform(),

@@ -318,6 +318,9 @@ def _configuration_request(planning: PlanningResult) -> ConfigurationRequest:
     chat_model = params.get("chat_model") or target.get("chat_model")
     embedding_model = params.get("embedding_model") or target.get("embedding_model")
     endpoint = params.get("ollama_base_url") or target.get("ollama_base_url")
+    queue_text = params.get("queue_enabled")
+    if queue_text is not None and queue_text not in {"true", "false"}:
+        raise ValueError("configuration target is incomplete")
     if not chat_model or not embedding_model or not endpoint or dimension <= 0:
         raise ValueError("configuration target is incomplete")
     return ConfigurationRequest(
@@ -329,6 +332,7 @@ def _configuration_request(planning: PlanningResult) -> ConfigurationRequest:
         embedding_model=embedding_model,
         embedding_dimension=dimension,
         ollama_base_url=endpoint,
+        queue_enabled=None if queue_text is None else queue_text == "true",
         replace_invalid_jwt=params.get("jwt_action") == "replace",
     )
 
@@ -820,7 +824,7 @@ class WizardOrchestrator:
                     context,
                     preview,
                 )
-            if not _cleanup_allows_rediagnosis(result):
+            if not installation_cleanup_confirmed(result):
                 _safe_post_result_message(
                     self.interaction, "wizard.cleanup_requires_attention", language
                 )
@@ -907,6 +911,11 @@ def _safe_post_result_message(
 
 def _cleanup_allows_rediagnosis(result: InstallationResult) -> bool:
     """Do not offer a normal retry while this run may still own a service."""
+    return installation_cleanup_confirmed(result)
+
+
+def installation_cleanup_confirmed(result: InstallationResult) -> bool:
+    """Read-only shared policy for whether an installation left cleanup duties."""
     if {
         "executor.cleanup.incomplete",
         "executor.cleanup.resource_still_owned",
@@ -942,5 +951,6 @@ __all__ = [
     "WizardOrchestrator",
     "WizardOutcome",
     "bootstrap_readiness",
+    "installation_cleanup_confirmed",
     "repository_root",
 ]

@@ -60,6 +60,7 @@ responsibilities, [SECURITY.md](SECURITY.md) for private vulnerability reports, 
 **Run it**
 
 - [Getting started](#getting-started)
+  - [Guided local launch](#guided-local-launch)
 - [Your first agent](#your-first-agent)
 - [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
@@ -118,7 +119,7 @@ review and publish the missing answer.
 | [Chrome extension](apps/extension) | Guest answers on any website from the open page and up to 20 crawled pages of the same site. |
 | [SDK](packages/sdk-js) | `@embaid/sdk-js`, a typed client for chat streaming and management calls. |
 | [MCP server](tools/embaid_mcp) | Lets a trusted local MCP host inspect a project and, with approval, add notes or start crawls. |
-| [Environment Doctor and setup wizard](tools/setup_cli) | Checks a machine and installs a local deployment on macOS Apple Silicon and on Debian or Ubuntu. |
+| [Environment Doctor, Bootstrap, Setup Wizard, and Interactive Launcher](tools/setup_cli) | Doctor checks macOS Apple Silicon, Windows 10/11 x64, and supported Linux deployments. Bootstrap and the Wizard support macOS Apple Silicon, native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64, non-WSL), and native Windows 10/11 x64. The Launcher supports only the documented macOS Apple Silicon local profile. |
 | [Evaluation tools](tools) | Reproducible retrieval, crawler, chunking, prompt-compression and answer-quality experiments. |
 | [Landing page](apps/landing) | The static marketing site with a WebGL hero and the real widget as a live demo. |
 
@@ -672,7 +673,7 @@ Every path keeps documents, vectors and conversations on machines you control.
 
 | Path | You need | Choose it when |
 | --- | --- | --- |
-| **Guided setup** | macOS Apple Silicon, or Debian 12/13 or Ubuntu 22.04/24.04 (x86_64) | You want a script to check the machine, install what is missing and write the configuration. |
+| **Guided setup** | macOS Apple Silicon; native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64, non-WSL); native Windows 10/11 x64 | You want a platform-specific script to check the machine, install what is missing and write the configuration. |
 | **A. Local with Ollama** | Python, Node, [Ollama](https://ollama.com) | You want it free, or your data must never leave the machine. |
 | **B. Local with cloud models** | Python, Node, a model provider key | You want the best answer quality and are fine paying per use. |
 | **C. Docker** | Docker with Compose | You want the production shape: Postgres, Redis and a separate worker. |
@@ -680,19 +681,41 @@ Every path keeps documents, vectors and conversations on machines you control.
 Paths A and B need no database server, no Redis and no Docker: SQLite, FAISS and an in-process job
 runner are the defaults.
 
+### Guided local launch
+
+The Interactive Launcher is a guided option for **Path A**, not a fourth deployment architecture. It currently supports only **macOS Apple Silicon (`arm64`)** with a local Ollama deployment for chat and embeddings, SQLite, FAISS, inline jobs (`QUEUE_ENABLED=false`), and an interactive Terminal. It does not support Windows or Linux, cloud-model deployments, or Docker.
+
+```bash
+bash tools/setup_cli/launch.sh --lang en
+bash tools/setup_cli/launch.sh --lang zh-TW
+bash tools/setup_cli/launch.sh --lang en --no-browser
+```
+
+Use `--verbose` for additional diagnostics and `--help` to list Launcher options. Bootstrap prepares the shared CLI environment when needed and asks before required downloads or dependency synchronization. The Launcher checks readiness and asks before handing off to the Setup Wizard when required. The Wizard keeps its configuration preview and individual operation approvals; after setup, the Launcher revalidates the effective context and readiness before Runtime startup.
+
+After **Runtime Ready**, the Dashboard opens by default and the Launcher stays in the foreground. Its interactive menu can check service status, restart services, or stop and exit. `--no-browser` disables automatic browser opening while keeping the manual menu action available. Cleanup applies to Launcher-owned services only: an eligible external Ollama may be reused after verification, but is never stopped or restarted; unknown processes are not killed by port or name. See the [Setup CLI guide](tools/setup_cli/README.md#phase-3-interactive-launcher) for lifecycle, authorization, troubleshooting, and acceptance details. The existing manual Path A/B and Docker workflows remain available.
+
 ### Guided setup
 
-The [setup wizard](tools/setup_cli/README.md) bootstraps a pinned, checksum-verified `uv` and
-Python 3.13 when needed, installs dependencies, generates the configuration and can set up Ollama.
-`--dry-run` shows the plan without changing anything.
+The [setup wizard](tools/setup_cli/README.md) bootstraps a pinned, checksum-verified `uv` and Python 3.13 when needed, installs dependencies, generates the configuration and can set up Ollama. `--dry-run` shows the plan without changing anything.
+
+On macOS Apple Silicon and supported native Linux (Debian 12/13 or Ubuntu 22.04/24.04 LTS, 64-bit x86_64, excluding WSL):
 
 ```bash
 bash tools/setup_cli/setup.sh --lang en --mode quick      # or --mode custom, --dry-run
 ```
 
-The **Environment Doctor** is read-only and also runs on Windows 10/11. It runs 17 checks (tool
-versions, the API's virtual environment and dependencies, `apps/api/.env`, Ollama and more) and
-reports them in English or Chinese, as text or JSON:
+On native Windows 10/11 x64, use Windows PowerShell 5.1+ or PowerShell 7+:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup_cli\setup.ps1 --lang en --mode quick
+# PowerShell 7+:
+pwsh -NoProfile -File tools\setup_cli\setup.ps1 --lang en --mode quick
+```
+
+Windows setup uses the native PowerShell entry point; it does not require WSL and does not support Windows Server or Windows on ARM. The full guide documents architecture and platform limits.
+
+The **Environment Doctor** is read-only and runs on macOS Apple Silicon, supported native Linux distributions, and Windows 10/11 x64. It runs 17 checks (tool versions, the API's virtual environment and dependencies, `apps/api/.env`, Ollama and more) and reports them in English or Chinese, as text or JSON:
 
 ```bash
 uv run --project tools/setup_cli --no-sync python -B -m setup_cli.doctor --lang en
@@ -1023,6 +1046,9 @@ origin.
 | `expected N dimensions, not M` | `EMBEDDING_DIMENSIONS` does not match the model. **Settings** shows the real size; fix it and re-index. |
 | Ollama: connection refused | Start Ollama (`ollama serve`) and check `OLLAMA_BASE_URL`; from Docker the host is `host.docker.internal`. |
 | `unsafe_url` when adding a site | The address points at this machine or a private network. Use a public address, or set `ALLOW_PRIVATE_NETWORK_TARGETS=true` on a trusted deployment. |
+| Launcher reports an unsupported platform or deployment | The Launcher supports only the documented macOS Apple Silicon local Ollama profile. Use the manual Path A/B or Docker instructions for other profiles. |
+| Launcher reports a port conflict or cleanup failure | Do not kill a process by port or name. Check the structured diagnostic and confirm service ownership before retrying or restarting. |
+| Node.js post-install version probe times out | The Wizard uses one bounded 15-second post-install probe. A timeout does not retry the probe or installation automatically; review the diagnostic and start a fresh diagnosis before another authorized setup attempt. |
 | The dashboard cannot reach the API, or shows a CORS error | Add the dashboard's origin to `CORS_ORIGINS` and check `NEXT_PUBLIC_API_URL`. |
 | The widget does not appear on a site | Check the browser console. `widget.js` 404: build the widget. `403`: add the site to the key's allowed origins. Mixed content: serve the API over https. |
 | The extension says the model timed out or rejected its key | See the guest model settings and the provider's key; the message comes from the stream's [error code](#error-codes). |
@@ -1495,7 +1521,7 @@ uv run arq src.tasks.worker.WorkerSettings
 `docker/docker-compose.yml` brings up the API, worker, dashboard, Postgres with pgvector and Redis,
 and is a reasonable single-host starting point. Back up the `postgres_data` and `app_data` volumes;
 together they hold everything. The landing page is static: build it with `LANDING_DASHBOARD_URL` set
-and publish `apps/landing/dist` to any static host. Deployment notes live in [docs/deploy](docs/deploy).
+and publish `apps/landing/dist` to any static host. See [Deployment](#deployment) for deployment guidance.
 
 ---
 
@@ -1555,7 +1581,7 @@ EmbAId-Agent/
 ├── packages/
 │   └── sdk-js/                  @embaid/sdk-js
 ├── tools/
-│   ├── setup_cli/               Environment Doctor and setup wizard
+│   ├── setup_cli/               Environment Doctor, Setup Wizard, and Interactive Launcher
 │   ├── embaid_mcp/              MCP server for local agents
 │   ├── dev.mjs                  `pnpm dev`: API and dashboard in one terminal
 │   └── *_eval, crawler_*, ncu_* Evaluation tools and recorded results
