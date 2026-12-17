@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 from anyio import CancelScope
 from fastapi import APIRouter, Request
@@ -83,13 +84,34 @@ def _build_runtime(project: Project) -> pipeline.RagRuntime:
         raise ProviderUnavailable(str(exc)) from exc
 
 
+_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def is_dashboard_origin(origin: str, dashboard_url: str) -> bool:
+    """Whether a request comes from the dashboard, which may be opened as localhost or 127.0.0.1.
+
+    Testing in the dashboard must not count as the website going live.
+    """
+
+    def parts(url: str) -> tuple[str, str, int | None] | None:
+        try:
+            parsed = urlsplit(url.rstrip("/"))
+            port = parsed.port
+        except ValueError:
+            return None
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme, "localhost" if host in _LOOPBACK else host, port
+
+    found, wanted = parts(origin), parts(dashboard_url)
+    return found is not None and found == wanted and bool(found[1])
+
+
 def _channel(key_type: str, origin: str | None) -> str:
     """Separate dashboard testing, website widgets, and direct API calls."""
     if key_type == "sandbox" or not origin:
         return "api"
 
-    dashboard = get_settings().dashboard_url.rstrip("/")
-    if origin.rstrip("/") == dashboard:
+    if is_dashboard_origin(origin, get_settings().dashboard_url):
         return "dashboard"
     if key_type == "publishable" and "://" in origin:
         try:

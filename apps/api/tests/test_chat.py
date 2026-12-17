@@ -266,6 +266,23 @@ async def test_chat_classifies_dashboard_website_and_api_traffic(
         assert stored.is_sandbox == (key_type == "sandbox")
 
 
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        ("http://localhost:3001", True),
+        ("http://127.0.0.1:3001", True),
+        ("http://[::1]:3001", True),
+        ("http://127.0.0.1:4180", False),
+        ("https://localhost:3001", False),
+        ("https://www.csie.ncu.edu.tw", False),
+    ],
+)
+def test_the_dashboard_is_recognised_under_any_loopback_name(origin: str, expected: bool) -> None:
+    from src.api.routers.chat import is_dashboard_origin
+
+    assert is_dashboard_origin(origin, "http://localhost:3001/") is expected
+
+
 async def test_chat_persists_messages_and_trace(
     authed_client: AsyncClient, backend: FakeSearchBackend, stub_providers: FakeChatModel
 ) -> None:
