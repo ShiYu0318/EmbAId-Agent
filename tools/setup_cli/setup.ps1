@@ -162,10 +162,18 @@ function Get-FileSha256 {
     if (-not (Test-SafeRegularFile $Path)) {
         return $null
     }
+    $sha = $null
+    $stream = $null
     try {
-        return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $stream = [System.IO.File]::OpenRead($Path)
+        $hashBytes = $sha.ComputeHash($stream)
+        return ([System.BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant())
     } catch {
         return $null
+    } finally {
+        if ($null -ne $stream) { try { $stream.Dispose() } catch {} }
+        if ($null -ne $sha) { try { $sha.Dispose() } catch {} }
     }
 }
 

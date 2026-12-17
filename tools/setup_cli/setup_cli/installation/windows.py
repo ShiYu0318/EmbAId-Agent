@@ -1309,7 +1309,7 @@ def _extract_verified_node_zip(
                     if normalized in seen:
                         return None
                     seen.add(normalized)
-                dest = target_dir / Path(*normalized.split("/"))
+                dest = resolved_target / Path(*normalized.split("/"))
                 dest_resolved = Path(os.path.abspath(os.fspath(dest)))
                 try:
                     dest_resolved.relative_to(resolved_target)
@@ -1325,14 +1325,14 @@ def _extract_verified_node_zip(
                     if written is None:
                         return None
                     remaining -= written
-        extracted_root = target_dir / prefix
+        extracted_root = resolved_target / prefix
         if not extracted_root.is_dir() or _is_reparse_point(extracted_root.lstat()):
             return None
         node_bin = extracted_root / "node.exe"
         npm_cli = extracted_root / "node_modules" / "npm" / "bin" / "npm-cli.js"
         if not node_bin.is_file() or not npm_cli.is_file():
             return None
-        return extracted_root
+        return target_dir / prefix
     except (OSError, zipfile.BadZipFile, zipfile.LargeZipFile):
         return None
 
@@ -1364,7 +1364,7 @@ def _extract_verified_ollama_zip(
                     seen.add(normalized)
                     if normalized.casefold() == "ollama.exe":
                         has_ollama_exe = True
-                dest = target_dir / Path(*normalized.split("/"))
+                dest = resolved_target / Path(*normalized.split("/"))
                 dest_resolved = Path(os.path.abspath(os.fspath(dest)))
                 try:
                     dest_resolved.relative_to(resolved_target)
@@ -1382,7 +1382,7 @@ def _extract_verified_ollama_zip(
                     remaining -= written
         if not has_ollama_exe:
             return None
-        ollama_bin = target_dir / "ollama.exe"
+        ollama_bin = resolved_target / "ollama.exe"
         if not ollama_bin.is_file() or _is_reparse_point(ollama_bin.lstat()):
             return None
         return target_dir
