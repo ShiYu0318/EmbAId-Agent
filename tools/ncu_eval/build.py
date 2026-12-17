@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+from collections import defaultdict
 from contextlib import aclosing
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -86,11 +87,21 @@ async def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--audit", action="store_true", help="Keep all source labels and record missing or ambiguous evidence")
+    parser.add_argument("--remove-repeated-menus", action="store_true")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     sites = json.loads((root / "sites.json").read_text(encoding="utf-8"))
     gold = json.loads((root / "questions.json").read_text(encoding="utf-8"))
     pages = await collect(sites.values(), args.cache or args.output / ".html-cache")
+    if args.remove_repeated_menus:
+        groups = defaultdict(list)
+        for page in pages.values():
+            groups[web.origin_of(page.url)].append(page)
+        pages = {
+            page.url: page
+            for group in groups.values()
+            for page in web.drop_repeated_menus(group)
+        }
     export(args.output, sites, pages, gold, audit=args.audit)
 
 

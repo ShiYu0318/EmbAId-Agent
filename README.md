@@ -953,6 +953,7 @@ Current defaults live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `MAX_RETRIEVAL_ROUNDS` | 2 | Rounds per question with adaptive retrieval, counting the first; at most 3. |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | `true` | One locating sentence per chunk at index time: better retrieval, one model call per chunk. |
 | `CONTEXT_COMPRESSION_ENABLED` | `true` | Replace repeated source metadata in prompts with short references. |
+| `CRAWL_STRUCTURED_CONTENT` | `false` | Use Scrapling to preserve headings, lists and tables from web pages. Install `uv sync --extra scrapling` in the API and worker environments, then reindex website sources. |
 | `CHUNK_STRATEGY` | `auto` | Section-aware splitting for documents with headings, recursive otherwise; `recursive` or `adaptive` force one. |
 | `CRAWL_CONTENT_SELECTORS` | unset | JSON mapping exact hosts to content CSS selectors; needs the `scrapling` extra. |
 | `CRAWL_MAX_RESPONSE_BYTES` | 5000000 | Largest page or sitemap the crawler downloads. |

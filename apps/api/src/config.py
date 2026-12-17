@@ -150,7 +150,21 @@ class Settings(BaseSettings):
     # targets. Enable only when the knowledge base lives on a trusted intranet.
     allow_private_network_targets: bool = False
     crawl_max_response_bytes: int = 5_000_000
+    crawl_structured_content: bool = False
     crawl_content_selectors: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("crawl_structured_content")
+    @classmethod
+    def _validate_structured_content(cls, enabled: bool) -> bool:
+        if enabled:
+            try:
+                import markdownify  # noqa: F401
+                import scrapling  # noqa: F401
+            except ImportError as exc:
+                raise ValueError(
+                    "CRAWL_STRUCTURED_CONTENT requires uv sync --extra scrapling"
+                ) from exc
+        return enabled
 
     @field_validator("crawl_content_selectors")
     @classmethod

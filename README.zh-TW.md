@@ -855,6 +855,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `MAX_RETRIEVAL_ROUNDS` | 2 | 自適應檢索每個問題的輪數（含第一輪），最多 3。 |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | `true` | 建立索引時為每個段落加一句定位說明：檢索更好，每個段落多一次模型呼叫。 |
 | `CONTEXT_COMPRESSION_ENABLED` | `true` | 把提示詞裡重複的來源資訊換成簡短參照。 |
+| `CRAWL_STRUCTURED_CONTENT` | `false` | 用 Scrapling 保留網頁標題、列表與表格。請在 API 與 worker 環境安裝 `uv sync --extra scrapling`，再重新索引網站來源。 |
 | `CHUNK_STRATEGY` | `auto` | 有標題的文件依章節切，其餘遞迴切；`recursive` 或 `adaptive` 強制使用其中一種。 |
 | `CRAWL_CONTENT_SELECTORS` | 未設定 | 把精確主機名稱對應到內容 CSS 選擇器的 JSON；需要 `scrapling` extra。 |
 | `CRAWL_MAX_RESPONSE_BYTES` | 5000000 | 爬蟲下載的頁面或 sitemap 大小上限。 |
