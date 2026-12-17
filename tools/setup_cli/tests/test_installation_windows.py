@@ -1335,9 +1335,8 @@ class WindowsUiAndEndToEndTests(unittest.TestCase):
                 )
             self.assertEqual(start_res.status, ActionStatus.SUCCESS, start_res.error_code)
             self.assertEqual(len(owned_handles), 1)
-            if os.name == "nt":
-                self.assertNotIn("start_new_session", captured_kwargs)
-                self.assertIn("creationflags", captured_kwargs)
+            self.assertNotIn("start_new_session", captured_kwargs)
+            self.assertIn("creationflags", captured_kwargs)
 
             stop_action = InstallAction(
                 "ollama.service.stop_temp",
@@ -1354,14 +1353,40 @@ class WindowsUiAndEndToEndTests(unittest.TestCase):
             )
             from setup_cli.installation.models import OwnedResource
 
-            stop_res = adapter2.execute(
-                stop_action,
-                context,
-                cancellation=CancellationToken(),
-                prior_results=(),
-                owned_resources=(OwnedResource("ollama.service.start_temp", owned_handles[0]),),
-                register_owned_resource=lambda _h: None,
-            )
+            if os.name == "nt":
+                stop_res = adapter2.execute(
+                    stop_action,
+                    context,
+                    cancellation=CancellationToken(),
+                    prior_results=(),
+                    owned_resources=(
+                        OwnedResource("ollama.service.start_temp", owned_handles[0]),
+                    ),
+                    register_owned_resource=lambda _h: None,
+                )
+            else:
+                # On POSIX CI, real os.killpg cannot target synthetic PID 7777;
+                # verify the stop route passes the owned fake process and PID.
+                def fake_terminate(proc, pgid, **_kwargs):
+                    self.assertIs(proc, fake_proc)
+                    self.assertEqual(pgid, fake_proc.pid)
+                    proc.terminate()
+                    return True
+
+                with patch(
+                    "setup_cli.installation.command._terminate_process_group",
+                    side_effect=fake_terminate,
+                ):
+                    stop_res = adapter2.execute(
+                        stop_action,
+                        context,
+                        cancellation=CancellationToken(),
+                        prior_results=(),
+                        owned_resources=(
+                            OwnedResource("ollama.service.start_temp", owned_handles[0]),
+                        ),
+                        register_owned_resource=lambda _h: None,
+                    )
             self.assertEqual(stop_res.status, ActionStatus.SUCCESS, stop_res.error_code)
             self.assertTrue(fake_proc.terminated)
 
@@ -1566,6 +1591,7 @@ class WindowsUiAndEndToEndTests(unittest.TestCase):
             )
             fake_exe = root / "tool.exe"
             fake_exe.write_bytes(b"MZ")
+            fake_exe.chmod(0o700)
             with (
                 patch(
                     "setup_cli.installation.executor._runtime_platform_info",
