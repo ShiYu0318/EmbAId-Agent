@@ -348,6 +348,7 @@ async def crawl_site(
     allow_render: bool = True,
     on_progress: Callable[[int, int, str | None], Awaitable[None]] | None = None,
     on_step: Callable[[str], Awaitable[None]] | None = None,
+    on_excluded: Callable[[str], None] | None = None,
 ) -> list[FetchedPage]:
     if max_pages <= 0:
         return []
@@ -403,8 +404,10 @@ async def crawl_site(
         if not same_origin(start, page.url):
             if url != start:
                 # A link that redirects off the site (ad and news redirectors do) is not this
-                # site's content, even though its first address was.
-                truncated = True
+                # site's content, even though its first address was. Knowing that is complete
+                # information, not a gap in discovery, so the crawl still counts as whole.
+                if on_excluded is not None:
+                    on_excluded(url)
                 continue
             # The start page moved to its canonical host (apex to www): crawl that site instead.
             start = normalize_url(page.url)

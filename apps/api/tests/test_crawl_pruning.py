@@ -145,3 +145,56 @@ async def test_prune_only_after_complete_recrawl(
         assert await retained()
         await jobs.ingest_document({}, *pending[0])
         assert not await retained()
+
+
+class RedirectingWebsite(Website):
+    """A fake site whose fetcher reports where a redirect landed, like HttpPageFetcher."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.redirects: dict[str, str] = {}
+        self.last_url: str | None = None
+
+    async def fetch(self, url: str) -> str | None:
+        self.last_url = self.redirects.get(url, url)
+        return self.content.get(self.last_url)
+
+
+async def test_link_that_now_redirects_off_site_is_removed_even_when_capped(
+    authed_client: AsyncClient,
+) -> None:
+    backend = FakeSearchBackend()
+    web = RedirectingWebsite()
+    ad = ROOT + "/ad"
+    web.content = {
+        ROOT: article("Index", "/ad", "/more", "/extra"),
+        ad: article("Ad"),
+        ROOT + "/more": article("More"),
+        ROOT + "/extra": article("Extra"),
+    }
+    set_search_backend(backend)
+    runtime.set_overrides(page_fetcher=web, search_backend=backend, embeddings=FakeEmbeddings())
+    try:
+        project = (await authed_client.post("/v1/projects", json={"name": "Dept"})).json()["id"]
+        created = await authed_client.post(
+            f"/v1/projects/{project}/sources",
+            json={"type": "url_crawl", "config": {"url": ROOT, "delay": 0, "max_pages": 3}},
+        )
+        source = created.json()["id"]
+        listed = await authed_client.get(f"/v1/projects/{project}/documents")
+        titles = {doc["title"] for doc in listed.json()}
+        assert "Ad" in titles
+
+        # The department turns the link into an ad redirector that lands on a news portal.
+        web.redirects[ad] = "https://news.example.org/story"
+        web.content["https://news.example.org/story"] = article("Portal")
+        await authed_client.post(f"/v1/sources/{source}/reindex")
+
+        docs = (await authed_client.get(f"/v1/projects/{project}/documents")).json()
+        titles = {doc["title"] for doc in docs}
+        assert "Ad" not in titles and "Portal" not in titles
+        ad_id = {doc["url"]: doc["id"] for doc in docs}.get(ad)
+        assert ad_id is None
+    finally:
+        runtime.clear_overrides()
+        set_search_backend(None)
