@@ -24,8 +24,10 @@ commit 規範與 PR 流程；審查責任見 [MAINTAINERS.md](MAINTAINERS.md)，
 </div>
 
 <p align="center">
-  <img src=".github/assets/screenshots/hero-zh-TW.png" alt="EmbAId Agent 官網的星系首頁，展開的聊天視窗裡有提問、推理步驟與附出處的回答" width="880" />
+  <img src=".github/assets/screenshots/demo-zh-TW.gif" alt="EmbAId Agent 官網串流回答並附來源，顯示檢索步驟，再婉拒文件未涵蓋的提問。" width="880" />
 </p>
+
+<p align="center"><sub>以本機啟動的 EmbAId Agent 官網、API 和 Ollama 實際錄製。</sub></p>
 
 ---
 
@@ -124,16 +126,18 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 
 | | |
 | --- | --- |
-| ![官網首屏](.github/assets/screenshots/landing-hero.png) | ![官網介紹區](.github/assets/screenshots/landing-intro.png) |
-| **官網。** WebGL 粒子場依序變換形狀，講述產品故事。 | **一段 script。** 嵌入程式碼與 RAG 管線的各個階段。 |
-| ![後台總覽](.github/assets/screenshots/dashboard-overview.png) | ![附推理步驟的測試機器人](.github/assets/screenshots/dashboard-playground.png) |
-| **總覽。** 依專案實際狀態建議的下一步，以及附期間比較的 KPI。 | **測試機器人。** 上線前在後台角落的機器人提問，展開每個推理步驟。 |
-| ![附安裝驗證的嵌入設定](.github/assets/screenshots/dashboard-embed.png) | ![Agent 婉拒沒有證據的問題並記錄知識缺口](.github/assets/screenshots/widget-demo.png) |
-| **嵌入。** 金鑰、允許的網站、嵌入程式碼，以及自動安裝驗證。 | **在你的網站上。** Agent 根據你的文件回答、附上引用，文件沒涵蓋的就婉拒。 |
+| ![官網首屏](.github/assets/screenshots/landing-hero-zh-TW.webp) | ![官網介紹區](.github/assets/screenshots/landing-intro-zh-TW.webp) |
+| ![後台總覽](.github/assets/screenshots/dashboard-overview-zh-TW.webp) | ![後台測試助理](.github/assets/screenshots/dashboard-playground-zh-TW.webp) |
+| ![知識庫](.github/assets/screenshots/dashboard-knowledge-zh-TW.webp) | ![客製化工作室](.github/assets/screenshots/dashboard-studio-zh-TW.webp) |
+| ![對話歷史](.github/assets/screenshots/dashboard-conversations-zh-TW.webp) | ![數據分析](.github/assets/screenshots/dashboard-analytics-zh-TW.webp) |
 
 ---
 
 ## 產品導覽
+
+| | |
+| --- | --- |
+| ![EmbAId Agent 官網的附引用回答](.github/assets/screenshots/widget-answer-zh-TW.webp) | ![助理婉拒文件未涵蓋的提問](.github/assets/screenshots/widget-refusal-zh-TW.webp) |
 
 ### 訪客看到什麼
 
@@ -274,6 +278,8 @@ flowchart TB
 ---
 
 ## Agent 推理流程
+
+![詢問本機模型時的檢索軌跡](.github/assets/screenshots/dashboard-trace-zh-TW.webp)
 
 回答不是單次的模型呼叫。API 在檢索管線上執行一個有上限的 Agent 流程，並透過之後也用來傳送回答的同一條 SSE
 串流回報每個階段：
@@ -514,6 +520,8 @@ flowchart LR
 
 ## 知識缺口循環
 
+![知識缺口頁面顯示待處理的提問](.github/assets/screenshots/dashboard-gaps-zh-TW.webp)
+
 婉拒是修正的起點，不是死路。
 
 ```mermaid
@@ -537,6 +545,8 @@ flowchart LR
 ---
 
 ## 訪客模式
+
+![Chrome 擴充功能根據 EmbAId Agent 官網內容回答](.github/assets/screenshots/extension-guest-zh-TW.webp)
 
 訪客模式讓 Chrome 擴充功能能在沒有嵌入 EmbAId 的網站上運作。它根據訪客正在讀的內容回答，什麼都不留。
 
@@ -742,6 +752,8 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 
 ## 建立你的第一個 Agent
 
+![索引 EmbAId Agent 文件後的快速設定](.github/assets/screenshots/dashboard-setup-zh-TW.webp)
+
 從空資料庫到一個在網站上回答問題的 Agent。新專案會先開啟**快速設定**，依專案實際狀態逐步打勾。
 
 1. **建立帳號和專案。** 在 `http://localhost:3000` 註冊（有設定時也能用 Google 登入）並建立專案。角色範本會填好提示詞、招呼語和開場問題。
@@ -918,6 +930,8 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 ---
 
 ## 嵌入 Widget
+
+![嵌入設定與安裝驗證](.github/assets/screenshots/dashboard-embed-zh-TW.webp)
 
 後台的**嵌入**頁會產生這段程式碼，並自動填好你的金鑰：
 
