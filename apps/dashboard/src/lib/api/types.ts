@@ -30,6 +30,14 @@ export interface AuthUser {
   display_name: string | null;
   avatar_url: string | null;
   locale: string;
+  /** False for accounts created through Google that have not set a password. */
+  has_password?: boolean;
+}
+
+export interface Organization {
+  id: string;
+  name: string;
+  created_at: string;
 }
 
 export interface TokenResponse {
@@ -65,6 +73,11 @@ export interface Project {
   widget_config: WidgetConfig;
   confidence_threshold: number;
   staleness_days: number;
+  /** Retrieval overrides; null follows the server default in retrieval_defaults. */
+  retrieval_candidates?: number | null;
+  retrieval_top_k?: number | null;
+  rerank_min_score?: number | null;
+  retrieval_defaults?: { candidates: number; top_k: number; rerank_min_score: number };
   created_at: string;
 }
 
@@ -91,6 +104,15 @@ export interface ProjectUpdateBody {
   default_locale?: string;
   confidence_threshold?: number;
   staleness_days?: number;
+  retrieval_candidates?: number | null;
+  retrieval_top_k?: number | null;
+  rerank_min_score?: number | null;
+}
+
+/** Starter questions the API wrote from the crawled site, offered as drafts. */
+export interface GeneratedQuestions {
+  questions: string[];
+  generated_at: string | null;
 }
 
 export interface WidgetConfig {
@@ -102,6 +124,17 @@ export interface WidgetConfig {
   accent_color: string;
   theme: "light" | "dark" | "auto";
   position: "bottom-right" | "bottom-left" | "top-right" | "top-left";
+  /** null follows the light/dark theme. */
+  panel_background: string | null;
+  launcher_kind: "icon" | "emoji" | "mascot";
+  launcher_icon: "chat" | "sparkle" | "help" | "bot";
+  launcher_emoji: string;
+  /** null uses the accent colour. */
+  launcher_color: string | null;
+  mascot_url: string | null;
+  mascot_size: number;
+  window_width: number;
+  window_height: number;
 }
 
 export interface ProjectTemplate {
@@ -248,6 +281,7 @@ export interface ConversationMessage {
   refused?: boolean;
   /** Sum of the pipeline's stage timings for this answer. */
   duration_ms?: number | null;
+  thinking_ms?: number | null;
   created_at: string;
 }
 
@@ -350,6 +384,13 @@ export interface TracePayload {
   confidence_score: number | null;
   created_at: string;
   trace: RetrievalTrace;
+  /** The retrieved chunks that still exist, by id. */
+  chunks?: Record<string, TraceChunk>;
+}
+
+export interface TraceChunk {
+  document_title: string;
+  excerpt: string;
 }
 
 export interface KnowledgeGap {

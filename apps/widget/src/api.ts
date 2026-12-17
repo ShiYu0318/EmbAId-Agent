@@ -11,7 +11,35 @@ export const DEFAULT_CONFIG: WidgetConfig = {
   botAvatarUrl: null,
   theme: "auto",
   locale: "zh-TW",
+  panelBackground: null,
+  launcher: { kind: "icon", icon: "chat", emoji: "", color: null, mascotUrl: null, mascotSize: 120 },
+  windowSize: { width: 400, height: 640 },
 };
+
+const LAUNCHER_KINDS = new Set(["icon", "emoji", "mascot"]);
+const LAUNCHER_ICONS = new Set(["chat", "sparkle", "help", "bot"]);
+const text = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+const size = (value: unknown, fallback: number): number =>
+  typeof value === "number" && Number.isFinite(value) ? value : fallback;
+
+function normalizeLauncher(raw: unknown): WidgetConfig["launcher"] {
+  const base = DEFAULT_CONFIG.launcher;
+  if (!raw || typeof raw !== "object") return { ...base };
+  const r = raw as Record<string, unknown>;
+  const launcher = {
+    kind: LAUNCHER_KINDS.has(String(r.kind)) ? (r.kind as WidgetConfig["launcher"]["kind"]) : base.kind,
+    icon: LAUNCHER_ICONS.has(String(r.icon)) ? (r.icon as WidgetConfig["launcher"]["icon"]) : base.icon,
+    emoji: text(r.emoji) ?? "",
+    color: text(r.color),
+    mascotUrl: text(r.mascot_url),
+    mascotSize: size(r.mascot_size, base.mascotSize),
+  };
+  // A launcher missing what it needs falls back to the plain icon rather than an empty button.
+  if ((launcher.kind === "emoji" && !launcher.emoji) || (launcher.kind === "mascot" && !launcher.mascotUrl)) {
+    launcher.kind = "icon";
+  }
+  return launcher;
+}
 
 export type { StreamHandlers } from "./types";
 
@@ -29,6 +57,13 @@ function normalizeConfig(raw: Record<string, unknown>): WidgetConfig {
   if (typeof raw.bot_avatar_url === "string") config.botAvatarUrl = raw.bot_avatar_url;
   if (typeof raw.theme === "string") config.theme = raw.theme as WidgetConfig["theme"];
   if (typeof raw.locale === "string") config.locale = raw.locale as WidgetConfig["locale"];
+  config.panelBackground = text(raw.panel_background);
+  config.launcher = normalizeLauncher(raw.launcher);
+  const windowSize = (raw.window_size ?? {}) as Record<string, unknown>;
+  config.windowSize = {
+    width: size(windowSize.width, DEFAULT_CONFIG.windowSize.width),
+    height: size(windowSize.height, DEFAULT_CONFIG.windowSize.height),
+  };
   return config;
 }
 
@@ -131,6 +166,9 @@ export class ApiClient {
       } else if (event === "quick_replies") {
         const items = (payload as { items?: unknown }).items;
         if (Array.isArray(items)) handlers.onQuickReplies?.(items.map(String).filter(Boolean));
+      } else if (event === "follow_ups") {
+        const items = (payload as { items?: unknown }).items;
+        if (Array.isArray(items)) handlers.onFollowUps?.(items.map(String).filter(Boolean));
       } else if (event === "done") {
         const record = (payload ?? {}) as Record<string, unknown>;
         handlers.onDone?.({

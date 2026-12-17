@@ -20,6 +20,19 @@ export function toEmbedConfig(config: WidgetConfig, locale: Locale): Partial<Emb
     theme: config.theme ?? "auto",
     position: config.position ?? "bottom-right",
     locale,
+    panelBackground: config.panel_background ?? null,
+    launcher: {
+      kind: config.launcher_kind ?? "icon",
+      icon: config.launcher_icon ?? "chat",
+      emoji: config.launcher_emoji ?? "",
+      color: config.launcher_color ?? null,
+      mascotUrl: config.mascot_url ?? null,
+      mascotSize: config.mascot_size ?? DEFAULT_WIDGET_CONFIG.mascot_size,
+    },
+    windowSize: {
+      width: config.window_width ?? DEFAULT_WIDGET_CONFIG.window_width,
+      height: config.window_height ?? DEFAULT_WIDGET_CONFIG.window_height,
+    },
   };
 }
 
@@ -70,8 +83,13 @@ export function useChatWidget(
   return widget;
 }
 
-/** A canned reply so the studio preview shows thinking, citations and confidence. */
-export function previewTransport(sample: { answer: string; source: string; query: string }): Transport {
+/** A canned reply so the studio preview shows thinking, citations, confidence and follow-ups. */
+export function previewTransport(sample: {
+  answer: string;
+  source: string;
+  query: string;
+  followUps: [string, string];
+}): Transport {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   return async (_message, _id, h) => {
     h.onConversation?.("preview", "");
@@ -89,5 +107,7 @@ export function previewTransport(sample: { answer: string; source: string; query
     }
     h.onCitations?.([{ chunkId: "", documentId: "", title: sample.source, url: null, snippet: "" }]);
     h.onDone?.({ answered: true, confidence: 0.86, flagged: false });
+    await wait(500);
+    h.onFollowUps?.(sample.followUps);
   };
 }

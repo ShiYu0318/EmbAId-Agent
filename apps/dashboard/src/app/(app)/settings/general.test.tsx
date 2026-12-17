@@ -5,6 +5,7 @@ import SettingsPage from "./page";
 import type { Project } from "@/lib/api/types";
 import { I18nProvider } from "@/lib/i18n";
 import { ProjectProvider } from "@/lib/project-context";
+import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 
 const auth = vi.hoisted(() => ({
   user: { id: "user-1" },
@@ -31,6 +32,7 @@ const project: Project = {
   staleness_days: 90,
   system_prompt: null,
   widget_config: {
+    ...DEFAULT_WIDGET_CONFIG,
     greeting: "", suggested_questions: [], bot_name: "", bot_avatar_url: null,
     persona: "", accent_color: "#0033ff", theme: "auto", position: "bottom-right",
   },
@@ -55,8 +57,8 @@ describe("general settings", () => {
     const name = await screen.findByDisplayValue("Old name");
     fireEvent.change(name, { target: { value: "New name" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("Project configuration saved.")).toBeVisible();
-    expect(screen.getByRole("status")).toHaveTextContent("Project configuration saved.");
+    expect(await screen.findByText("Saved")).toBeVisible();
+    expect(screen.getByRole("status")).toHaveTextContent("Saved");
     expect(screen.getByDisplayValue("New name")).toBe(name);
     expect(auth.api.projects.list).toHaveBeenCalledTimes(1);
   });
@@ -68,10 +70,10 @@ describe("general settings", () => {
     const name = await screen.findByDisplayValue("Old name");
     fireEvent.change(name, { target: { value: "Saved name" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("Project configuration saved.")).toBeVisible();
+    expect(await screen.findByText("Saved")).toBeVisible();
 
     fireEvent.change(name, { target: { value: "New draft" } });
-    expect(screen.queryByText("Project configuration saved.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Saved")).not.toBeInTheDocument();
   });
 
   it("does not confirm a newer draft while saving the previously submitted values", async () => {
@@ -86,7 +88,7 @@ describe("general settings", () => {
     await act(async () => finish({ ...project, name: "Submitted name" }));
 
     expect(screen.getByDisplayValue("New draft")).toBeVisible();
-    expect(screen.queryByText("Project configuration saved.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Saved")).not.toBeInTheDocument();
   });
 
   it("announces failures and preserves the edited value for retry", async () => {

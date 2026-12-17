@@ -16,6 +16,7 @@ export const STYLES = `
   --paw-sheen: inset 0 1px 0 rgba(255, 255, 255, 0.9);
   --paw-shadow: 0 1px 2px rgba(20, 20, 40, 0.06), 0 24px 60px -24px rgba(20, 24, 60, 0.32);
   --paw-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --paw-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   all: initial;
   font-family: "General Sans", system-ui, -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
   line-height: 1.6;
@@ -61,15 +62,15 @@ export const STYLES = `
   height: 56px;
   border-radius: 18px;
   border: none;
-  background: var(--paw-primary);
-  color: var(--paw-on-primary);
+  background: var(--paw-launcher, var(--paw-primary));
+  color: var(--paw-on-launcher, var(--paw-on-primary));
   cursor: pointer;
   display: grid;
   place-items: center;
   pointer-events: auto;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 12px 32px -10px color-mix(in srgb, var(--paw-primary) 75%, transparent);
+    0 12px 32px -10px color-mix(in srgb, var(--paw-launcher, var(--paw-primary)) 75%, transparent);
   transition: transform 180ms var(--paw-ease), box-shadow 240ms ease;
 }
 .launcher:active { transform: scale(0.94); }
@@ -79,6 +80,71 @@ export const STYLES = `
   transition: transform 300ms var(--paw-ease), opacity 200ms ease;
 }
 .launcher .icon-close { opacity: 0; transform: rotate(-90deg) scale(0.6); }
+.launcher-emoji {
+  position: absolute;
+  font-size: 28px;
+  line-height: 1;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  transition: transform 300ms var(--paw-ease), opacity 200ms ease;
+}
+
+/* A mascot stands on the page edge itself: no button shape, no swap to a close icon. */
+.root[data-launcher="mascot"][data-position^="bottom"] { bottom: 0; }
+.launcher.mascot {
+  width: auto;
+  height: var(--paw-mascot, 120px);
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  transform-origin: bottom center;
+  transition: transform 260ms var(--paw-ease);
+}
+.launcher.mascot img, .launcher.mascot canvas {
+  position: static;
+  height: 100%;
+  width: auto;
+  max-width: 40vw;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.launcher.mascot:active { transform: scale(0.96); }
+.launcher.mascot[aria-expanded="true"] { transform: translateY(4px) scale(0.94); }
+@media (hover: hover) and (pointer: fine) {
+  /* No glow or shadow behind a mascot: it is a character, not a button. */
+  .launcher.mascot:hover { transform: translateY(-4px) rotate(-2deg); box-shadow: none; }
+}
+
+/* The grip sits on the panel corner away from the launcher. It stays invisible until the
+   pointer finds the corner (the cursor already says "resize"), then shows as an arc that
+   follows the panel's own rounded corner rather than a square bracket. */
+.resize-handle {
+  position: absolute;
+  z-index: 3;
+  width: 22px;
+  height: 22px;
+  touch-action: none;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+.resize-handle::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto auto 3px;
+  width: 16px;
+  height: 16px;
+  border: solid var(--paw-primary);
+  border-width: 2.5px 0 0 2.5px;
+  border-top-left-radius: calc(var(--paw-radius) - 3px);
+}
+.resize-handle:hover, .resize-handle:focus-visible, .panel[data-resizing] .resize-handle { opacity: 0.7; }
+.resize-handle:focus-visible { outline: none; opacity: 1; }
+.root[data-position="bottom-right"] .resize-handle { top: 0; left: 0; cursor: nwse-resize; }
+.root[data-position="bottom-left"] .resize-handle { top: 0; right: 0; cursor: nesw-resize; transform: scaleX(-1); }
+.root[data-position="top-right"] .resize-handle { bottom: 0; left: 0; cursor: nesw-resize; transform: scaleY(-1); }
+.root[data-position="top-left"] .resize-handle { bottom: 0; right: 0; cursor: nwse-resize; transform: scale(-1); }
+.panel[data-resizing] { transition: none; user-select: none; }
 .launcher[aria-expanded="true"] .icon-chat { opacity: 0; transform: rotate(90deg) scale(0.6); }
 .launcher[aria-expanded="true"] .icon-close { opacity: 1; transform: none; }
 @media (hover: hover) and (pointer: fine) {
@@ -93,8 +159,9 @@ export const STYLES = `
 /* ---------- panel ---------- */
 
 .panel {
-  width: min(400px, calc(100vw - 32px));
-  height: min(640px, calc(100vh - 120px));
+  position: relative;
+  width: min(var(--paw-w, 400px), calc(100vw - 32px));
+  height: min(var(--paw-h, 640px), calc(100vh - 120px));
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 120px),
     var(--paw-surface);
@@ -306,7 +373,19 @@ export const STYLES = `
 .bubble p { margin: 0 0 8px; }
 .bubble p:last-child { margin-bottom: 0; }
 .bubble ul, .bubble ol { margin: 4px 0 8px; padding-left: 20px; }
-.bubble a { color: color-mix(in srgb, var(--paw-primary) 70%, var(--paw-text)); }
+/* Links in answers: accent text and a hairline that grows in, never the browser's underline. */
+.bubble a {
+  color: color-mix(in srgb, var(--paw-primary) 70%, var(--paw-text));
+  font-weight: 550;
+  text-decoration: none;
+  background-image: linear-gradient(currentColor, currentColor);
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  background-size: 0% 1.5px;
+  transition: background-size 220ms var(--paw-ease);
+}
+.bubble a:hover, .bubble a:focus-visible { background-size: 100% 1.5px; }
+.message[data-role="user"] .bubble a { color: inherit; }
 .bubble code {
   font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
   font-size: 12.5px;
@@ -395,6 +474,14 @@ export const STYLES = `
   user-select: none;
 }
 .thought summary::-webkit-details-marker { display: none; }
+/* Where supported, the steps slide open and shut instead of jumping. */
+.thought { interpolate-size: allow-keywords; }
+.thought::details-content {
+  block-size: 0;
+  overflow: hidden;
+  transition: block-size 280ms var(--paw-ease), content-visibility 280ms allow-discrete;
+}
+.thought[open]::details-content { block-size: auto; }
 .thought summary:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: -2px; border-radius: 14px; }
 .thought .chev {
   margin-left: auto;
@@ -492,16 +579,21 @@ export const STYLES = `
 
 /* ---------- citations & feedback ---------- */
 
+/* Fill the message column instead of sizing to the chips: a nowrap title would otherwise set
+   the row's min-content width and push long chips past the panel edge. */
 .citations {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 4px;
+  justify-self: stretch;
+  min-width: 0;
 }
 .citation {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   max-width: 100%;
   padding: 4px 10px 4px 6px;
   border-radius: 9px;
@@ -529,30 +621,137 @@ export const STYLES = `
 }
 @keyframes paw-chip { from { opacity: 0; transform: scale(0.92); } }
 
+/* Confidence, sources and feedback share one quiet row under the answer. */
 .meta-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 2px;
-  margin-top: 2px;
+  gap: 4px;
+  margin-top: 4px;
+  min-width: 0;
   animation: paw-fade 300ms ease 120ms both;
 }
-.feedback { display: flex; gap: 2px; }
-.feedback button {
-  width: 28px;
-  height: 28px;
+.feedback { display: flex; gap: 2px; margin-left: auto; }
+.sources-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
   border: none;
-  border-radius: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--paw-primary) 10%, transparent);
+  color: color-mix(in srgb, var(--paw-primary) 65%, var(--paw-text));
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+.sources-toggle .chev {
+  width: 6px;
+  height: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg) translateY(-2px);
+  transition: transform 220ms var(--paw-ease);
+}
+.sources-toggle[aria-expanded="true"] .chev { transform: rotate(-135deg) translateY(-1px); }
+.sources-toggle:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  .sources-toggle:hover { background: color-mix(in srgb, var(--paw-primary) 18%, transparent); }
+}
+
+/* Folds animate grid rows 0fr -> 1fr, so content unfolds to its natural height. */
+.fold {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 260ms var(--paw-ease), opacity 200ms ease;
+  justify-self: stretch;
+  min-width: 0;
+}
+.fold[data-open="true"] { grid-template-rows: 1fr; opacity: 1; }
+.fold-inner { min-height: 0; overflow: hidden; }
+.fold .citation { animation: none; }
+.fold[data-open="true"] .citation { animation: paw-chip 280ms var(--paw-ease) both; animation-delay: calc(var(--i, 0) * 40ms); }
+.feedback button {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 10px;
   background: transparent;
   color: var(--paw-faint);
   cursor: pointer;
   display: grid;
   place-items: center;
-  transition: color 150ms ease, background-color 150ms ease, transform 150ms var(--paw-ease);
+  transition: color 180ms ease, background-color 180ms ease, transform 160ms var(--paw-ease);
 }
-.feedback button:active { transform: scale(0.9); }
-.feedback button[aria-pressed="true"] { color: var(--paw-primary); background: color-mix(in srgb, var(--paw-primary) 12%, transparent); }
+.feedback button svg { transition: transform 420ms var(--paw-spring); }
+.feedback button svg path { fill: currentColor; fill-opacity: 0; transition: fill-opacity 220ms ease; }
+.feedback button:active { transform: scale(0.88); }
+.feedback button[aria-pressed="true"] { color: var(--paw-primary); background: color-mix(in srgb, var(--paw-primary) 13%, transparent); }
+.feedback button[aria-pressed="true"] svg path { fill-opacity: 1; }
+.feedback button[aria-pressed="true"] svg path { stroke: var(--paw-primary); }
 @media (hover: hover) and (pointer: fine) {
   .feedback button:hover { color: var(--paw-text); background: var(--paw-surface-alt); }
+  .feedback button[data-value="up"]:hover svg { transform: rotate(-10deg) scale(1.08); }
+  .feedback button[data-value="down"]:hover svg { transform: rotate(10deg) scale(1.08); }
+  .feedback button[aria-pressed="true"]:hover { color: var(--paw-primary); background: color-mix(in srgb, var(--paw-primary) 16%, transparent); }
+}
+
+/* The press: the thumb springs, a ring ripples out, and a thumbs-up throws a few sparks. */
+.feedback button::before,
+.feedback button::after {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+}
+.feedback button::before {
+  inset: -2px;
+  border-radius: 12px;
+  border: 1.5px solid var(--paw-primary);
+}
+.feedback button::after {
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  box-shadow:
+    0 -17px 0 0 var(--paw-primary),
+    15px -9px 0 -0.5px color-mix(in srgb, var(--paw-primary) 70%, #ffb020),
+    15px 9px 0 0 var(--paw-primary),
+    0 17px 0 -0.5px color-mix(in srgb, var(--paw-primary) 60%, #ff4d8d),
+    -15px 9px 0 0 var(--paw-primary),
+    -15px -9px 0 -0.5px color-mix(in srgb, var(--paw-primary) 70%, #22c3ee);
+}
+.feedback button[data-pop="up"] svg { animation: paw-thumb-up 620ms var(--paw-spring); }
+.feedback button[data-pop="down"] svg { animation: paw-thumb-down 620ms var(--paw-spring); }
+.feedback button[data-pop]::before { animation: paw-ring 560ms var(--paw-ease); }
+.feedback button[data-pop="up"]::after { animation: paw-sparks 640ms var(--paw-ease); }
+@keyframes paw-thumb-up {
+  0% { transform: none; }
+  25% { transform: scale(0.72) rotate(8deg); }
+  55% { transform: scale(1.32) rotate(-16deg) translateY(-2px); }
+  100% { transform: none; }
+}
+@keyframes paw-thumb-down {
+  0% { transform: none; }
+  25% { transform: scale(0.78) rotate(-6deg); }
+  55% { transform: scale(1.2) rotate(14deg) translateY(2px); }
+  75% { transform: scale(0.96) rotate(-4deg); }
+  100% { transform: none; }
+}
+@keyframes paw-ring {
+  0% { opacity: 0.55; transform: scale(0.6); }
+  100% { opacity: 0; transform: scale(1.55); }
+}
+@keyframes paw-sparks {
+  0% { opacity: 1; transform: scale(0.3) rotate(0deg); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.1) rotate(24deg); }
 }
 
 .retry {
@@ -578,12 +777,21 @@ export const STYLES = `
   min-height: 0;
 }
 .composer-footer > :not(.suggestions) { flex: none; }
+/* Folded while a reply is written, so the transcript gets the room; unfolds with the next set. */
 .suggestions {
+  display: grid;
+  grid-template-rows: 1fr;
+  min-height: 0;
+  transition: grid-template-rows 280ms var(--paw-ease), opacity 220ms ease;
+}
+.suggestions[data-folded="true"] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
+.suggestions-inner {
   max-height: min(128px, 24vh);
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.tray[hidden] { display: none; }
 .tray {
   display: flex;
   flex-wrap: wrap;
@@ -591,7 +799,9 @@ export const STYLES = `
   gap: 8px;
   padding: 3px 12px 5px;
 }
-.tray + .tray .starter { border-style: dashed; }
+.tray--clarify .starter { border-style: dashed; }
+/* Follow-ups lead the eye: filled with the accent tint rather than outlined. */
+.tray--follow .starter { background: color-mix(in srgb, var(--paw-primary) 9%, transparent); }
 .tray:empty { display: none; }
 .starter {
   max-width: 100%;
@@ -619,34 +829,25 @@ export const STYLES = `
 /* ---------- confidence and knowledge gaps ---------- */
 
 .confidence {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  margin-top: 6px;
+  gap: 5px;
+  padding: 3px 8px 3px 6px;
+  border-radius: 999px;
   font-size: 11.5px;
-  color: var(--paw-faint);
+  color: var(--paw-muted);
+  background: var(--paw-surface-alt);
   font-variant-numeric: tabular-nums;
-  animation: paw-fade 300ms ease 80ms both;
+  white-space: nowrap;
 }
-.confidence-bar {
-  position: relative;
-  flex: 0 0 72px;
-  height: 4px;
-  border-radius: 99px;
-  background: var(--paw-border-strong);
-  overflow: hidden;
-}
-.confidence-bar::after {
-  content: "";
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: var(--w, 0%);
-  border-radius: inherit;
+.confidence-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   background: var(--paw-good);
-  animation: paw-grow 600ms var(--paw-ease) both;
 }
-.confidence[data-low="true"] .confidence-bar::after { background: var(--paw-warn); }
-@keyframes paw-grow { from { width: 0; } }
+.confidence[data-level="mid"] .confidence-dot { background: color-mix(in srgb, var(--paw-good) 45%, var(--paw-warn)); }
+.confidence[data-level="low"] .confidence-dot { background: var(--paw-warn); }
 .gap-note {
   margin-top: 6px;
   padding: 6px 10px;
@@ -741,11 +942,28 @@ export const STYLES = `
   font-size: 11px;
   color: var(--paw-faint);
 }
-.branding strong { color: var(--paw-muted); font-weight: 600; }
+/* EmbAId's own brand colours, whatever accent the site chose. */
+.branding .brand {
+  font-weight: 700;
+  text-decoration: none;
+  color: oklch(0.485 0.291 264);
+  background: linear-gradient(90deg, oklch(0.485 0.291 264), oklch(0.62 0.22 263));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  transition: filter 150ms ease;
+}
+:host([data-theme="dark"]) .branding .brand {
+  background-image: linear-gradient(90deg, oklch(0.7 0.17 262), oklch(0.78 0.12 262));
+}
+.branding .brand:hover { filter: brightness(1.15); }
+.branding .brand:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: 2px; border-radius: 3px; }
 
 @media (max-width: 480px) {
   .root[data-position] { right: 12px; left: auto; bottom: 12px; }
   .panel { width: calc(100vw - 24px); height: calc(100dvh - 96px); }
+  .resize-handle { display: none; }
+  .launcher.mascot { height: min(var(--paw-mascot, 120px), 96px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -755,5 +973,7 @@ export const STYLES = `
   }
   .panel, .panel[data-open="true"] { transform: none; filter: none; transition: opacity 150ms ease, visibility 0s; }
   .orb, .tick { animation: none !important; }
+  .fold, .suggestions, .sources-toggle .chev, .thought::details-content { transition: none; }
+  .feedback button svg { transition: none; transform: none !important; }
 }
 `;

@@ -7,19 +7,24 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
 from ..db.models import (
+    CrawlIndexJob,
+    CrawlProgress,
     Document,
     DocumentChunk,
+    DocumentTag,
     IngestionSource,
     Project,
     WebhookDelivery,
     WebhookEndpoint,
 )
 from ..db.session import session_scope
+from ..rag import starters
+from ..rag.text import with_title
 from ..search.base import IndexedChunk
 from ..security.api_keys import sign_payload
 from ..security.outbound import pinned_client
@@ -107,7 +112,7 @@ async def ingest_document(
         return outcome
     finally:
         if not duplicate:
-            await crawl_progress.document_done(crawl_run_id, document_id, indexed)
+            await _document_done(ctx, crawl_run_id, document_id, indexed)
 
 
 async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -> dict[str, Any]:
@@ -214,7 +219,8 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
                     enabled=get_settings().contextual_embedding_enabled,
                 )
                 vectors = await _embed(
-                    runtime.embeddings(ctx, project), embedding_inputs(chunks, contextual)
+                    runtime.embeddings(ctx, project),
+                    embedding_inputs(chunks, contextual, title or document.title),
                 )
                 if len(vectors) != len(chunks):
                     raise CrawlFailure(
@@ -313,7 +319,7 @@ async def _index_document(
                 chunk_id=row.id,
                 project_id=project.id,
                 document_id=document.id,
-                text=row.contextual_content or row.content,
+                text=with_title(document.title, row.contextual_content or row.content),
                 embedding=vector,
                 trust_score=row.trust_score,
                 metadata={"title": document.title, "url": document.url, "ordinal": row.ordinal},
@@ -433,6 +439,7 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 legacy_limit = configured_limit.strip().lstrip("0")
                 if re.fullmatch(r"[0-9]{1,3}", legacy_limit):
                     configured_limit = int(legacy_limit)
+            excluded: list[str] = []
             pages = await crawl_site(
                 str(url),
                 max_pages=crawl_page_limit(configured_limit),
@@ -441,6 +448,7 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 respect_robots=bool(config.get("respect_robots", True)),
                 on_progress=report,
                 on_step=enter,
+                on_excluded=excluded.append,
             )
             await crawl_progress.fetched(run_id, len(pages), failed, page_error)
             await enter("parse")
@@ -454,6 +462,7 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 document_ids = await _store_crawled_pages(
                     ctx, session, project_id, source_id, pages
                 )
+                await _remove_excluded_pages(ctx, session, project_id, source_id, excluded)
                 await crawl_progress.start_indexing(session, source_id, run_id, document_ids)
     except asyncio.CancelledError:
         await crawl_progress.fail(run_id, "The crawl stopped before it could finish.")
@@ -476,9 +485,7 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 logger.info(
                     "Crawl page %s could not be dispatched (%s)", document_id, type(exc).__name__
                 )
-                await crawl_progress.document_done(
-                    run_id, document_id, indexed=False, dispatch_failed=True
-                )
+                await _document_done(ctx, run_id, document_id, False, dispatch_failed=True)
     except asyncio.CancelledError:
         await crawl_progress.fail(run_id, "The crawl stopped before it could finish.")
         raise
@@ -510,6 +517,94 @@ async def _store_crawled_pages(
         document.storage_key = key
         document_ids.append(document.id)
     return document_ids
+
+
+async def _remove_documents(
+    ctx: dict[str, Any], session: AsyncSession, project_id: str, document_ids: list[str]
+) -> None:
+    """Delete documents with their chunks, tags and index entries."""
+    if not document_ids:
+        return
+    backend = runtime.search_backend(ctx)
+    for document_id in document_ids:
+        await backend.delete_document(project_id, document_id)
+    # Bulk deletes skip ORM cascades, so remove the dependent rows by hand.
+    await session.execute(delete(DocumentTag).where(DocumentTag.document_id.in_(document_ids)))
+    await session.execute(delete(DocumentChunk).where(DocumentChunk.document_id.in_(document_ids)))
+    await session.execute(delete(Document).where(Document.id.in_(document_ids)))
+
+
+async def _remove_excluded_pages(
+    ctx: dict[str, Any], session: AsyncSession, project_id: str, source_id: str, urls: list[str]
+) -> None:
+    """Drop pages whose link now leads off the site: that is known, even when a crawl is capped."""
+    if not urls:
+        return
+    gone = (
+        await session.scalars(
+            select(Document.id).where(
+                Document.project_id == project_id,
+                Document.source_id == source_id,
+                Document.url.in_(urls),
+            )
+        )
+    ).all()
+    await _remove_documents(ctx, session, project_id, list(gone))
+
+
+async def _prune_missing_pages(
+    ctx: dict[str, Any], project_id: str, source_id: str, run_id: str
+) -> None:
+    """Retire missing pages only after a complete discovery and successful indexing."""
+    async with session_scope() as session:
+        # Acquire the same lock as recovery before inspecting the run. A retry
+        # replaces the progress row and receipts, invalidating this cleanup.
+        current = await session.scalar(
+            update(CrawlProgress)
+            .where(
+                CrawlProgress.source_id == source_id,
+                CrawlProgress.run_id == run_id,
+                CrawlProgress.phase == "finished",
+                CrawlProgress.pages_failed == 0,
+                CrawlProgress.page_error.is_(None),
+                CrawlProgress.pages_fetched == CrawlProgress.documents_total,
+                CrawlProgress.documents_total > 0,
+                CrawlProgress.documents_indexed == CrawlProgress.documents_total,
+                CrawlProgress.documents_failed == 0,
+            )
+            .values(phase=CrawlProgress.phase)
+            .returning(CrawlProgress.documents_total)
+        )
+        if current is None:
+            return
+        kept = select(CrawlIndexJob.document_id).where(
+            CrawlIndexJob.run_id == run_id,
+            CrawlIndexJob.source_id == source_id,
+            CrawlIndexJob.completed.is_(True),
+        )
+        ready = await session.scalar(
+            select(func.count(Document.id)).where(
+                Document.project_id == project_id,
+                Document.source_id == source_id,
+                Document.status == "ready",
+                Document.id.in_(kept),
+            )
+        )
+        if ready != current:
+            return
+        stale = (
+            await session.scalars(
+                select(Document.id).where(
+                    Document.project_id == project_id,
+                    Document.source_id == source_id,
+                    Document.id.not_in(kept),
+                )
+            )
+        ).all()
+        if not stale:
+            return
+        await _remove_documents(ctx, session, project_id, list(stale))
+    logger.info("Crawl %s removed %d pages no longer on the site", source_id, len(stale))
 
 
 async def _expand_sitemap(
@@ -670,6 +765,41 @@ async def deliver_webhook(ctx: dict[str, Any], delivery_id: str) -> dict[str, An
             "status_code": delivery.status_code,
             "attempts": delivery.attempts,
         }
+
+
+async def _document_done(
+    ctx: dict[str, Any],
+    run_id: str,
+    document_id: str,
+    indexed: bool,
+    *,
+    dispatch_failed: bool = False,
+) -> None:
+    finished = await crawl_progress.document_done(
+        run_id, document_id, indexed, dispatch_failed=dispatch_failed
+    )
+    if finished is not None:
+        project_id, source_id = finished
+        try:
+            await _prune_missing_pages(ctx, project_id, source_id, run_id)
+        except Exception:
+            logger.warning("could not prune stale pages for %s", source_id, exc_info=True)
+        try:
+            await dispatch_starter_questions(project_id, source_id)
+        except Exception:
+            logger.warning("could not queue starter questions for %s", project_id, exc_info=True)
+
+
+async def generate_starters(ctx: dict[str, Any], project_id: str, source_id: str) -> None:
+    await starters.generate_after_crawl(project_id, source_id)
+
+
+async def dispatch_starter_questions(project_id: str, source_id: str) -> str | None:
+    """Write starter questions from a finished crawl: on the queue, or right here without one."""
+    job_id = await enqueue("generate_starters", project_id, source_id)
+    if job_id is None:
+        await starters.generate_after_crawl(project_id, source_id)
+    return job_id
 
 
 async def dispatch_document(

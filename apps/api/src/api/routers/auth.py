@@ -1,7 +1,8 @@
 import logging
+from datetime import datetime
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Query, Response, status
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
@@ -11,7 +12,7 @@ from ...config import get_settings
 from ...db.models import Organization, User
 from ...security import passwords, tokens
 from ..deps import CurrentUser, SessionDep
-from ..errors import ApiError, Conflict, Unauthorized
+from ..errors import ApiError, Conflict, Unauthorized, WrongPassword
 from ..services import google_oauth
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -40,6 +41,7 @@ class UserPayload(BaseModel):
     display_name: str | None
     avatar_url: str | None = None
     locale: str
+    has_password: bool = True
 
 
 class TokenPayload(BaseModel):
@@ -49,17 +51,43 @@ class TokenPayload(BaseModel):
     user: UserPayload
 
 
+class ProfileUpdate(BaseModel):
+    display_name: str | None = Field(default=None, max_length=120)
+    locale: str | None = Field(default=None, min_length=2, max_length=10)
+
+
+class PasswordChange(BaseModel):
+    # Accounts created through Google have no password yet and set their first one.
+    current_password: str | None = Field(default=None, max_length=200)
+    new_password: str = Field(min_length=10, max_length=200)
+
+
+class OrganizationPayload(BaseModel):
+    id: str
+    name: str
+    created_at: datetime
+
+
+class OrganizationUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+
+
+def _user_payload(user: User) -> UserPayload:
+    return UserPayload(
+        id=user.id,
+        email=user.email,
+        display_name=user.display_name,
+        avatar_url=user.avatar_url,
+        locale=user.locale,
+        has_password=user.password_hash is not None,
+    )
+
+
 def _tokens_for(user: User) -> TokenPayload:
     return TokenPayload(
         access_token=tokens.create_access_token(user.id),
         refresh_token=tokens.create_refresh_token(user.id),
-        user=UserPayload(
-            id=user.id,
-            email=user.email,
-            display_name=user.display_name,
-            avatar_url=user.avatar_url,
-            locale=user.locale,
-        ),
+        user=_user_payload(user),
     )
 
 
@@ -124,13 +152,73 @@ async def refresh(payload: RefreshRequest, session: SessionDep) -> TokenPayload:
 
 @router.get("/me", response_model=UserPayload)
 async def me(user: CurrentUser) -> UserPayload:
-    return UserPayload(
-        id=user.id,
-        email=user.email,
-        display_name=user.display_name,
-        avatar_url=user.avatar_url,
-        locale=user.locale,
+    return _user_payload(user)
+
+
+@router.patch("/me", response_model=UserPayload)
+async def update_me(payload: ProfileUpdate, user: CurrentUser, session: SessionDep) -> UserPayload:
+    changes = payload.model_dump(exclude_unset=True)
+    if "display_name" in changes:
+        user.display_name = (changes["display_name"] or "").strip() or None
+    if changes.get("locale"):
+        user.locale = changes["locale"]
+    await session.commit()
+    return _user_payload(user)
+
+
+@router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
+async def change_password(
+    payload: PasswordChange, user: CurrentUser, session: SessionDep
+) -> Response:
+    if user.password_hash is not None and not passwords.verify_password(
+        user.password_hash, payload.current_password or ""
+    ):
+        raise WrongPassword("the current password is incorrect")
+    try:
+        user.password_hash = passwords.hash_password(payload.new_password)
+    except passwords.WeakPasswordError as exc:
+        raise ApiError(str(exc)) from exc
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+async def _own_organization(session: AsyncSession, user: User) -> Organization:
+    organization = await session.scalar(
+        select(Organization)
+        .where(Organization.owner_user_id == user.id)
+        .order_by(Organization.created_at)
+        .limit(1)
     )
+    if organization is None:
+        organization = Organization(
+            name=f"{user.email.split('@')[0]} workspace", owner_user_id=user.id
+        )
+        session.add(organization)
+        await session.flush()
+    return organization
+
+
+def _organization_payload(organization: Organization) -> OrganizationPayload:
+    return OrganizationPayload(
+        id=organization.id, name=organization.name, created_at=organization.created_at
+    )
+
+
+@router.get("/organization", response_model=OrganizationPayload)
+async def get_organization(user: CurrentUser, session: SessionDep) -> OrganizationPayload:
+    organization = await _own_organization(session, user)
+    await session.commit()
+    return _organization_payload(organization)
+
+
+@router.patch("/organization", response_model=OrganizationPayload)
+async def update_organization(
+    payload: OrganizationUpdate, user: CurrentUser, session: SessionDep
+) -> OrganizationPayload:
+    organization = await _own_organization(session, user)
+    organization.name = payload.name.strip() or organization.name
+    await session.commit()
+    return _organization_payload(organization)
 
 
 class ProvidersPayload(BaseModel):

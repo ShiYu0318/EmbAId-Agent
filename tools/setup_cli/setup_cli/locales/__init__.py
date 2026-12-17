@@ -77,17 +77,25 @@ CATALOG = {
         "Windows 10/11 (64-bit x64) is supported.",
         "支援 Windows 10/11（64 位元 x64）。",
     ),
+    "platform.supported.linux": (
+        "Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64) is supported.",
+        "支援 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）。",
+    ),
     "platform.unsupported": (
-        "This host is outside the supported macOS Apple Silicon and Windows 10/11 (64-bit x64) scope.",
-        "目前主機不在支援的 macOS Apple Silicon 或 Windows 10/11（64 位元 x64）範圍內。",
+        "This host is outside the supported macOS Apple Silicon, Windows 10/11 (64-bit x64), and native Debian/Ubuntu LTS (64-bit x86_64) scope.",
+        "目前主機不在支援的 macOS Apple Silicon、Windows 10/11（64 位元 x64）或原生 Debian/Ubuntu LTS（64 位元 x86_64）範圍內。",
     ),
     "platform.unsupported.windows": (
         "This Windows host is outside the supported Windows 10/11 (64-bit x64) scope.",
         "此 Windows 主機不在支援的 Windows 10/11（64 位元 x64）範圍內。",
     ),
+    "platform.unsupported.linux": (
+        "This Linux host is outside the supported native Debian 12/13 and Ubuntu 22.04/24.04 LTS (64-bit x86_64) scope.",
+        "此 Linux 主機不在支援的原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）範圍內。",
+    ),
     "tool.homebrew.not_applicable": (
-        "Homebrew is not applicable on Windows; check skipped.",
-        "Homebrew 不適用於 Windows，已略過檢查。",
+        "Homebrew is not applicable on this platform; check skipped.",
+        "Homebrew 不適用於此平台，已略過檢查。",
     ),
     "tool.missing": ("{tool} is not installed.", "尚未安裝 {tool}。"),
     "tool.optional_missing": (
@@ -292,8 +300,8 @@ CATALOG = {
         "診斷檢查發生錯誤，相關變更已阻止。",
     ),
     "planner.platform.unsupported": (
-        "This installer supports macOS Apple Silicon only.",
-        "此安裝規劃器僅支援 macOS Apple Silicon。",
+        "This installer supports macOS Apple Silicon and native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64) only.",
+        "此安裝規劃器僅支援 macOS Apple Silicon 與原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）。",
     ),
     "planner.requirements.unavailable": (
         "Repository version requirements could not be read.",
@@ -326,6 +334,10 @@ CATALOG = {
     "planner.pnpm.runtime_unverified": (
         "pnpm cannot be selected without a compatible Node.js runtime.",
         "缺少相容 Node.js，無法選定 pnpm 執行環境。",
+    ),
+    "planner.api_python.uv_required": (
+        "Preparing managed API Python on Linux requires uv to be available or selected.",
+        "在 Linux 上準備管理版 API Python 需要先具備或選擇安裝 uv。",
     ),
     "planner.frontend.unverified": (
         "Frontend dependencies remain unverified.",
@@ -482,10 +494,13 @@ CATALOG = {
 RECOMMENDATIONS = {
     "en": {
         "platform.unsupported": (
-            "Use macOS on Apple Silicon or native 64-bit Windows 10/11 (x64) for the supported profile."
+            "Use macOS on Apple Silicon, native 64-bit Windows 10/11 (x64), or native 64-bit Debian 12/13 / Ubuntu 22.04/24.04 LTS (x86_64) for the supported profile."
         ),
         "platform.unsupported.windows": (
             "Use native 64-bit Windows 10 or Windows 11 (x64) with 64-bit Python."
+        ),
+        "platform.unsupported.linux": (
+            "Use native 64-bit Debian 12/13 or Ubuntu 22.04/24.04 LTS (x86_64, non-WSL) with 64-bit Python."
         ),
         "tool.missing": "Install {tool} if your selected workflow needs it.",
         "tool.optional_missing": "Install {tool} only if your workflow needs it.",
@@ -539,10 +554,13 @@ RECOMMENDATIONS = {
     },
     "zh-TW": {
         "platform.unsupported": (
-            "請使用 macOS Apple Silicon 或原生 64 位元 Windows 10/11（x64）執行支援的配置。"
+            "請使用 macOS Apple Silicon、原生 64 位元 Windows 10/11（x64）或原生 64 位元 Debian 12/13 / Ubuntu 22.04/24.04 LTS（x86_64）執行支援的配置。"
         ),
         "platform.unsupported.windows": (
             "請使用原生 64 位元 Windows 10 或 Windows 11（x64）與 64 位元 Python。"
+        ),
+        "platform.unsupported.linux": (
+            "請使用原生 64 位元 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（x86_64，非 WSL）與 64 位元 Python。"
         ),
         "tool.missing": "若目前流程需要，請安裝 {tool}。",
         "tool.optional_missing": "只有目前流程需要時才安裝 {tool}。",
@@ -655,6 +673,82 @@ WINDOWS_RECOMMENDATIONS = {
             "請在 Windows 啟動 Ollama 應用程式（或執行 `ollama serve`）並確認 OLLAMA_BASE_URL。"
         ),
     },
+}
+
+LINUX_RECOMMENDATIONS = {
+    "en": {
+        "tool.missing": (
+            "Install {tool} on Linux (for example via apt or the official Linux installer for Debian/Ubuntu), "
+            "verify PATH, and open a new shell."
+        ),
+        "tool.execution_error": (
+            "Check that {tool} is executable on Linux (`chmod +x`), on PATH, "
+            "and not blocked by a broken symlink or virtual environment."
+        ),
+        "tool.version_mismatch": (
+            "Install or upgrade {tool} to the required version on Linux and check PATH precedence."
+        ),
+        "dependencies.frontend.incomplete": (
+            "From the repository root, run `pnpm install --frozen-lockfile`, then rerun the doctor."
+        ),
+        "dependencies.api.missing_environment": (
+            "From apps/api, run `uv sync --frozen --extra dev`."
+        ),
+        "dependencies.api.missing_interpreter": (
+            "From apps/api, run `uv sync --frozen --extra dev`."
+        ),
+        "dependencies.api.missing_site_packages": (
+            "From apps/api, run `uv sync --frozen --extra dev`."
+        ),
+        "dependencies.api.incomplete": (
+            "From apps/api, run `uv sync --frozen --extra dev`, then rerun the doctor."
+        ),
+        "ollama.installation.missing": (
+            "Install Ollama for Linux (see the official Linux install instructions), "
+            "confirm `ollama` is on PATH, and open a new shell."
+        ),
+        "ollama.service.unreachable": (
+            "Start the Ollama service on Linux (for example `sudo systemctl start ollama` or `ollama serve`) "
+            "and confirm OLLAMA_BASE_URL."
+        ),
+    },
+    "zh-TW": {
+        "tool.missing": (
+            "請在 Linux 安裝 {tool}（例如透過 apt 或官方 Linux 安裝方式），確認 PATH 設定並重新開啟終端機。"
+        ),
+        "tool.execution_error": (
+            "請確認 {tool} 在 Linux 具備執行權限、位於 PATH 中，且未受損壞的符號連結或虛擬環境影響。"
+        ),
+        "tool.version_mismatch": (
+            "請在 Linux 安裝或升級 {tool} 至需求版本，並確認 PATH 優先順序。"
+        ),
+        "dependencies.frontend.incomplete": (
+            "請在專案根目錄執行 `pnpm install --frozen-lockfile`，再重新檢查。"
+        ),
+        "dependencies.api.missing_environment": (
+            "請在 apps/api 執行 `uv sync --frozen --extra dev`。"
+        ),
+        "dependencies.api.missing_interpreter": (
+            "請在 apps/api 執行 `uv sync --frozen --extra dev`。"
+        ),
+        "dependencies.api.missing_site_packages": (
+            "請在 apps/api 執行 `uv sync --frozen --extra dev`。"
+        ),
+        "dependencies.api.incomplete": (
+            "請在 apps/api 執行 `uv sync --frozen --extra dev`，再重新檢查。"
+        ),
+        "ollama.installation.missing": (
+            "請安裝 Linux 版 Ollama（參考官方 Linux 安裝說明），確認 `ollama` 已加入 PATH 並重新開啟終端機。"
+        ),
+        "ollama.service.unreachable": (
+            "請在 Linux 啟動 Ollama 服務（例如 `sudo systemctl start ollama` 或 `ollama serve`）並確認 OLLAMA_BASE_URL。"
+        ),
+    },
+}
+
+PLATFORM_RECOMMENDATIONS = {
+    "Windows": WINDOWS_RECOMMENDATIONS,
+    "Linux": LINUX_RECOMMENDATIONS,
 }
 
 
@@ -891,6 +985,7 @@ WIZARD_MESSAGES = {
         "wizard.secret_generate": "JWT Secret: generate only during authorized configuration",
         "wizard.secret_replace": "JWT Secret: replace only after individual authorization",
         "wizard.homebrew_warning": "Homebrew installation may change shared Homebrew dependencies.",
+        "wizard.linux_runtime_note": "Linux tool installations are stored inside this repository's .setup directory without sudo or system-package changes.",
         "wizard.index_warning": "Changing an embedding model or dimension may affect existing indexes; no index is modified.",
         "wizard.next_steps": "Review the listed failed or incomplete actions, then run the wizard again to create a fresh plan and approvals.",
     },
@@ -1122,6 +1217,7 @@ WIZARD_MESSAGES = {
         "wizard.secret_generate": "JWT Secret：僅於已授權設定時產生",
         "wizard.secret_replace": "JWT Secret：僅於個別授權後替換",
         "wizard.homebrew_warning": "Homebrew 安裝可能變更共用的 Homebrew 相依套件。",
+        "wizard.linux_runtime_note": "Linux 工具安裝會存放於本 Repository 的 .setup 目錄，不使用 sudo 也不修改系統套件或系統 Python。",
         "wizard.index_warning": "變更嵌入模型或維度可能影響既有索引；本流程不會修改索引。",
         "wizard.next_steps": "請檢視失敗或未完成操作，再重新執行精靈以建立新計畫及授權。",
     },
@@ -1152,9 +1248,9 @@ def localize_check(
     template = pair[1] if language == "zh-TW" else pair[0]
     message = template.format(**check.message_params)
     recommendation_template = (
-        WINDOWS_RECOMMENDATIONS.get(language, {}).get(key)
-        if operating_system == "Windows"
-        else None
+        PLATFORM_RECOMMENDATIONS.get(operating_system or "", {})
+        .get(language, {})
+        .get(key)
     ) or RECOMMENDATIONS.get(language, {}).get(key)
     recommendation = (
         recommendation_template.format(**check.message_params)

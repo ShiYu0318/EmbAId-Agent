@@ -77,6 +77,10 @@ class Project(Base):
     widget_config: Mapped[dict[str, Any]] = mapped_column(default=dict)
     confidence_threshold: Mapped[float] = mapped_column(Float, default=0.35)
     staleness_days: Mapped[int] = mapped_column(Integer, default=180)
+    # Retrieval overrides; None follows the server's RETRIEVAL_* and RERANK_MIN_SCORE settings.
+    retrieval_candidates: Mapped[int | None] = mapped_column(Integer, default=None)
+    retrieval_top_k: Mapped[int | None] = mapped_column(Integer, default=None)
+    rerank_min_score: Mapped[float | None] = mapped_column(Float, default=None)
     created_at: Mapped[datetime] = _now_column()
 
     organization: Mapped[Organization] = relationship(back_populates="projects")

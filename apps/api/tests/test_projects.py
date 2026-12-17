@@ -1,3 +1,4 @@
+import pytest
 from httpx import AsyncClient
 
 
@@ -159,10 +160,62 @@ async def test_widget_config_roundtrip(authed_client: AsyncClient) -> None:
     }
     put = await authed_client.put(f"/v1/projects/{project_id}/widget-config", json=payload)
     assert put.status_code == 200
-    assert put.json() == payload
+    assert put.json() | payload == put.json()
 
     fetched = await authed_client.get(f"/v1/projects/{project_id}/widget-config")
-    assert fetched.json() == payload
+    assert fetched.json() == put.json()
+
+
+async def test_widget_appearance_defaults_and_roundtrip(authed_client: AsyncClient) -> None:
+    project_id = (await authed_client.post("/v1/projects", json={"name": "look"})).json()["id"]
+
+    defaults = (await authed_client.get(f"/v1/projects/{project_id}/widget-config")).json()
+    assert defaults["panel_background"] is None
+    assert defaults["launcher_kind"] == "icon"
+    assert defaults["launcher_icon"] == "chat"
+    assert defaults["mascot_size"] == 120
+    assert (defaults["window_width"], defaults["window_height"]) == (400, 640)
+
+    look = {
+        "panel_background": "#fdf6e3",
+        "launcher_kind": "mascot",
+        "launcher_icon": "sparkle",
+        "launcher_emoji": "🦊",
+        "launcher_color": "#ff8800",
+        "mascot_url": "https://cdn.example.com/fox.gif",
+        "mascot_size": 160,
+        "window_width": 480,
+        "window_height": 700,
+    }
+    put = await authed_client.put(f"/v1/projects/{project_id}/widget-config", json=defaults | look)
+    assert put.status_code == 200
+    assert put.json() | look == put.json()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"panel_background": "beige"},
+        {"launcher_color": "red"},
+        {"launcher_kind": "rocket"},
+        {"launcher_kind": "emoji", "launcher_emoji": ""},
+        {"launcher_kind": "mascot", "mascot_url": None},
+        {"mascot_url": "javascript:alert(1)"},
+        {"mascot_size": 20},
+        {"window_width": 2000},
+        {"window_height": 100},
+        {"launcher_emoji": "x" * 17},
+    ],
+)
+async def test_widget_appearance_rejects_invalid_values(
+    authed_client: AsyncClient, change: dict[str, object]
+) -> None:
+    project_id = (await authed_client.post("/v1/projects", json={"name": "look"})).json()["id"]
+    base = (await authed_client.get(f"/v1/projects/{project_id}/widget-config")).json()
+
+    put = await authed_client.put(f"/v1/projects/{project_id}/widget-config", json=base | change)
+
+    assert put.status_code == 422
 
 
 async def test_list_project_templates(authed_client: AsyncClient) -> None:
@@ -270,3 +323,49 @@ async def test_update_project_rejects_null_for_required_fields(
     assert cleared.status_code == 200
     assert cleared.json()["system_prompt"] is None
     assert cleared.json()["name"] == "Docs"
+
+
+async def test_retrieval_overrides_are_saved_and_cleared(authed_client: AsyncClient) -> None:
+    project = (await authed_client.post("/v1/projects", json={"name": "KB"})).json()
+    assert project["retrieval_top_k"] is None
+    defaults = project["retrieval_defaults"]
+    assert set(defaults) == {"candidates", "top_k", "rerank_min_score"}
+
+    updated = await authed_client.patch(
+        f"/v1/projects/{project['id']}",
+        json={"retrieval_candidates": 20, "retrieval_top_k": 4, "rerank_min_score": 0.1},
+    )
+    assert updated.status_code == 200
+    body = updated.json()
+    assert (body["retrieval_candidates"], body["retrieval_top_k"], body["rerank_min_score"]) == (
+        20,
+        4,
+        0.1,
+    )
+
+    reset = await authed_client.patch(
+        f"/v1/projects/{project['id']}", json={"retrieval_top_k": None}
+    )
+    assert reset.json()["retrieval_top_k"] is None
+    assert reset.json()["retrieval_candidates"] == 20
+
+
+async def test_retrieval_overrides_are_bounded(authed_client: AsyncClient) -> None:
+    project = (await authed_client.post("/v1/projects", json={"name": "KB"})).json()
+    response = await authed_client.patch(
+        f"/v1/projects/{project['id']}", json={"retrieval_top_k": 50}
+    )
+    assert response.status_code == 422
+
+
+def test_the_pipeline_falls_back_to_server_settings_per_field() -> None:
+    from src.config import get_settings
+    from src.db.models import Project
+    from src.rag.pipeline import retrieval_params
+
+    settings = get_settings()
+    params = retrieval_params(Project(retrieval_top_k=3))
+
+    assert params.top_k == 3
+    assert params.candidates == settings.retrieval_candidates
+    assert params.rerank_min_score == settings.rerank_min_score

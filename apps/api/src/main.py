@@ -13,6 +13,7 @@ from .db.session import dispose_engine, migrate
 from .ingestion.status import recover_periodically
 from .providers.checks import check_embedding_dimensions, embedding_check
 from .providers.registry import provider_status
+from .rag.rerank import warm_up as warm_up_reranker
 from .search.factory import prepare_search_backend
 
 MIN_SECRET_LENGTH = 32
@@ -38,10 +39,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Runs in the background so a slow or missing model provider never delays startup.
     check = asyncio.create_task(check_embedding_dimensions())
     recovery = asyncio.create_task(recover_periodically())
+    reranker = asyncio.create_task(warm_up_reranker())
     try:
         yield
     finally:
-        for task in (check, recovery):
+        for task in (check, recovery, reranker):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
@@ -126,10 +128,12 @@ def register_routers(app: FastAPI) -> None:
     from .api.routers import (
         analytics,
         api_keys,
+        assets,
         auth,
         chat,
         conversations,
         documents,
+        guest,
         knowledge_gaps,
         messages,
         page_chat,
@@ -142,10 +146,12 @@ def register_routers(app: FastAPI) -> None:
         auth,
         projects,
         api_keys,
+        assets,
         sources,
         documents,
         chat,
         page_chat,
+        guest,
         conversations,
         messages,
         knowledge_gaps,

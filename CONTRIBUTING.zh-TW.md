@@ -170,6 +170,14 @@ CI 會準備 PostgreSQL 並安裝這些 extras。本機缺少 extras 或沒設�
 Landing page 有獨立的 build 腳本，不在 pnpm workspace 清單中。上面的 build 指令在 repo 根目錄執行，
 並會一併 build 它內嵌的 widget bundle。
 
+PR 與推送到 `main` 時，CI 會依變更檔案選擇 jobs。共用建置檔案或無法辨識的改動會執行整套檢查。
+`CI result` 會彙整所有選中 jobs 的結果。如果分支保護需要指定必過檢查，請選 `CI result`，讓執行不同 jobs 的 PR
+共用同一個檢查名稱。
+
+Setup CLI 的一般改動會測 Ubuntu 24.04 的 Python 3.13 與 3.14、Windows 的 Python 3.13，以及 macOS 的 Python 3.14。
+改到解譯器探測、平台 adapter 或程序管理時，會跑完整的 Setup CLI matrix。每日排程和
+**Actions → CI → Run workflow** 都會執行所有 jobs 與 matrix 組合。
+
 ## 實作規範
 
 - 遵循既有的模組邊界與型別慣例。provider 專屬的邏輯放在 provider adapter 裡，搜尋專屬的邏輯放在搜尋介面後面。

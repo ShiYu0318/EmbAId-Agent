@@ -1,5 +1,7 @@
 import type { ApiClient } from "./client";
 import type {
+  AuthUser,
+  Organization,
   Analytics,
   ApiKey,
   ApiKeyCreateBody,
@@ -11,9 +13,10 @@ import type {
   DocumentDetail,
   DocumentSummary,
   DocumentUpdateBody,
-  KnowledgeGap,
   GapApproved,
   GapDraft,
+  GeneratedQuestions,
+  KnowledgeGap,
   LoginBody,
   Project,
   ProjectCreateBody,
@@ -40,6 +43,13 @@ export function createApi(client: ApiClient) {
       signup: (body: SignupBody) => client.post<TokenResponse>("/auth/signup", body),
       login: (body: LoginBody) => client.post<TokenResponse>("/auth/login", body),
       me: () => client.get<TokenResponse["user"]>("/auth/me"),
+      updateMe: (body: { display_name?: string; locale?: string }) =>
+        client.patch<AuthUser>("/auth/me", body),
+      changePassword: (body: { current_password?: string; new_password: string }) =>
+        client.post<void>("/auth/password", body),
+      organization: () => client.get<Organization>("/auth/organization"),
+      renameOrganization: (name: string) =>
+        client.patch<Organization>("/auth/organization", { name }),
     },
 
     system: {
@@ -66,6 +76,16 @@ export function createApi(client: ApiClient) {
       getWidgetConfig: (id: string) => client.get<WidgetConfig>(`/v1/projects/${id}/widget-config`),
       putWidgetConfig: (id: string, body: WidgetConfig) =>
         client.put<WidgetConfig>(`/v1/projects/${id}/widget-config`, body),
+      /** An avatar or mascot image; resolves to its public URL. */
+      uploadAsset: (id: string, file: File) => {
+        const form = new FormData();
+        form.append("file", file);
+        return client.request<{ url: string }>(`/v1/projects/${id}/assets`, { method: "POST", body: form });
+      },
+      generatedQuestions: (id: string) =>
+        client.get<GeneratedQuestions>(`/v1/projects/${id}/generated-questions`),
+      regenerateQuestions: (id: string) =>
+        client.post<GeneratedQuestions>(`/v1/projects/${id}/generated-questions`),
       reindex: (id: string) => client.post<{ project_id: string; status: string }>(`/v1/projects/${id}/reindex`),
     },
 

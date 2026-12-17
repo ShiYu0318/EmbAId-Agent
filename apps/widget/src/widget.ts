@@ -1,20 +1,37 @@
 import { ApiClient, DEFAULT_CONFIG } from "./api";
+import { LAUNCHER_ICON_PATHS, clampSize, isDark, readableOn } from "./appearance";
 import { createTranslator, format, resolveLocale, type MessageKey, type Translator } from "./i18n";
 import { renderMarkdown } from "./markdown";
 import { STYLES } from "./styles";
 import type { Citation, DoneInfo, EmbedOptions, Transport, WidgetConfig } from "./types";
 
+/** Dispatched on the document to open a floating widget from outside, e.g. the extension. */
+export const OPEN_EVENT = "embaid:open";
+
 const CONVERSATION_STORAGE_KEY = "embaid-conversation-id";
+const PANEL_SIZE_STORAGE_KEY = "embaid-panel-size";
+const RESIZE_STEP = 20;
+// Enough to redraw a visit's conversation after a reload without growing sessionStorage forever.
+const MAX_STORED_EXCHANGES = 30;
+
+/** A finished question and answer, kept so a reload or a new page can draw it again. */
+interface StoredExchange {
+  question: string;
+  answer: string;
+  citations: Citation[];
+  messageId: string | null;
+}
 // Each reported stage stays on screen at least this long, so fast pipelines still read as steps.
 const MIN_STEP_MS = 320;
 const TYPING_DELAY_MS = 250;
+const OFFICIAL_SITE = "https://embaid-agent.vercel.app";
 
 interface Stage {
   name: string;
   detail: Record<string, unknown>;
 }
 
-type QuestionSource = "typed" | "starter" | "clarification";
+type QuestionSource = "typed" | "starter" | "clarification" | "follow-up";
 type SuggestionSource = Exclude<QuestionSource, "typed">;
 
 interface Turn {
@@ -42,6 +59,7 @@ interface Turn {
   messageId: string | null;
   done: DoneInfo | null;
   quickReplies: string[];
+  followUps: string[];
 }
 
 type IconKind = "chat" | "close" | "up" | "down" | "send";
@@ -72,8 +90,13 @@ export class ChatWidget {
   private presence!: HTMLElement;
   private starterTray!: HTMLElement;
   private clarificationTray!: HTMLElement;
+  private followUpTray!: HTMLElement;
+  private suggestionBox!: HTMLElement;
   private remainingStarters: string[] = [];
   private activeTurn: Turn | null = null;
+  /** The most recent turn; follow-ups arriving for any older one are dropped. */
+  private latestTurn: Turn | null = null;
+  private footerSeq = 0;
 
   constructor(options: EmbedOptions, doc: Document = document) {
     this.doc = doc;
@@ -100,6 +123,9 @@ export class ChatWidget {
     );
     this.render();
     target.appendChild(this.host);
+    // The EmbAId browser extension cannot reach into the closed shadow root, so it asks
+    // a site's own widget to open with this event instead.
+    if (!this.inline) this.doc.addEventListener(OPEN_EVENT, this.onOpenRequest);
   }
 
   /** Apply new settings in place (the conversation starts over). */
@@ -114,6 +140,7 @@ export class ChatWidget {
     if (this.persist) {
       try {
         this.doc.defaultView?.sessionStorage.removeItem(this.conversationStorageKey());
+        this.doc.defaultView?.sessionStorage.removeItem(this.transcriptStorageKey());
       } catch {
         // storage unavailable: nothing to clear
       }
@@ -122,6 +149,7 @@ export class ChatWidget {
   }
 
   destroy(): void {
+    this.doc.removeEventListener(OPEN_EVENT, this.onOpenRequest);
     this.generation += 1;
     this.cancelActiveTurn();
     this.host.remove();
@@ -145,6 +173,8 @@ export class ChatWidget {
     this.input.value = question;
     await this.submit();
   }
+
+  private readonly onOpenRequest = (): void => this.openPanel();
 
   /** Open the floating chat from a host control. */
   openPanel(): void {
@@ -174,6 +204,61 @@ export class ChatWidget {
     return `${CONVERSATION_STORAGE_KEY}:${JSON.stringify(scope)}`;
   }
 
+  private transcriptStorageKey(): string {
+    return `${this.conversationStorageKey()}:transcript`;
+  }
+
+  private readTranscript(): StoredExchange[] {
+    if (!this.persist || !this.conversationId) return [];
+    try {
+      const raw = this.doc.defaultView?.sessionStorage.getItem(this.transcriptStorageKey());
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((item): item is StoredExchange =>
+          typeof item?.question === "string" && typeof item?.answer === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private storeExchange(exchange: StoredExchange): void {
+    if (!this.persist) return;
+    const transcript = [...this.readTranscript(), exchange].slice(-MAX_STORED_EXCHANGES);
+    try {
+      this.doc.defaultView?.sessionStorage.setItem(this.transcriptStorageKey(), JSON.stringify(transcript));
+    } catch {
+      // storage full or unavailable: the conversation still works, it just won't be redrawn
+    }
+  }
+
+  /** Draw the stored exchanges of the current conversation under the greeting. */
+  private replayTranscript(): void {
+    const transcript = this.readTranscript();
+    for (const exchange of transcript) {
+      const userRow = this.messageRow("user");
+      const question = this.el("div", "bubble");
+      question.textContent = exchange.question;
+      userRow.appendChild(question);
+      const answerRow = this.messageRow("assistant");
+      const answer = this.el("div", "bubble");
+      answer.appendChild(renderMarkdown(exchange.answer, this.doc));
+      answerRow.appendChild(answer);
+      this.log.append(userRow, answerRow);
+      this.renderFooter(
+        answerRow,
+        Array.isArray(exchange.citations) ? exchange.citations : [],
+        null,
+        exchange.messageId ?? null,
+      );
+    }
+    if (transcript.length > 0) {
+      // Starters introduce a new conversation; this one is already under way.
+      this.remainingStarters = [];
+      this.showSuggestions([], "starter");
+    }
+  }
+
   private readStoredConversation(): string | null {
     try {
       return this.doc.defaultView?.sessionStorage.getItem(this.conversationStorageKey()) ?? null;
@@ -183,8 +268,11 @@ export class ChatWidget {
   }
 
   private storeConversation(id: string): void {
+    const previous = this.conversationId;
     this.conversationId = id;
     try {
+      // A new conversation (the stored one expired or was never there) starts a new transcript.
+      if (previous !== id) this.doc.defaultView?.sessionStorage.removeItem(this.transcriptStorageKey());
       this.doc.defaultView?.sessionStorage.setItem(this.conversationStorageKey(), id);
     } catch {
       return;
@@ -201,7 +289,7 @@ export class ChatWidget {
     this.root = this.el("div", "root");
     this.root.setAttribute("data-position", this.config.position);
     this.root.setAttribute("data-mode", this.inline ? "inline" : "floating");
-    this.root.style.setProperty("--paw-primary", this.config.primaryColor);
+    this.applyColors();
 
     this.panel = this.el("div", "panel");
     this.panel.setAttribute("role", "dialog");
@@ -216,6 +304,10 @@ export class ChatWidget {
     });
 
     this.panel.appendChild(this.buildHeader());
+    if (!this.inline) {
+      this.applyPanelSize(this.readPanelSize() ?? this.config.windowSize);
+      this.panel.appendChild(this.buildResizeHandle());
+    }
 
     this.log = this.el("div", "log");
     this.log.setAttribute("role", "log");
@@ -228,26 +320,197 @@ export class ChatWidget {
     this.panel.appendChild(this.status);
 
     const footer = this.el("div", "composer-footer");
+    // The outer box folds (grid rows 1fr -> 0fr) while a reply is written; the inner one scrolls.
     const suggestions = this.el("div", "suggestions");
+    suggestions.setAttribute("data-folded", "false");
+    const trays = this.el("div", "suggestions-inner");
+    this.followUpTray = this.el("div", "tray tray--follow");
     this.starterTray = this.el("div", "tray");
-    this.clarificationTray = this.el("div", "tray");
-    suggestions.append(this.starterTray, this.clarificationTray);
+    this.clarificationTray = this.el("div", "tray tray--clarify");
+    trays.append(this.followUpTray, this.starterTray, this.clarificationTray);
+    suggestions.appendChild(trays);
+    this.suggestionBox = suggestions;
+    this.latestTurn = null;
     footer.append(suggestions, this.buildComposer(), this.buildBranding());
     this.panel.appendChild(footer);
 
-    this.launcher = this.doc.createElement("button");
-    this.launcher.className = "launcher";
-    this.launcher.type = "button";
-    this.launcher.setAttribute("aria-label", this.t("launcherOpen"));
-    this.launcher.setAttribute("aria-expanded", "false");
-    this.launcher.append(this.icon("chat", 24, "icon-chat"), this.icon("close", 22, "icon-close"));
-    this.launcher.addEventListener("click", () => this.setOpen(!this.open));
+    this.launcher = this.buildLauncher();
 
     this.root.appendChild(this.panel);
     if (!this.inline) this.root.appendChild(this.launcher);
     this.shadow.appendChild(this.root);
 
     this.renderGreeting();
+    this.replayTranscript();
+  }
+
+  /** Accent, launcher and panel colours, each with text picked for contrast. */
+  private applyColors(): void {
+    const style = this.root.style;
+    const { primaryColor, launcher, panelBackground } = this.config;
+    style.setProperty("--paw-primary", primaryColor);
+    style.setProperty("--paw-on-primary", readableOn(primaryColor));
+    const launcherColor = launcher.color || primaryColor;
+    style.setProperty("--paw-launcher", launcherColor);
+    style.setProperty("--paw-on-launcher", readableOn(launcherColor));
+    this.root.setAttribute("data-launcher", launcher.kind);
+    if (launcher.kind === "mascot") style.setProperty("--paw-mascot", `${launcher.mascotSize}px`);
+    if (panelBackground) {
+      style.setProperty("--paw-surface", panelBackground);
+      style.setProperty("--paw-surface-raised", panelBackground);
+      style.setProperty("--paw-surface-alt", `color-mix(in srgb, ${panelBackground} 90%, ${readableOn(panelBackground)})`);
+    }
+  }
+
+  private buildLauncher(): HTMLButtonElement {
+    const { launcher } = this.config;
+    const button = this.doc.createElement("button");
+    button.className = "launcher";
+    button.type = "button";
+    button.setAttribute("aria-label", this.t("launcherOpen"));
+    button.setAttribute("aria-expanded", "false");
+    button.addEventListener("click", () => this.setOpen(!this.open));
+
+    if (launcher.kind === "mascot" && launcher.mascotUrl) {
+      // The mascot stays itself when the panel opens; the panel's close button closes it.
+      button.classList.add("mascot");
+      const image = this.doc.createElement("img");
+      image.setAttribute("src", launcher.mascotUrl);
+      image.setAttribute("alt", "");
+      image.draggable = false;
+      if (this.reduceMotion) this.freezeAnimation(image);
+      button.appendChild(image);
+      return button;
+    }
+
+    if (launcher.kind === "emoji" && launcher.emoji) {
+      const face = this.el("span", "launcher-emoji icon-chat");
+      face.setAttribute("aria-hidden", "true");
+      face.textContent = launcher.emoji;
+      button.appendChild(face);
+    } else {
+      button.appendChild(this.launcherIcon(launcher.icon));
+    }
+    button.appendChild(this.icon("close", 22, "icon-close"));
+    return button;
+  }
+
+  private launcherIcon(kind: keyof typeof LAUNCHER_ICON_PATHS): SVGElement {
+    const svg = this.icon("chat", 24, "icon-chat");
+    svg.querySelector("path")?.setAttribute("d", LAUNCHER_ICON_PATHS[kind]);
+    return svg;
+  }
+
+  /** Under reduced motion an animated GIF or WebP shows its first frame only. */
+  private freezeAnimation(image: HTMLImageElement): void {
+    image.addEventListener("load", () => {
+      const canvas = this.doc.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      try {
+        canvas.getContext("2d")?.drawImage(image, 0, 0);
+        canvas.setAttribute("aria-hidden", "true");
+        image.replaceWith(canvas);
+      } catch {
+        // drawing failed: keep the moving image rather than nothing
+      }
+    }, { once: true });
+  }
+
+  // ---------- panel size ----------
+
+  private panelSizeStorageKey(): string {
+    const scope = [this.options.apiUrl.replace(/\/+$/, ""), this.options.projectId];
+    return `${PANEL_SIZE_STORAGE_KEY}:${JSON.stringify(scope)}`;
+  }
+
+  private readPanelSize(): { width: number; height: number } | null {
+    try {
+      const raw = this.doc.defaultView?.localStorage.getItem(this.panelSizeStorageKey());
+      const parsed = raw ? (JSON.parse(raw) as { width?: unknown; height?: unknown }) : null;
+      if (parsed && typeof parsed.width === "number" && typeof parsed.height === "number") {
+        return clampSize(parsed.width, parsed.height);
+      }
+    } catch {
+      // unreadable or unavailable storage: use the owner's default
+    }
+    return null;
+  }
+
+  private applyPanelSize(size: { width: number; height: number }): { width: number; height: number } {
+    const next = clampSize(size.width, size.height);
+    // Variables rather than width/height, so the phone layout's own sizes still win.
+    this.panel.style.setProperty("--paw-w", `${next.width}px`);
+    this.panel.style.setProperty("--paw-h", `${next.height}px`);
+    return next;
+  }
+
+  private currentPanelSize(): { width: number; height: number } {
+    return {
+      width: parseFloat(this.panel.style.getPropertyValue("--paw-w")) || this.config.windowSize.width,
+      height: parseFloat(this.panel.style.getPropertyValue("--paw-h")) || this.config.windowSize.height,
+    };
+  }
+
+  private storePanelSize(size: { width: number; height: number }): void {
+    try {
+      this.doc.defaultView?.localStorage.setItem(this.panelSizeStorageKey(), JSON.stringify(size));
+    } catch {
+      // storage unavailable: the size lasts for this page only
+    }
+  }
+
+  /**
+   * A grip on the panel corner away from the launcher. Dragging it (or arrow keys) grows the
+   * panel towards the page, and the size is remembered for this site.
+   */
+  private buildResizeHandle(): HTMLElement {
+    const handle = this.el("div", "resize-handle");
+    handle.setAttribute("role", "separator");
+    handle.setAttribute("aria-label", this.t("resizeLabel"));
+    handle.tabIndex = 0;
+    const onLeft = this.config.position.endsWith("right");
+    const onTop = this.config.position.startsWith("bottom");
+
+    handle.addEventListener("keydown", (event) => {
+      const key = (event as KeyboardEvent).key;
+      const grow = { ArrowLeft: [onLeft ? 1 : -1, 0], ArrowRight: [onLeft ? -1 : 1, 0], ArrowUp: [0, onTop ? 1 : -1], ArrowDown: [0, onTop ? -1 : 1] }[key];
+      if (!grow) return;
+      event.preventDefault();
+      const size = this.currentPanelSize();
+      this.storePanelSize(this.applyPanelSize({
+        width: size.width + grow[0]! * RESIZE_STEP,
+        height: size.height + grow[1]! * RESIZE_STEP,
+      }));
+    });
+
+    handle.addEventListener("pointerdown", (event) => {
+      const start = event as PointerEvent;
+      start.preventDefault();
+      const rect = this.panel.getBoundingClientRect();
+      const origin = { x: start.clientX, y: start.clientY, width: rect.width, height: rect.height };
+      handle.setPointerCapture?.(start.pointerId);
+      this.panel.setAttribute("data-resizing", "true");
+      let last = this.currentPanelSize();
+      const move = (e: Event): void => {
+        const p = e as PointerEvent;
+        const dx = p.clientX - origin.x;
+        const dy = p.clientY - origin.y;
+        last = this.applyPanelSize({
+          width: origin.width + (onLeft ? -dx : dx),
+          height: origin.height + (onTop ? -dy : dy),
+        });
+      };
+      const end = (): void => {
+        handle.removeEventListener("pointermove", move);
+        this.panel.removeAttribute("data-resizing");
+        this.storePanelSize(last);
+      };
+      handle.addEventListener("pointermove", move);
+      handle.addEventListener("pointerup", end, { once: true });
+      handle.addEventListener("pointercancel", end, { once: true });
+    });
+    return handle;
   }
 
   private buildHeader(): HTMLElement {
@@ -320,8 +583,12 @@ export class ChatWidget {
   private buildBranding(): HTMLElement {
     const branding = this.el("div", "branding");
     branding.append(this.doc.createTextNode(`${this.t("poweredBy")} `));
-    const brand = this.doc.createElement("strong");
+    const brand = this.doc.createElement("a");
+    brand.className = "brand";
     brand.textContent = "EmbAId";
+    brand.setAttribute("href", OFFICIAL_SITE);
+    brand.setAttribute("target", "_blank");
+    brand.setAttribute("rel", "noopener noreferrer");
     branding.appendChild(brand);
     return branding;
   }
@@ -338,13 +605,14 @@ export class ChatWidget {
   }
 
   private showSuggestions(items: string[], source: SuggestionSource): void {
-    const tray = source === "starter" ? this.starterTray : this.clarificationTray;
+    const tray = { starter: this.starterTray, clarification: this.clarificationTray, "follow-up": this.followUpTray }[source];
     tray.replaceChildren();
     tray.removeAttribute("aria-label");
     tray.removeAttribute("role");
     if (items.length === 0) return;
     tray.setAttribute("role", "group");
-    tray.setAttribute("aria-label", this.t(source === "starter" ? "startersLabel" : "quickRepliesLabel"));
+    const labels = { starter: "startersLabel", clarification: "quickRepliesLabel", "follow-up": "followUpsLabel" } as const;
+    tray.setAttribute("aria-label", this.t(labels[source]));
     items.forEach((text, index) => {
       const chip = this.doc.createElement("button");
       chip.className = "starter";
@@ -369,6 +637,11 @@ export class ChatWidget {
   }
 
   private applyTheme(): void {
+    // A custom background decides the palette, so text always reads on it.
+    if (this.config.panelBackground) {
+      this.host.setAttribute("data-theme", isDark(this.config.panelBackground) ? "dark" : "light");
+      return;
+    }
     const view = this.doc.defaultView;
     const prefersDark =
       this.config.theme === "dark" ||
@@ -449,9 +722,10 @@ export class ChatWidget {
   private setBusy(busy: boolean): void {
     this.busy = busy;
     this.status.textContent = busy ? this.t("thinking") : "";
-    for (const tray of [this.starterTray, this.clarificationTray]) {
+    for (const tray of [this.followUpTray, this.starterTray, this.clarificationTray]) {
       for (const button of tray.querySelectorAll("button")) button.disabled = busy;
     }
+    this.suggestionBox.setAttribute("data-folded", String(busy));
     this.syncComposer();
   }
 
@@ -656,11 +930,17 @@ export class ChatWidget {
     this.settleThought(turn);
     if (turn.container && turn.bubble) {
       this.paint(turn, false);
-      this.renderCitations(turn.container, turn.citations);
-      if (turn.done) this.renderConfidence(turn.container, turn.done);
-      if (turn.messageId) this.renderFeedback(turn.container, turn.messageId);
+      this.renderFooter(turn.container, turn.citations, turn.done, turn.messageId);
     }
     const hasReply = Boolean(turn.received.trim());
+    if (hasReply && turn.done) {
+      this.storeExchange({
+        question: turn.question,
+        answer: turn.received,
+        citations: turn.citations,
+        messageId: turn.messageId,
+      });
+    }
     if (hasReply && turn.source !== "clarification") {
       this.remainingStarters = turn.source === "typed"
         ? []
@@ -668,6 +948,7 @@ export class ChatWidget {
       this.showSuggestions(this.remainingStarters, "starter");
     }
     this.showSuggestions(turn.quickReplies, "clarification");
+    this.showFollowUps(hasReply ? turn.followUps : []);
     this.setPresence("presenceOnline");
     this.setBusy(false);
     this.scroll();
@@ -717,16 +998,87 @@ export class ChatWidget {
     this.scroll();
   }
 
-  private renderCitations(target: HTMLElement, citations: Citation[]): void {
-    if (citations.length === 0) return;
+  /** Follow-up suggestions take the starters' place; without them the starters come back. */
+  private showFollowUps(items: string[]): void {
+    this.showSuggestions(items, "follow-up");
+    this.starterTray.hidden = items.length > 0;
+  }
 
+  /**
+   * One quiet row under an answer: confidence, a sources toggle and feedback. The sources
+   * list folds open below it, so a long list never pushes the next question away.
+   */
+  private renderFooter(
+    target: HTMLElement,
+    citations: Citation[],
+    done: DoneInfo | null,
+    messageId: string | null,
+  ): void {
+    const row = this.el("div", "meta-row");
+
+    if (done?.confidence !== null && done?.confidence !== undefined) {
+      const value = Math.max(0, Math.min(1, done.confidence));
+      const pill = this.el("span", "confidence");
+      pill.setAttribute("data-level", !done.answered ? "low" : value >= 0.7 ? "high" : "mid");
+      pill.title = `${this.t("confidence")} ${value.toFixed(2)}`;
+      pill.append(this.el("i", "confidence-dot"), `${this.t("confidence")} ${Math.round(value * 100)}%`);
+      row.appendChild(pill);
+    }
+
+    let panel: HTMLElement | null = null;
+    if (citations.length > 0) {
+      this.footerSeq += 1;
+      const panelId = `paw-sources-${this.footerSeq}`;
+      const toggle = this.doc.createElement("button");
+      toggle.type = "button";
+      toggle.className = "sources-toggle";
+      toggle.setAttribute("aria-expanded", "false");
+      toggle.setAttribute("aria-controls", panelId);
+      toggle.append(
+        citations.length === 1 ? this.t("sourcesOne") : format(this.t("sourcesMany"), { n: citations.length }),
+        this.el("span", "chev"),
+      );
+
+      panel = this.el("div", "fold sources");
+      panel.id = panelId;
+      panel.setAttribute("data-open", "false");
+      panel.setAttribute("inert", "");
+      const inner = this.el("div", "fold-inner");
+      inner.appendChild(this.citationList(citations));
+      panel.appendChild(inner);
+
+      toggle.addEventListener("click", () => {
+        const open = toggle.getAttribute("aria-expanded") !== "true";
+        toggle.setAttribute("aria-expanded", String(open));
+        panel?.setAttribute("data-open", String(open));
+        panel?.toggleAttribute("inert", !open);
+        if (open) this.later(() => this.scrollIntoViewIfLast(target), 220);
+      });
+      row.appendChild(toggle);
+    }
+
+    if (messageId) row.appendChild(this.feedbackButtons(messageId));
+    if (row.childElementCount > 0) target.appendChild(row);
+    if (panel) target.appendChild(panel);
+
+    if (done?.flagged) {
+      const note = this.el("div", "gap-note");
+      note.textContent = this.t("gapLogged");
+      target.appendChild(note);
+    }
+  }
+
+  private scrollIntoViewIfLast(row: HTMLElement): void {
+    if (row === this.log.lastElementChild) this.scroll();
+  }
+
+  private citationList(citations: Citation[]): HTMLElement {
     const block = this.el("div", "citations");
     block.setAttribute("aria-label", this.t("citationsLabel"));
-
     citations.forEach((citation, index) => {
       const chip = citation.url ? this.doc.createElement("a") : this.doc.createElement("span");
       chip.className = "citation";
-      chip.style.animationDelay = `${index * 60}ms`;
+      chip.style.setProperty("--i", String(index));
       if (citation.url) {
         chip.setAttribute("href", citation.url);
         chip.setAttribute("target", "_blank");
@@ -740,53 +1092,37 @@ export class ChatWidget {
       chip.append(number, label);
       block.appendChild(chip);
     });
-
-    target.appendChild(block);
+    return block;
   }
 
-  private renderConfidence(target: HTMLElement, done: DoneInfo): void {
-    if (done.confidence !== null) {
-      const row = this.el("div", "confidence");
-      row.setAttribute("data-low", String(!done.answered));
-      const label = this.el("span", "confidence-label");
-      label.textContent = this.t("confidence");
-      const bar = this.el("i", "confidence-bar");
-      bar.style.setProperty("--w", `${Math.round(Math.max(0, Math.min(1, done.confidence)) * 100)}%`);
-      const value = this.el("span", "confidence-value");
-      value.textContent = done.confidence.toFixed(2);
-      row.append(label, bar, value);
-      target.appendChild(row);
-    }
-    if (done.flagged) {
-      const note = this.el("div", "gap-note");
-      note.textContent = this.t("gapLogged");
-      target.appendChild(note);
-    }
-  }
-
-  private renderFeedback(target: HTMLElement, messageId: string): void {
-    const meta = this.el("div", "meta-row");
+  private feedbackButtons(messageId: string): HTMLElement {
     const row = this.el("div", "feedback");
-
     for (const value of ["up", "down"] as const) {
       const button = this.doc.createElement("button");
       button.type = "button";
       button.appendChild(this.icon(value, 15));
       button.setAttribute("aria-label", this.t(value === "up" ? "feedbackUp" : "feedbackDown"));
       button.setAttribute("aria-pressed", "false");
+      button.dataset.value = value;
+      button.addEventListener("animationend", (event) => {
+        if (event.target === button || (event.target as Element).localName === "svg") delete button.dataset.pop;
+      });
       button.addEventListener("click", () => {
+        if (button.getAttribute("aria-pressed") === "true") return;
         for (const sibling of Array.from(row.children)) {
           sibling.setAttribute("aria-pressed", "false");
         }
         button.setAttribute("aria-pressed", "true");
+        // Restart the press animation even on a quick second tap.
+        delete button.dataset.pop;
+        void button.offsetWidth;
+        button.dataset.pop = value;
         this.status.textContent = this.t("feedbackThanks");
         void this.api.sendFeedback(messageId, value);
       });
       row.appendChild(button);
     }
-
-    meta.appendChild(row);
-    target.appendChild(meta);
+    return row;
   }
 
   // ---------- send ----------
@@ -832,9 +1168,11 @@ export class ChatWidget {
       messageId: null,
       done: null,
       quickReplies: [],
+      followUps: [],
     };
 
     this.activeTurn = turn;
+    this.latestTurn = turn;
     turn.typingTimer = this.later(() => {
       if (this.activeTurn !== turn || turn.thought || turn.container) return;
       const typing = this.el("div", "typing");
@@ -874,6 +1212,12 @@ export class ChatWidget {
         onQuickReplies: live((items) => {
           turn.quickReplies = items;
         }),
+        onFollowUps: (items) => {
+          // Sent after done, so it bypasses the live() gate; a newer turn or a reset wins.
+          if (this.latestTurn !== turn) return;
+          turn.followUps = items.slice(0, 2);
+          if (this.activeTurn !== turn && turn.received.trim()) this.showFollowUps(turn.followUps);
+        },
         onDone: live((info) => {
           turn.done = info;
           turn.streamDone = true;

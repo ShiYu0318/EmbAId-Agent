@@ -7,14 +7,33 @@ import { ApiError } from "@/lib/api/errors";
 import { apiBaseUrl } from "@/lib/api/config";
 import { useAuth } from "@/lib/auth/context";
 import { LOCALE_LABELS, LOCALES, useI18n } from "@/lib/i18n";
-import { Button, Field, Input, InlineError } from "@/components/ui";
+import { Button, Field, Input, InlineError, InlineNotice, PasswordInput } from "@/components/ui";
+import { safeNext } from "@/lib/safe-next";
 
 type Mode = "login" | "signup";
+
+const STAGES = ["auth.stage1", "auth.stage2", "auth.stage3", "auth.stage4"] as const;
+
+/**
+ * The landing page's particle field (public/hero.js, a copy of apps/landing/hero.js).
+ * It is a self-starting script bound to the canvas it finds, so it is added on every mount:
+ * after a sign-out the login page renders a fresh canvas that needs its own run.
+ */
+function useHeroParticles() {
+  useEffect(() => {
+    const script = document.createElement("script");
+    script.src = "/hero.js";
+    script.async = true;
+    document.body.appendChild(script);
+    return () => script.remove();
+  }, []);
+}
 
 function LoginForm() {
   const { t, locale, setLocale } = useI18n();
   const otherLocale = LOCALES[(LOCALES.indexOf(locale) + 1) % LOCALES.length];
   const { ready, user, login, signup } = useAuth();
+  useHeroParticles();
   const router = useRouter();
   const params = useSearchParams();
 
@@ -27,9 +46,12 @@ function LoginForm() {
   const [busy, setBusy] = useState(false);
   const [googleEnabled, setGoogleEnabled] = useState(false);
 
+  const next = safeNext(params.get("next"));
+  const googleLogin = `${apiBaseUrl()}/auth/oauth/google${next ? `?next=${encodeURIComponent(next)}` : ""}`;
+
   useEffect(() => {
-    if (ready && user) router.replace("/");
-  }, [ready, user, router]);
+    if (ready && user) router.replace(next ?? "/");
+  }, [ready, user, router, next]);
 
   useEffect(() => {
     if (params.get("oauth_error")) setError(t("auth.oauthError"));
@@ -71,7 +93,6 @@ function LoginForm() {
           organization_name: organizationName || undefined,
         });
       }
-      router.replace("/");
     } catch (err) {
       setError(messageFor(err));
     } finally {
@@ -83,27 +104,25 @@ function LoginForm() {
 
   return (
     <main className="auth-split">
-      <aside className="auth-aside" aria-hidden="true">
-        <span className="auth-aside__eyebrow">
-          {t("common.appName")} <span>{t("auth.asideTag")}</span>
-        </span>
+      <aside className="auth-aside">
+        <section className="hero auth-hero" aria-hidden="true">
+          <canvas className="hero__canvas" data-hero-canvas />
+          <div className="hero__glow" />
+        </section>
         <div className="auth-aside__lead">
+          <span className="auth-aside__eyebrow">
+            {t("common.appName")} <span>{t("auth.asideTag")}</span>
+          </span>
           <h2 className="auth-aside__title">{t("auth.asideTitle")}</h2>
           <p className="auth-aside__text">{t("auth.asideSubtitle")}</p>
         </div>
-        <div className="auth-demo">
-          <div className="auth-demo__head">
-            <span className="auth-demo__avatar">E</span>
-            <span className="auth-demo__name">{t("auth.demoLabel")}</span>
-          </div>
-          <div className="auth-demo__bubble auth-demo__bubble--user">
-            {t("auth.demoQuestion")}
-          </div>
-          <div className="auth-demo__bubble auth-demo__bubble--bot">
-            {t("auth.demoAnswer")}
-          </div>
-          <div className="auth-demo__source">{t("auth.demoSource")}</div>
-        </div>
+        <ol className="auth-stages" data-hero-stage aria-label={t("auth.stagesLabel")}>
+          {STAGES.map((key) => (
+            <li key={key} data-stage>
+              {t(key)}
+            </li>
+          ))}
+        </ol>
       </aside>
 
       <section className="auth-panel">
@@ -139,8 +158,8 @@ function LoginForm() {
             />
           </Field>
           <Field label={t("auth.password")} hint={isLogin ? undefined : t("auth.passwordHint")}>
-            <Input
-              type="password"
+            <PasswordInput
+              meter={!isLogin}
               autoComplete={isLogin ? "current-password" : "new-password"}
               required
               minLength={isLogin ? undefined : 10}
@@ -168,6 +187,7 @@ function LoginForm() {
             </>
           )}
 
+          {next && !error && <InlineNotice>{t("auth.signInToContinue")}</InlineNotice>}
           {error && <InlineError>{error}</InlineError>}
 
           <Button type="submit" variant="primary" fullWidth loading={busy}>
@@ -180,7 +200,7 @@ function LoginForm() {
             <div className="auth-divider">
               <span>{t("auth.orDivider")}</span>
             </div>
-            <a className="auth-google" href={`${apiBaseUrl()}/auth/oauth/google`}>
+            <a className="auth-google" href={googleLogin}>
               <GoogleMark />
               {t("auth.continueWithGoogle")}
             </a>

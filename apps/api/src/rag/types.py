@@ -57,6 +57,9 @@ class RetrievalTrace:
     embedding_model: str | None = None
     # One entry per retrieval round when adaptive retrieval is on; empty otherwise.
     rounds: list[dict[str, Any]] = field(default_factory=list)
+    # Time from starting the answer stream to its first text: the model reading the prompt.
+    # Kept outside timings_ms, which it is part of ("generate"), so durations add up.
+    first_token_ms: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -73,6 +76,7 @@ class RetrievalTrace:
             "answered": self.answered,
             "refusal_reason": self.refusal_reason,
             "timings_ms": dict(self.timings_ms),
+            "first_token_ms": self.first_token_ms,
             "models": {"chat": self.chat_model, "embedding": self.embedding_model},
             "rounds": [dict(item) for item in self.rounds],
         }

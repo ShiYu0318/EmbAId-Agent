@@ -7,10 +7,11 @@ from sqlalchemy import select
 
 from ...config import get_settings
 from ...db.models import Organization, Project
-from ...providers.registry import CHAT_PROVIDERS, EMBEDDING_PROVIDERS
+from ...providers.registry import CHAT_PROVIDERS, EMBEDDING_PROVIDERS, ProviderNotConfiguredError
+from ...rag.starters import GENERATED_KEY, generate_starter_questions
 from .. import validation
 from ..deps import CurrentUser, SessionDep, owned_organization, owned_project
-from ..errors import ApiError
+from ..errors import ApiError, ProviderUnavailable
 from ..services.templates import PersonaTemplate, get_template, list_templates, template_keys
 
 router = APIRouter(prefix="/v1", tags=["projects"])
@@ -19,9 +20,7 @@ router = APIRouter(prefix="/v1", tags=["projects"])
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=160)
     template: str | None = Field(default=None, max_length=40)
-    system_prompt: str | None = Field(
-        default=None, max_length=validation.MAX_SYSTEM_PROMPT_CHARS
-    )
+    system_prompt: str | None = Field(default=None, max_length=validation.MAX_SYSTEM_PROMPT_CHARS)
     chat_provider: str | None = Field(default=None, max_length=40)
     chat_model: str | None = Field(default=None, max_length=120)
     embedding_provider: str | None = Field(default=None, max_length=40)
@@ -31,11 +30,18 @@ class ProjectCreate(BaseModel):
     staleness_days: int | None = Field(default=None, ge=1, le=3650)
 
 
+NULLABLE = {"system_prompt", "retrieval_candidates", "retrieval_top_k", "rerank_min_score"}
+
+
+class RetrievalDefaults(BaseModel):
+    candidates: int
+    top_k: int
+    rerank_min_score: float
+
+
 class ProjectUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=160)
-    system_prompt: str | None = Field(
-        default=None, max_length=validation.MAX_SYSTEM_PROMPT_CHARS
-    )
+    system_prompt: str | None = Field(default=None, max_length=validation.MAX_SYSTEM_PROMPT_CHARS)
     chat_provider: str | None = Field(default=None, max_length=40)
     chat_model: str | None = Field(default=None, max_length=120)
     embedding_provider: str | None = Field(default=None, max_length=40)
@@ -43,15 +49,19 @@ class ProjectUpdate(BaseModel):
     default_locale: str | None = Field(default=None, max_length=10)
     confidence_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     staleness_days: int | None = Field(default=None, ge=1, le=3650)
+    retrieval_candidates: int | None = Field(default=None, ge=5, le=100)
+    retrieval_top_k: int | None = Field(default=None, ge=1, le=12)
+    rerank_min_score: float | None = Field(default=None, ge=0.0, le=1.0)
 
     @model_validator(mode="before")
     @classmethod
     def _reject_nulls(cls, data: Any) -> Any:
-        # Leaving a field out means "keep it". Only the system prompt can be cleared
-        # with null; the other columns are required, so a null would fail on write.
+        # Leaving a field out means "keep it". The system prompt and the retrieval
+        # overrides can be cleared with null (back to the default); the other columns are
+        # required, so a null would fail on write.
         if isinstance(data, dict):
             nulls = sorted(
-                name for name, value in data.items() if value is None and name != "system_prompt"
+                name for name, value in data.items() if value is None and name not in NULLABLE
             )
             if nulls:
                 raise ValueError(f"{', '.join(nulls)} cannot be null; omit to leave unchanged")
@@ -72,6 +82,10 @@ class ProjectPayload(BaseModel):
     widget_config: dict[str, Any]
     confidence_threshold: float
     staleness_days: int
+    retrieval_candidates: int | None = None
+    retrieval_top_k: int | None = None
+    rerank_min_score: float | None = None
+    retrieval_defaults: RetrievalDefaults
     created_at: datetime
 
 
@@ -84,16 +98,40 @@ class WidgetConfigPayload(BaseModel):
     accent_color: str = Field(default="#0033ff", max_length=20)
     theme: Literal["light", "dark", "auto"] = "auto"
     position: Literal["bottom-right", "bottom-left", "top-right", "top-left"] = "bottom-right"
+    # None follows the light/dark theme; a colour replaces the panel's surface.
+    panel_background: str | None = Field(default=None, max_length=20)
+    launcher_kind: Literal["icon", "emoji", "mascot"] = "icon"
+    launcher_icon: Literal["chat", "sparkle", "help", "bot"] = "chat"
+    launcher_emoji: str = Field(default="", max_length=16)
+    # None uses the accent colour.
+    launcher_color: str | None = Field(default=None, max_length=20)
+    mascot_url: str | None = Field(default=None, max_length=2000)
+    mascot_size: int = Field(default=120, ge=64, le=240)
+    window_width: int = Field(default=400, ge=320, le=720)
+    window_height: int = Field(default=640, ge=420, le=900)
 
-    @field_validator("bot_avatar_url")
+    @field_validator("bot_avatar_url", "mascot_url")
     @classmethod
-    def _avatar_is_http(cls, value: str | None) -> str | None:
+    def _image_is_http(cls, value: str | None) -> str | None:
         return validation.http_url(value)
 
     @field_validator("accent_color")
     @classmethod
     def _accent_is_hex(cls, value: str) -> str:
         return validation.hex_color(value)
+
+    @field_validator("panel_background", "launcher_color")
+    @classmethod
+    def _optional_hex(cls, value: str | None) -> str | None:
+        return validation.hex_color(value) if value else None
+
+    @model_validator(mode="after")
+    def _launcher_is_complete(self) -> "WidgetConfigPayload":
+        if self.launcher_kind == "emoji" and not self.launcher_emoji.strip():
+            raise ValueError("an emoji launcher needs an emoji")
+        if self.launcher_kind == "mascot" and not self.mascot_url:
+            raise ValueError("a mascot launcher needs a mascot image")
+        return self
 
     @field_validator("suggested_questions")
     @classmethod
@@ -129,7 +167,20 @@ def _project_payload(project: Project) -> ProjectPayload:
         widget_config=project.widget_config or {},
         confidence_threshold=project.confidence_threshold,
         staleness_days=project.staleness_days,
+        retrieval_candidates=project.retrieval_candidates,
+        retrieval_top_k=project.retrieval_top_k,
+        rerank_min_score=project.rerank_min_score,
+        retrieval_defaults=_retrieval_defaults(),
         created_at=project.created_at,
+    )
+
+
+def _retrieval_defaults() -> RetrievalDefaults:
+    settings = get_settings()
+    return RetrievalDefaults(
+        candidates=settings.retrieval_candidates,
+        top_k=settings.retrieval_top_k,
+        rerank_min_score=settings.rerank_min_score,
     )
 
 
@@ -266,6 +317,50 @@ async def replace_widget_config(
     project_id: str, payload: WidgetConfigPayload, user: CurrentUser, session: SessionDep
 ) -> WidgetConfigPayload:
     project = await owned_project(session, user, project_id)
-    project.widget_config = payload.model_dump()
+    previous = project.widget_config or {}
+    config: dict[str, Any] = payload.model_dump()
+    # Drafts written from the crawled site are not part of the editable config; keep them.
+    if GENERATED_KEY in previous:
+        config[GENERATED_KEY] = previous[GENERATED_KEY]
+    project.widget_config = config
     await session.commit()
     return payload
+
+
+class GeneratedQuestionsPayload(BaseModel):
+    questions: list[str] = Field(default_factory=list)
+    generated_at: datetime | None = None
+
+
+def _generated(config: dict[str, Any] | None) -> GeneratedQuestionsPayload:
+    stored = (config or {}).get(GENERATED_KEY)
+    if not isinstance(stored, dict):
+        return GeneratedQuestionsPayload()
+    return GeneratedQuestionsPayload(
+        questions=[q for q in stored.get("questions") or [] if isinstance(q, str)],
+        generated_at=stored.get("generated_at"),
+    )
+
+
+@router.get("/projects/{project_id}/generated-questions", response_model=GeneratedQuestionsPayload)
+async def get_generated_questions(
+    project_id: str, user: CurrentUser, session: SessionDep
+) -> GeneratedQuestionsPayload:
+    """Starter questions written from the crawled site, offered as drafts in Widget Studio."""
+    project = await owned_project(session, user, project_id)
+    return _generated(project.widget_config)
+
+
+@router.post("/projects/{project_id}/generated-questions", response_model=GeneratedQuestionsPayload)
+async def regenerate_questions(
+    project_id: str, user: CurrentUser, session: SessionDep
+) -> GeneratedQuestionsPayload:
+    """Write the drafts again from the project's current documents."""
+    await owned_project(session, user, project_id)
+    try:
+        await generate_starter_questions(project_id)
+    except ProviderNotConfiguredError as exc:
+        raise ProviderUnavailable(str(exc)) from exc
+    project = await owned_project(session, user, project_id)
+    await session.refresh(project)
+    return _generated(project.widget_config)

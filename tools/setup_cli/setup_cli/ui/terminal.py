@@ -30,10 +30,11 @@ def render_terminal(
     console = console or Console()
     msg = messages(language)
     console.print(Text(msg["title"], style="bold"))
-    system = " · ".join(
-        str(report.platform.get(key, "unknown"))
-        for key in ("operating_system", "architecture")
-    )
+    os_label = str(report.platform.get("operating_system", "unknown"))
+    distribution_name = report.platform.get("distribution_name")
+    if isinstance(distribution_name, str) and distribution_name and distribution_name != "unknown":
+        os_label = f"{os_label} ({distribution_name})"
+    system = f"{os_label} · {report.platform.get('architecture', 'unknown')}"
     console.print(
         _safe_text(
             f"{system} · Python {report.platform.get('python_version', 'unknown')}"

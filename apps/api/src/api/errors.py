@@ -8,6 +8,28 @@ class ApiError(HTTPException):
         super().__init__(status_code=status_code, detail={"code": self.code, "message": message})
 
 
+class UnsafeUrl(ApiError):
+    """An address that points at this machine or a private network, refused to prevent SSRF."""
+
+    code = "unsafe_url"
+
+
+class WrongPassword(ApiError):
+    """The current password given to change it does not match."""
+
+    code = "wrong_password"
+
+
+class EmptyFile(ApiError):
+    code = "empty_file"
+
+
+class InvalidWebhookUrl(ApiError):
+    """Not an absolute public http(s) address, or not https in production."""
+
+    code = "invalid_webhook_url"
+
+
 class NotFound(ApiError):
     code = "not_found"
 

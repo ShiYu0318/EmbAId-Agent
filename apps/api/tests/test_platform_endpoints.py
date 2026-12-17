@@ -3,7 +3,7 @@ from collections.abc import Iterator
 import pytest
 from httpx import AsyncClient
 
-from src.db.models import Conversation, FlaggedQuestion, Message
+from src.db.models import Conversation, Document, DocumentChunk, FlaggedQuestion, Message
 from src.db.session import session_scope
 from src.ingestion import runtime
 from src.search.factory import set_search_backend
@@ -124,6 +124,49 @@ async def test_trace_readable_by_owner_session(authed_client: AsyncClient) -> No
     assert response.status_code == 200
 
 
+async def _seed_chunk(project_id: str, title: str, content: str) -> str:
+    async with session_scope() as session:
+        document = Document(project_id=project_id, title=title)
+        session.add(document)
+        await session.flush()
+        chunk = DocumentChunk(document_id=document.id, project_id=project_id, content=content)
+        session.add(chunk)
+        await session.flush()
+        return chunk.id
+
+
+async def test_trace_names_the_chunks_it_retrieved(authed_client: AsyncClient) -> None:
+    project_id, _, _ = await _project_with_keys(authed_client)
+    other_id, _, _ = await _project_with_keys(authed_client)
+    passage = "  搭乘高鐵至桃園站，\n轉乘 132 號公車即可抵達。" + "很長" * 200
+    mine = await _seed_chunk(project_id, "交通資訊", passage)
+    theirs = await _seed_chunk(other_id, "別人的文件", "不該出現")
+    async with session_scope() as session:
+        conversation = Conversation(project_id=project_id, channel="widget")
+        session.add(conversation)
+        await session.flush()
+        message = Message(
+            conversation_id=conversation.id,
+            role="assistant",
+            content="回答",
+            retrieval_trace={
+                "vector_hits": [{"chunk_id": mine, "rank": 1, "score": 0.9}],
+                "lexical_hits": [{"chunk_id": theirs, "rank": 1, "score": 1.0}],
+                "reranked": [{"chunk_id": "chunk_deleted_since", "rerank_score": 0.5}],
+            },
+        )
+        session.add(message)
+        await session.flush()
+        message_id = message.id
+
+    chunks = (await authed_client.get(f"/v1/messages/{message_id}/trace")).json()["chunks"]
+
+    assert set(chunks) == {mine}
+    assert chunks[mine]["document_title"] == "交通資訊"
+    assert chunks[mine]["excerpt"].startswith("搭乘高鐵至桃園站， 轉乘 132 號公車")
+    assert len(chunks[mine]["excerpt"]) <= 121
+
+
 async def test_analytics_reports_refusals_and_satisfaction(authed_client: AsyncClient) -> None:
     project_id, publishable, _ = await _project_with_keys(authed_client)
     answered = await _seed_answer(project_id, answered=True)
@@ -151,6 +194,48 @@ async def test_analytics_reports_refusals_and_satisfaction(authed_client: AsyncC
     assert sum(body["confidence_histogram"]) <= body["answers"]
     assert {item["label"] for item in body["channels"]} <= {"widget", "dashboard", "api"}
     assert body["previous"]["conversations"] == 0
+
+
+async def test_popular_questions_count_a_followup_by_its_topic(authed_client: AsyncClient) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    project_id, _, _ = await _project_with_keys(authed_client)
+    now = datetime.now(UTC)
+    exchanges = [
+        [("學位考試什麼時候截止？", None), ("那要準備哪些文件？", "學位考試要準備哪些文件？")],
+        [("獎學金怎麼申請？", None), ("那要準備哪些文件？", "獎學金申請要準備哪些文件？")],
+    ]
+    async with session_scope() as session:
+        for exchange in exchanges:
+            conversation = Conversation(project_id=project_id, channel="widget")
+            session.add(conversation)
+            await session.flush()
+            for turn, (question, rewritten) in enumerate(exchange):
+                at = now - timedelta(minutes=10 - 2 * turn)
+                trace = {"answered": True, "rewritten_query": rewritten or question}
+                session.add_all(
+                    [
+                        Message(
+                            conversation_id=conversation.id,
+                            role="user",
+                            content=question,
+                            created_at=at,
+                        ),
+                        Message(
+                            conversation_id=conversation.id,
+                            role="assistant",
+                            content="回答",
+                            retrieval_trace=trace,
+                            created_at=at + timedelta(seconds=5),
+                        ),
+                    ]
+                )
+
+    response = await authed_client.get(f"/v1/projects/{project_id}/analytics")
+
+    questions = {item["question"] for item in response.json()["top_questions"]}
+    assert "那要準備哪些文件？" not in questions
+    assert {"學位考試要準備哪些文件？", "獎學金申請要準備哪些文件？"} <= questions
 
 
 async def test_knowledge_gap_listing_ranks_by_occurrence(authed_client: AsyncClient) -> None:
@@ -257,6 +342,19 @@ async def test_webhook_rejects_relative_url(authed_client: AsyncClient) -> None:
     )
 
     assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "invalid_webhook_url"
+
+
+async def test_webhook_rejects_a_private_network_url(authed_client: AsyncClient) -> None:
+    project_id, _, _ = await _project_with_keys(authed_client)
+
+    response = await authed_client.post(
+        f"/v1/projects/{project_id}/webhooks",
+        json={"url": "http://127.0.0.1/hook", "subscribed_events": []},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "invalid_webhook_url"
 
 
 async def test_webhooks_scoped_to_owner(authed_client: AsyncClient, client: AsyncClient) -> None:

@@ -61,6 +61,14 @@ def _child_environment(
         "fnm_dir",
         "fnm_multishell_path",
         "pnpm_home",
+        "xdg_config_home",
+        "xdg_cache_home",
+        "xdg_data_home",
+        "xdg_state_home",
+        "xdg_runtime_dir",
+        "lang",
+        "lc_all",
+        "lc_ctype",
     }
     source = os.environ if environment is None else environment
     env = {key: value for key, value in source.items() if key.lower() in allowed}

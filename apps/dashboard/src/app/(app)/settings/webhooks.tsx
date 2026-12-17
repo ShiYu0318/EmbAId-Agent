@@ -166,7 +166,7 @@ function WebhookRow({ hook, onRemoved }: { hook: Webhook; onRemoved: () => void 
                             <td><Badge tone={deliveryTone[state]}>{t(deliveryLabels[state])}</Badge></td>
                             <td>{delivery.status_code ?? "—"}</td>
                             <td>{delivery.attempts}</td>
-                            <td><time dateTime={delivery.created_at}>{formatDateTime(delivery.created_at, locale)}</time></td>
+                            <td><time dateTime={delivery.created_at}>{formatDateTime(delivery.created_at)}</time></td>
                           </tr>
                         );
                       })}
@@ -240,7 +240,7 @@ export function Webhooks({ projectId }: { projectId: string }) {
           {loading && !data ? (
             <LoadingBlock label={t("common.loading")} />
           ) : error ? (
-            <StateBlock title={t("common.loadFailed")} />
+            <StateBlock tone="error" title={t("common.loadFailed")} />
           ) : !data?.length ? (
             <StateBlock title={t("settings.noWebhooks")} />
           ) : (

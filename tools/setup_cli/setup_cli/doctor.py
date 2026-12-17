@@ -27,9 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _ensure_safe_stdout() -> None:
-    """Use UTF-8 on Windows redirected streams so zh-TW text/JSON never raises UnicodeEncodeError."""
-    if sys.platform != "win32":
-        return
+    """Use UTF-8 on non-UTF-8 streams so zh-TW text/JSON never raises UnicodeEncodeError."""
     reconfigure = getattr(sys.stdout, "reconfigure", None)
     if callable(reconfigure):
         encoding = (getattr(sys.stdout, "encoding", "") or "").lower().replace("_", "-")

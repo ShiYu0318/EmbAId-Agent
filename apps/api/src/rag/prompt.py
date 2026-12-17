@@ -68,6 +68,8 @@ goodbye or reaction. No reference documents were searched for it.
 - Reply in one or two short, friendly sentences, in {{locale}}.
 - Acknowledge the message and, when it fits, invite the user to ask about anything you can
   help with.
+- If the user asks who you are, introduce yourself by the name in your persona, if it gives
+  one, and say you answer questions from this organisation's documents.
 - Never state facts, give advice, make promises or answer questions from general knowledge.
   If the user wants information, ask them to send their question.
 - Write plain natural language. Never output XML or HTML tags, source ids, markers or
@@ -145,8 +147,46 @@ def resolve_reply_locale(
     return fallback
 
 
+LANGUAGE_NAMES = {
+    "zh-tw": "Traditional Chinese (繁體中文)",
+    "zh-hk": "Traditional Chinese (繁體中文)",
+    "zh-cn": "Simplified Chinese (简体中文)",
+    "zh": "Traditional Chinese (繁體中文)",
+    "en": "English",
+    "ja": "Japanese (日本語)",
+    "ko": "Korean (한국어)",
+}
+
+
+def language_name(locale: str) -> str:
+    key = locale.lower()
+    return LANGUAGE_NAMES.get(key) or LANGUAGE_NAMES.get(key.split("-")[0]) or locale
+
+
+def language_reminder(locale: str) -> str:
+    """The answer language, repeated right after the question.
+
+    The system prompt states it once, thousands of tokens earlier; small local models then
+    answer a Chinese question about Chinese pages in English. A reminder next to the question,
+    naming the language rather than its code, keeps them on it.
+    """
+    return f"Write your answer in {language_name(locale)}."
+
+
 def _persona(project: Project) -> str:
-    return (project.system_prompt or "").strip() or DEFAULT_PERSONA
+    persona = (project.system_prompt or "").strip() or DEFAULT_PERSONA
+    config = project.widget_config if isinstance(project.widget_config, dict) else {}
+    name = sanitize(str(config.get("bot_name") or "")).strip()
+    if not name:
+        return persona
+    # The name visitors see in the widget header; without it the model calls itself
+    # "a support assistant" when greeted. Told to introduce itself by name, llama3 opened
+    # most answers with "小幫手 here!" and carried on in English, so the name is kept for
+    # when the visitor asks who it is.
+    return (
+        f"{persona}\nYour name is {name}. Say your name when the user asks who you are or "
+        "greets you; do not open answers to questions with a self-introduction."
+    )
 
 
 def build_system_prompt(project: Project, locale: str) -> str:
@@ -190,7 +230,8 @@ def build_messages(
         HumanMessage(
             f"{CONTEXT_OPEN}\n{render_context(chunks)}\n{CONTEXT_CLOSE}\n\n"
             f"{QUESTION_OPEN}\n{sanitize(question)}\n{QUESTION_CLOSE}\n\n"
-            "Answer only the latest question. Include only facts needed to answer it."
+            "Answer only the latest question. Include only facts needed to answer it. "
+            + language_reminder(resolved)
         )
     )
     return messages
@@ -209,7 +250,12 @@ def build_direct_messages(
     for turn in history[-DIRECT_HISTORY_TURNS:]:
         content = sanitize(turn.content)
         messages.append(AIMessage(content) if turn.role == "assistant" else HumanMessage(content))
-    messages.append(HumanMessage(f"{QUESTION_OPEN}\n{sanitize(question)}\n{QUESTION_CLOSE}"))
+    messages.append(
+        HumanMessage(
+            f"{QUESTION_OPEN}\n{sanitize(question)}\n{QUESTION_CLOSE}\n\n"
+            + language_reminder(resolved)
+        )
+    )
     return messages
 
 

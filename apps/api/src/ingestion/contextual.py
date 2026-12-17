@@ -1,7 +1,7 @@
 import asyncio
 from typing import Any, Protocol
 
-from ..rag.text import message_text
+from ..rag.text import message_text, with_title
 
 MAX_DOCUMENT_CHARS = 8000
 MAX_CONCURRENCY = 4
@@ -57,5 +57,10 @@ async def contextualize(
     return [None if isinstance(result, BaseException) else result for result in results]
 
 
-def embedding_inputs(chunks: list[str], contextual: list[str | None]) -> list[str]:
-    return [context or chunk for chunk, context in zip(chunks, contextual, strict=True)]
+def embedding_inputs(
+    chunks: list[str], contextual: list[str | None], title: str | None = None
+) -> list[str]:
+    return [
+        with_title(title, context or chunk)
+        for chunk, context in zip(chunks, contextual, strict=True)
+    ]

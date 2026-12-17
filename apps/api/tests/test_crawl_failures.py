@@ -207,6 +207,36 @@ async def test_crawl_site_skips_failing_subpages_and_blocked_robots(
     assert "Useful home content" in pages[0].text
 
 
+async def test_crawl_site_keeps_one_copy_of_a_page_served_at_several_urls() -> None:
+    home = (
+        "<html><title>Home</title><main>"
+        '<a href="/index.php">Home</a><a href="/app/index.php">Home</a><a href="/news">News</a>'
+        + "Department home. " * 20
+        + "</main></html>"
+    )
+    news = "<html><title>News</title><main>" + "Latest news. " * 20 + "</main></html>"
+    fetcher = _StaticFetcher(
+        {
+            "https://example.test": home,
+            "https://example.test/index.php": home,
+            "https://example.test/app/index.php": home,
+            "https://example.test/news": news,
+        }
+    )
+
+    pages = await crawl_site(
+        "https://example.test/",
+        max_pages=2,
+        fetcher=fetcher,
+        respect_robots=False,
+        allow_render=False,
+        delay=0,
+    )
+
+    # The two duplicates do not use up the page limit, so the news page still fits.
+    assert [page.url for page in pages] == ["https://example.test", "https://example.test/news"]
+
+
 @pytest.mark.parametrize(
     ("status_code", "message"),
     [(401, "HTTP 401"), (403, "403 Forbidden"), (404, "HTTP 404"), (429, "HTTP 429"), (503, "503")],
@@ -288,10 +318,15 @@ async def test_crawl_progress_tracks_discovery_and_indexing(
         assert indexing["progress"]["phase"] == "indexing"
         assert indexing["progress"]["documents_total"] == 2
         assert indexing["progress"]["documents_indexed"] == 0
-        for job, args in queued_jobs:
-            assert job == "ingest_document"
+        documents = [args for job, args in queued_jobs if job == "ingest_document"]
+        assert len(documents) == 2
+        for args in documents:
             await jobs.ingest_document({}, *args)
             assert (await jobs.ingest_document({}, *args))["status"] == "skipped"
+        # The page that finished the crawl queued the starter questions, once.
+        assert [entry for entry in queued_jobs if entry[0] != "ingest_document"] == [
+            ("generate_starters", (project_id, source_id))
+        ]
 
     assert snapshots[0]["status"] == "processing"
     assert snapshots[0]["progress"]["phase"] == "crawling"
@@ -404,3 +439,153 @@ async def test_recovery_finishes_legacy_processing_crawl(
     assert detail["failed_step"] is None
     assert detail["last_error"] == status.EXPIRED
     assert detail["progress"]["phase"] == "finished"
+
+
+def _redirect(location: str) -> _StubResponse:
+    response = _StubResponse(302)
+    response.is_redirect = True
+    response.headers = {"location": location}
+    return response
+
+
+def _html(title: str, body: str, links: str = "") -> _StubResponse:
+    html = f"<html><title>{title}</title><main>{links}{body * 20}</main></html>"
+    return _StubResponse(200, html.encode())
+
+
+async def test_crawl_site_drops_links_that_redirect_to_another_site(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Department sites link news through their own ad redirector, which lands on a news portal.
+    _patch_http_routes(
+        monkeypatch,
+        {
+            "https://csie.example.test": _html(
+                "Home",
+                "Department home. ",
+                '<a href="/ad?id=1">News</a><a href="/old-admissions">Admissions</a>',
+            ),
+            "https://csie.example.test/ad?id=1": _redirect("https://news.example.org/story"),
+            "https://news.example.org/story": _html("Portal", "Someone else's story. "),
+            "https://csie.example.test/old-admissions": _redirect("/admissions"),
+            "https://csie.example.test/admissions": _html("Admissions", "Apply by March. "),
+        },
+    )
+
+    pages = await crawl_site(
+        "https://csie.example.test/",
+        max_pages=10,
+        respect_robots=False,
+        allow_render=False,
+        delay=0,
+    )
+
+    assert [page.url for page in pages] == [
+        "https://csie.example.test",
+        "https://csie.example.test/admissions",
+    ]
+    assert all("Someone else's story" not in page.text for page in pages)
+
+
+async def test_crawl_site_follows_the_start_page_to_its_canonical_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_http_routes(
+        monkeypatch,
+        {
+            "https://csie.example.test": _redirect("https://www.csie.example.test/"),
+            "https://www.csie.example.test/": _html(
+                "Home", "Department home. ", '<a href="/faculty">Faculty</a>'
+            ),
+            "https://www.csie.example.test/faculty": _html("Faculty", "Our professors. "),
+        },
+    )
+
+    pages = await crawl_site(
+        "https://csie.example.test/",
+        max_pages=10,
+        respect_robots=False,
+        allow_render=False,
+        delay=0,
+    )
+
+    assert [page.url for page in pages] == [
+        "https://www.csie.example.test/",
+        "https://www.csie.example.test/faculty",
+    ]
+
+
+async def test_recrawl_removes_pages_the_site_no_longer_has(
+    authed_client: AsyncClient, ingestion_env: FakeSearchBackend
+) -> None:
+    project_id = await _project(authed_client)
+    base = f"/v1/projects/{project_id}"
+    home = (
+        '<html><title>Home</title><main><a href="/notice">Notice</a>'
+        + "Department home. " * 20
+        + "</main></html>"
+    )
+    notice = "<html><title>Notice</title><main>" + "Exam deadline moved. " * 20 + "</main></html>"
+    fetcher = _StaticFetcher({"https://example.test": home, "https://example.test/notice": notice})
+    runtime.set_overrides(page_fetcher=fetcher)
+    created = await authed_client.post(
+        f"{base}/sources",
+        json={"type": "url_crawl", "config": {"url": "https://example.test/", "delay": 0}},
+    )
+    source_id = created.json()["id"]
+    docs = (await authed_client.get(f"{base}/documents")).json()
+    assert sorted(doc["title"] for doc in docs) == ["Home", "Notice"]
+    notice_id = next(doc["id"] for doc in docs if doc["title"] == "Notice")
+
+    # The notice is taken down: the next crawl must stop answering from it.
+    fetcher.responses = {"https://example.test": home.replace('<a href="/notice">Notice</a>', "")}
+    rerun = await authed_client.post(f"/v1/sources/{source_id}/reindex")
+    assert rerun.status_code == 200
+
+    docs = (await authed_client.get(f"{base}/documents")).json()
+    assert [doc["title"] for doc in docs] == ["Home"]
+    assert all(chunk.document_id != notice_id for chunk in ingestion_env.chunks.values())
+
+
+_SITE_MENU = (
+    '<div class="module module-menu"><ul class="cgmenu">'
+    '<li><a href="/about">認識中大</a></li><li><a href="/teaching">教學</a></li>'
+    '<li><a href="/life">校園生活</a></li><li><a href="/contact">聯絡我們</a></li>'
+    "</ul></div>"
+)
+
+
+def _campus_page(title: str, body: str) -> str:
+    return f"<html><title>{title}</title><main>{_SITE_MENU}{body}</main></html>"
+
+
+async def test_crawl_drops_the_menu_every_page_repeats_but_keeps_one_page_lists() -> None:
+    departments = (
+        '<div class="module module-menu"><ul class="cgmenu">'
+        '<li><a href="/chinese">中國文學系</a></li><li><a href="/physics">物理學系</a></li>'
+        "</ul></div>"
+    )
+    fetcher = _StaticFetcher(
+        {
+            "https://ncu.test": _campus_page("首頁", "<p>歡迎來到中央大學。</p>"),
+            "https://ncu.test/about": _campus_page("認識中大", "<p>創校於 1915 年。</p>"),
+            "https://ncu.test/teaching": _campus_page("教學", "<h2>教學單位</h2>" + departments),
+            "https://ncu.test/life": _campus_page("校園生活", "<p>社團超過一百個。</p>"),
+            "https://ncu.test/contact": _campus_page("聯絡我們", "<p>電話 03-422-7151</p>"),
+        }
+    )
+
+    pages = await crawl_site(
+        "https://ncu.test/", fetcher=fetcher, allow_render=False, delay=0, respect_robots=False
+    )
+
+    by_title = {page.title: page.text for page in pages}
+    assert len(by_title) == 5
+    for text in by_title.values():
+        assert "校園生活" not in text
+        assert "聯絡我們" not in text
+    assert "中國文學系" in by_title["教學"]
+    assert "物理學系" in by_title["教學"]
+    assert "創校於 1915 年" in by_title["認識中大"]
+    # The pages' raw HTML is only needed while the crawl runs.
+    assert all(not page.html for page in pages)

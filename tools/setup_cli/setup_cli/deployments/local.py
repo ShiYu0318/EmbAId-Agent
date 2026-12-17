@@ -380,9 +380,9 @@ def _api_venv_python(
     if not venv.is_dir() or not _has_venv_config(venv):
         return None
     candidates = (
-        (venv / "Scripts/python.exe", venv / "bin/python")
+        (venv / "Scripts/python.exe", venv / "bin/python", venv / "bin/python3")
         if os.name == "nt"
-        else (venv / "bin/python", venv / "Scripts/python.exe")
+        else (venv / "bin/python", venv / "bin/python3", venv / "Scripts/python.exe")
     )
     if selected is not None:
         if (
@@ -533,13 +533,22 @@ def within(path, parent):
         # be descendants of one another. Treat that relation as false while
         # retaining the executable and prefix identity checks below.
         return False
-is_arm = sys.platform != "darwin" or platform.machine().lower() in ("arm64", "aarch64")
+is_supported_arch = (
+    platform.machine().lower() in ("arm64", "aarch64")
+    if sys.platform == "darwin"
+    else (
+        platform.machine().lower() in ("x86_64", "amd64")
+        and platform.architecture()[0] == "64bit"
+    )
+    if sys.platform == "linux"
+    else True
+)
 valid = (
     norm(reported) == norm(expected)
     and norm(prefix) == norm(base_prefix)
     and not within(reported, api_venv)
     and not within(reported, cli_venv)
-    and is_arm
+    and is_supported_arch
 )
 print(f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
 sys.exit(0 if valid else 2)
@@ -918,10 +927,22 @@ def _api_dependencies(
             required=True,
             message_key="dependencies.api.missing_interpreter",
         )
-    site_packages = list((venv / "lib").glob("python*/site-packages"))
+    site_packages: list[Path] = []
+    seen_site_packages: set[Path] = set()
+    for lib_dir_name in ("lib", "lib64"):
+        for candidate in sorted((venv / lib_dir_name).glob("python*/site-packages")):
+            if not candidate.is_dir():
+                continue
+            resolved = candidate.resolve()
+            if resolved not in seen_site_packages:
+                seen_site_packages.add(resolved)
+                site_packages.append(candidate)
     windows_site = venv / "Lib/site-packages"
     if windows_site.is_dir():
-        site_packages.append(windows_site)
+        resolved_windows_site = windows_site.resolve()
+        if resolved_windows_site not in seen_site_packages:
+            seen_site_packages.add(resolved_windows_site)
+            site_packages.append(windows_site)
     if not site_packages:
         return CheckResult(
             "dependencies.api",
@@ -936,14 +957,14 @@ def _api_dependencies(
     script = (
         _API_VENV_IDENTITY_CODE
         + f"""
-import importlib.machinery, json
+import importlib.machinery, json, site
 if not identity_valid:
     print(json.dumps({{"venv_valid": False, "missing": []}}))
     sys.exit(2)
 paths = json.loads(sys.argv[3])
-version = f"python{{sys.version_info.major}}.{{sys.version_info.minor}}"
-paths = [p for p in paths if pathlib.Path(p).parent.name == version or
-         (sys.platform == "win32" and pathlib.Path(p).parent.name.lower() == "lib")]
+# Ask for the venv's site layout explicitly. Python 3.13 with -S keeps the base prefix.
+runtime_paths = {{pathlib.Path(p).resolve() for p in site.getsitepackages([str(venv)])}}
+paths = [p for p in paths if pathlib.Path(p).resolve() in runtime_paths]
 names = {names!r}
 missing = [n for n in names if importlib.machinery.PathFinder.find_spec(n, paths) is None]
 print(json.dumps({{"venv_valid": True, "missing": missing}}))
@@ -1296,6 +1317,20 @@ def diagnose_ollama_installation_target(
     probe. This result is not a rewrite of Doctor's original SKIPPED check.
     """
     executable = execution_context.ollama_path
+    if executable is None:
+        try:
+            from setup_cli.installation.context import discover_repository_ollama
+
+            executable = discover_repository_ollama(execution_context.repo_root)
+        except (OSError, ValueError):
+            return CheckResult(
+                "ollama.installed",
+                "provider",
+                Status.ERROR,
+                "Could not safely inspect the repository-local Ollama executable.",
+                required=True,
+                message_key="ollama.installation.error",
+            )
     if executable is not None and (
         not executable.is_file() or not os.access(executable, os.X_OK)
     ):
@@ -1360,6 +1395,22 @@ def run_diagnostics(
             execution_context.api_venv_path or root / "apps/api/.venv"
         ):
             selected_tools["api_python"] = None
+    local_node_error = False
+    if selected_tools.get("node") is None:
+        try:
+            from setup_cli.installation.context import discover_repository_node
+
+            selected_tools["node"] = discover_repository_node(root)
+        except (OSError, ValueError):
+            local_node_error = True
+    local_ollama_error = False
+    if selected_tools.get("ollama") is None:
+        try:
+            from setup_cli.installation.context import discover_repository_ollama
+
+            selected_tools["ollama"] = discover_repository_ollama(root)
+        except (OSError, ValueError):
+            local_ollama_error = True
     local_pnpm_error = False
     local_pnpm_selected = False
     if selected_tools.get("pnpm") is None:
@@ -1387,6 +1438,7 @@ def run_diagnostics(
     pyproject = python_project.read_text(encoding="utf-8-sig")
     py_min_match = re.search(r'requires-python\s*=\s*">=([0-9.]+)"', pyproject)
     python_min = py_min_match.group(1) if py_min_match else None
+    operating_system = platform_info.get("operating_system")
     pnpm_node = selected_tools.get("node")
     if pnpm_node is None and local_pnpm_selected:
         path_value = (
@@ -1437,27 +1489,42 @@ def run_diagnostics(
             "tool.homebrew",
             "tool",
             Status.SKIPPED,
-            "Homebrew is not applicable on Windows; check skipped.",
+            f"Homebrew is not applicable on {operating_system}; check skipped.",
             "",
             required=False,
             message_key="tool.homebrew.not_applicable",
             message_params={"tool": "Homebrew"},
         )
-        if platform_info.get("operating_system") == "Windows"
-        else _tool("tool.homebrew", ["brew", "--version"], False, environment=environment)
+        if operating_system in {"Windows", "Linux"}
+        else _tool(
+            "tool.homebrew", ["brew", "--version"], False, environment=environment
+        )
+    )
+    node_check = (
+        CheckResult(
+            "tool.node",
+            "tool",
+            Status.ERROR,
+            "Could not safely inspect the repository-local Node.js runtime.",
+            required=True,
+            message_key="tool.execution_error",
+            message_params={"tool": "Node.js"},
+        )
+        if local_node_error
+        else _tool(
+            "tool.node",
+            ["node", "--version"],
+            True,
+            node_min,
+            cwd=root,
+            environment=environment,
+            executable=selected_tools.get("node"),
+        )
     )
     checks.extend(
         [
             homebrew_check,
-            _tool(
-                "tool.node",
-                ["node", "--version"],
-                True,
-                node_min,
-                cwd=root,
-                environment=environment,
-                executable=selected_tools.get("node"),
-            ),
+            node_check,
             pnpm_check,
             _tool(
                 "tool.uv",
@@ -1509,7 +1576,16 @@ def run_diagnostics(
         or values.get("DEFAULT_EMBEDDING_PROVIDER") == "ollama"
     )
     checks.append(
-        (
+        CheckResult(
+            "ollama.installed",
+            "provider",
+            Status.ERROR,
+            "Could not safely inspect the repository-local Ollama executable.",
+            required=True,
+            message_key="ollama.installation.error",
+        )
+        if ollama_needed and local_ollama_error
+        else (
             _provider_installation_check(
                 provider, environment, selected_tools.get("ollama")
             )

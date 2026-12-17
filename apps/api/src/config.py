@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
     ollama_base_url: str = "http://localhost:11434"
+    # Context window requested from Ollama. Its server default (2048 tokens on many installs)
+    # silently drops the start of a longer prompt, which holds the answering rules and the
+    # best-ranked passage; a grounded prompt with six passages needs about 3000-5000.
+    ollama_num_ctx: int = Field(default=8192, ge=2048, le=131072)
     # OpenAI-compatible services (see providers/registry.py)
     openrouter_api_key: str | None = None
     groq_api_key: str | None = None
@@ -116,6 +120,18 @@ class Settings(BaseSettings):
     # "memory" counts inside each API process. "redis" counts in Redis (REDIS_URL) so
     # every replica shares one window; it falls back to memory while Redis is unreachable.
     rate_limit_backend: Literal["memory", "redis"] = "memory"
+
+    # Guest mode: the browser extension asks about any website without an account.
+    # Each install gets an anonymous device token; questions are capped per device and
+    # per client address (0 disables a cap). Crawled pages live in memory per device and
+    # site, and are dropped after the idle timeout. Without a guest model the project
+    # defaults above are used.
+    guest_enabled: bool = True
+    guest_chat_provider: str | None = None
+    guest_chat_model: str | None = None
+    guest_questions_per_device_hour: int = 30
+    guest_questions_per_ip_day: int = 200
+    guest_index_idle_seconds: int = 3600
 
     # Crawler, sitemap and webhook requests refuse loopback, private and link-local
     # targets. Enable only when the knowledge base lives on a trusted intranet.

@@ -14,7 +14,7 @@ class Status(StrEnum):
 
 
 LOCAL_PATH_PATTERN = re.compile(
-    r"(?:/(?:Users|home|private|tmp|opt/homebrew|Applications|Library|Volumes|usr/local|var/folders)/[^\s]+|(?:[A-Za-z]:[\\/]|\\\\)[^\s]+)"
+    r"(?:(?<![A-Za-z0-9_.:/-])/(?:Users|home|root|private|tmp|opt|Applications|Library|Volumes|usr/local|var/folders|var/tmp|mnt|media|srv|snap)/[^\s]+|(?:(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|\\\\)[^\s]+)"
 )
 
 class ProbeFailureReason(StrEnum):

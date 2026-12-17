@@ -11,8 +11,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
-from ..db.models import FlaggedQuestion, Project
+from ..db.models import Document, FlaggedQuestion, Project
 from ..search.base import SearchBackend
+from .grounding import grounded_query, site_name_from_titles
+from .injection import overrides_instructions
 from .prompt import (
     build_citations,
     build_direct_messages,
@@ -44,23 +46,56 @@ StageCallback = Callable[[str, dict[str, object]], Awaitable[None]]
 REFUSALS = {
     "zh": (
         "抱歉，目前的知識庫裡沒有足夠的資料可以回答這個問題，我不想給你不確定的答案。"
-        "我已經把這個問題記錄下來，請稍後再試或聯繫真人客服。"
+        "我已經把這個問題記下來，網站管理員補上資料後就能回答。"
     ),
     "en": (
         "I could not find enough information in the knowledge base to answer that "
-        "confidently, so I would rather not guess. I have logged the question for a "
-        "human to follow up."
+        "confidently, so I would rather not guess. I have noted the question so the "
+        "site team can add the missing information."
     ),
     "ja": (
         "申し訳ありませんが、現在のナレッジベースにはこの質問に答えるための十分な情報がありません。"
-        "この質問は記録しましたので、後ほどお試しいただくか、担当者にお問い合わせください。"
+        "この質問は記録しましたので、サイト管理者が情報を追加すればお答えできるようになります。"
+    ),
+}
+
+# For questions deliberately not logged as gaps, so promise no follow-up.
+OFF_SCOPE_REFUSALS = {
+    "zh": "抱歉，這個問題我沒辦法回答。我只根據這個網站的資料回答相關問題。",
+    "en": "Sorry, I can't help with that. I only answer questions using this site's content.",
+    "ja": (
+        "申し訳ありませんが、その質問にはお答えできません。"
+        "このサイトの情報に基づく質問のみお答えします。"
     ),
 }
 
 
-def refusal_text(locale: str) -> str:
+@dataclass(frozen=True, slots=True)
+class RetrievalParams:
+    candidates: int
+    top_k: int
+    rerank_min_score: float
+
+
+def retrieval_params(project: Project) -> RetrievalParams:
+    """The project's retrieval overrides, each falling back to the server setting."""
+    settings = get_settings()
+
+    def pick(value: Any, default: Any) -> Any:
+        return default if value is None else value
+
+    return RetrievalParams(
+        candidates=pick(project.retrieval_candidates, settings.retrieval_candidates),
+        top_k=pick(project.retrieval_top_k, settings.retrieval_top_k),
+        rerank_min_score=pick(project.rerank_min_score, settings.rerank_min_score),
+    )
+
+
+def refusal_text(locale: str, *, logged: bool = True) -> str:
+    """The refusal copy; only a logged question may promise that someone follows up."""
+    texts = REFUSALS if logged else OFF_SCOPE_REFUSALS
     language = locale.split("-")[0].lower()
-    return REFUSALS.get(language, REFUSALS["zh"])
+    return texts.get(language, texts["zh"])
 
 
 @dataclass(slots=True)
@@ -90,6 +125,17 @@ class PreparedAnswer:
     @property
     def needs_model(self) -> bool:
         return self.messages is not None
+
+
+# Enough titles to see the suffix they share without reading a large site's whole list.
+SITE_NAME_SAMPLE = 200
+
+
+async def site_name(session: AsyncSession, project: Project) -> str | None:
+    titles = await session.scalars(
+        select(Document.title).where(Document.project_id == project.id).limit(SITE_NAME_SAMPLE)
+    )
+    return site_name_from_titles(titles)
 
 
 async def flag_question(session: AsyncSession, project: Project, question: str) -> FlaggedQuestion:
@@ -237,7 +283,8 @@ async def _retry_rounds(
                 if chunk.rerank_score is not None:
                     chunk.rerank_score = query_score
         chunks = sorted(by_question, key=lambda chunk: chunk.score, reverse=True)
-        chunks = drop_weak_passages(chunks[: settings.retrieval_top_k], settings.rerank_min_score)
+        params = retrieval_params(project)
+        chunks = drop_weak_passages(chunks[: params.top_k], params.rerank_min_score)
         confidence = max((chunk.score for chunk in chunks), default=0.0)
 
         trace.vector_hits = round_trace.vector_hits
@@ -359,7 +406,7 @@ async def prepare(
         project,
         runtime.search,
         runtime.embeddings,
-        candidates=settings.retrieval_candidates,
+        candidates=retrieval_params(project).candidates,
     )
     searched: tuple[str, list[FusedHit]] | None = None
     if settings.query_routing_enabled:
@@ -399,7 +446,7 @@ async def prepare(
 
     await stage("rerank", candidates=len(chunks))
     chunks = await rerank(
-        rewritten,
+        grounded_query(rewritten, await site_name(session, project)),
         chunks,
         trace,
         model_name=settings.rerank_model,
@@ -409,7 +456,8 @@ async def prepare(
     question_scores = {
         chunk.chunk_id: chunk.rerank_score for chunk in chunks if chunk.rerank_score is not None
     }
-    chunks = drop_weak_passages(chunks[: settings.retrieval_top_k], settings.rerank_min_score)
+    params = retrieval_params(project)
+    chunks = drop_weak_passages(chunks[: params.top_k], params.rerank_min_score)
 
     confidence = max((chunk.score for chunk in chunks), default=0.0)
     trace.confidence_score = confidence
@@ -449,11 +497,18 @@ async def prepare(
             threshold=project.confidence_threshold,
         )
         trace.answered = False
-        trace.refusal_reason = "low_confidence"
-        await flag_question(session, project, question)
+        logged = not overrides_instructions(question)
+        if not logged:
+            # Refused the same way, but there is no answer to add, so it is not a gap.
+            trace.refusal_reason = "instruction_override"
+        else:
+            trace.refusal_reason = "low_confidence"
+            # A follow-up such as "那要準備哪些文件？" means nothing on the gaps page; the
+            # rewritten query carries the topic it was about (the rewrite only runs on follow-ups).
+            await flag_question(session, project, rewritten.strip() or question)
         return prepared(
             chunks=chunks,
-            answer=refusal_text(resolved_locale),
+            answer=refusal_text(resolved_locale, logged=logged),
             confidence=confidence,
         )
 
@@ -488,5 +543,7 @@ async def stream_answer(runtime: RagRuntime, prepared: PreparedAnswer) -> AsyncI
             prepared.completion_tokens = base_completion + stream_completion
         text = message_text(chunk.content)
         if text:
+            if prepared.trace.first_token_ms is None:
+                prepared.trace.first_token_ms = elapsed_ms(started)
             yield text
     prepared.trace.timings_ms["generate"] = elapsed_ms(started)

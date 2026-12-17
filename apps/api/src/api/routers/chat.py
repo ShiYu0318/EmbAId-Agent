@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 from anyio import CancelScope
 from fastapi import APIRouter, Request
@@ -16,6 +17,8 @@ from ...config import get_settings
 from ...db.models import Conversation, Message, Project
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
 from ...rag import pipeline
+from ...rag.follow_ups import suggest_follow_ups
+from ...rag.markers import SourceMarkerFilter
 from ...rag.options import OptionsFilter, clarification_text
 from ...rag.types import ChatTurn
 from ...search.factory import get_search_backend
@@ -43,6 +46,19 @@ async def public_widget_config(context: KeyDep) -> dict[str, object]:
         "theme": config.get("theme") or "auto",
         "position": config.get("position") or "bottom-right",
         "locale": project.default_locale,
+        "panel_background": config.get("panel_background"),
+        "launcher": {
+            "kind": config.get("launcher_kind") or "icon",
+            "icon": config.get("launcher_icon") or "chat",
+            "emoji": config.get("launcher_emoji") or "",
+            "color": config.get("launcher_color"),
+            "mascot_url": config.get("mascot_url"),
+            "mascot_size": config.get("mascot_size") or 120,
+        },
+        "window_size": {
+            "width": config.get("window_width") or 400,
+            "height": config.get("window_height") or 640,
+        },
     }
 
 
@@ -68,13 +84,34 @@ def _build_runtime(project: Project) -> pipeline.RagRuntime:
         raise ProviderUnavailable(str(exc)) from exc
 
 
+_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def is_dashboard_origin(origin: str, dashboard_url: str) -> bool:
+    """Whether a request comes from the dashboard, which may be opened as localhost or 127.0.0.1.
+
+    Testing in the dashboard must not count as the website going live.
+    """
+
+    def parts(url: str) -> tuple[str, str, int | None] | None:
+        try:
+            parsed = urlsplit(url.rstrip("/"))
+            port = parsed.port
+        except ValueError:
+            return None
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme, "localhost" if host in _LOOPBACK else host, port
+
+    found, wanted = parts(origin), parts(dashboard_url)
+    return found is not None and found == wanted and bool(found[1])
+
+
 def _channel(key_type: str, origin: str | None) -> str:
     """Separate dashboard testing, website widgets, and direct API calls."""
     if key_type == "sandbox" or not origin:
         return "api"
 
-    dashboard = get_settings().dashboard_url.rstrip("/")
-    if origin.rstrip("/") == dashboard:
+    if is_dashboard_origin(origin, get_settings().dashboard_url):
         return "dashboard"
     if key_type == "publishable" and "://" in origin:
         try:
@@ -241,12 +278,14 @@ async def chat(
 
         collected: list[str] = []
         choices = OptionsFilter()
+        markers = SourceMarkerFilter()
         async for token in pipeline.stream_answer(runtime, prepared):
-            visible = choices.feed(token)
+            visible = markers.feed(choices.feed(token))
             if visible:
                 collected.append(visible)
                 yield _frame("token", {"text": visible})
         tail, options = choices.finish()
+        tail = markers.feed(tail) + markers.finish()
         if tail:
             collected.append(tail)
             yield _frame("token", {"text": tail})
@@ -286,6 +325,18 @@ async def chat(
                 "flagged": prepared.trace.refusal_reason == "low_confidence",
             },
         )
+
+        # After done, so the answer and its footer never wait for this extra model call.
+        if prepared.trace.answered and prepared.chunks and prepared.needs_model and not options:
+            items = await suggest_follow_ups(
+                runtime.chat_model,
+                question=payload.message,
+                answer=answer,
+                passages=[chunk.content for chunk in prepared.chunks],
+                locale=prepared.locale,
+            )
+            if items:
+                yield _frame("follow_ups", {"items": items})
 
     return StreamingResponse(
         event_stream(),

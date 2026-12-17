@@ -4,21 +4,41 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '23 20 * * *'
+  workflow_dispatch:
 
 jobs:
+  scope:
+    name: CI scope
+    runs-on: ubuntu-latest
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s .github/scripts -v
+      - id: plan
+        env:
+          CI_BEFORE: ${{ github.event.before }}
+        run: python3 -B .github/scripts/ci_plan.py
+
   doctor:
+    needs: scope
+    if: fromJSON(needs.scope.outputs.plan).doctor
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.13", "3.14"]
+        include: ${{ fromJSON(needs.scope.outputs.plan).doctor_matrix }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -27,9 +47,22 @@ jobs:
           enable-cache: true
           cache-dependency-glob: tools/setup_cli/uv.lock
       - run: uv sync --project tools/setup_cli --locked --python ${{ matrix.python-version }}
+      - name: Verify the supported Ubuntu profile on the runner
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          uv run --project tools/setup_cli --no-sync python -B - <<'PY'
+          from setup_cli.platforms import get_platform_adapter
+
+          platform, result = get_platform_adapter().identify()
+          assert platform["distribution"] == "ubuntu", platform
+          assert platform["distribution_version"] == "24.04", platform
+          assert platform["supported"] and result.status == "PASS", result
+          PY
       - run: uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s tools/setup_cli/tests -v
 
   api:
+    needs: scope
+    if: fromJSON(needs.scope.outputs.plan).api
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -37,7 +70,7 @@ jobs:
     # pgvector so the Postgres search tests run instead of being skipped
     services:
       postgres:
-        image: pgvector/pgvector:pg17
+        image: mirror.gcr.io/pgvector/pgvector:pg17
         env:
           POSTGRES_USER: embaid
           POSTGRES_PASSWORD: embaid
@@ -51,7 +84,7 @@ jobs:
           --health-retries 10
       # a real Redis so the shared rate limiter's script runs on a server, not only a fake
       redis:
-        image: redis:7-alpine
+        image: mirror.gcr.io/library/redis:7-alpine
         ports:
           - 6379:6379
         options: >-
@@ -74,6 +107,8 @@ jobs:
       - run: uv run --frozen pytest -q -rs
 
   web:
+    needs: scope
+    if: fromJSON(needs.scope.outputs.plan).web
     runs-on: ubuntu-latest
     # Both ends of the supported range: the oldest Node the repository promises, and
     # the one in .nvmrc. A dependency that drops Node 20 fails here instead of locally.
@@ -96,12 +131,45 @@ jobs:
       - run: pnpm -r test
 
   images:
+    needs: scope
+    if: fromJSON(needs.scope.outputs.plan).api_image || fromJSON(needs.scope.outputs.plan).dashboard_image
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: docker build -f docker/api.Dockerfile -t embaid-api .
-      - run: docker build -f docker/dashboard.Dockerfile -t embaid-dashboard .
-      # Both images must run as an unprivileged user, and the API's environment must load.
-      - run: test "$(docker run --rm embaid-api id -u)" != "0"
-      - run: test "$(docker run --rm embaid-dashboard id -u)" != "0"
-      - run: docker run --rm embaid-api uv run --no-sync python -c "import fastapi, redis, src.config"
+      # Docker Hub's token service on hosted runners fails or rate-limits often; pull the base
+      # images from Google's public Docker Hub mirror and tag them, so the builds never ask Hub.
+      - name: Pull base images from a mirror
+        run: |
+          for image in $(grep -hoE '^FROM [^ ]+' docker/*.Dockerfile | awk '{print $2}' | sort -u); do
+            for attempt in 1 2 3; do
+              docker pull "mirror.gcr.io/library/$image" && break
+              sleep $((attempt * 10))
+            done
+            docker tag "mirror.gcr.io/library/$image" "$image"
+          done
+      - name: Build and verify the API image
+        if: fromJSON(needs.scope.outputs.plan).api_image
+        run: |
+          docker build -f docker/api.Dockerfile -t embaid-api .
+          uid=$(docker run --rm embaid-api id -u)
+          test "$uid" -gt 0
+          docker run --rm embaid-api uv run --no-sync python -c "import fastapi, redis, src.config"
+      - name: Build and verify the Dashboard image
+        if: fromJSON(needs.scope.outputs.plan).dashboard_image
+        run: |
+          docker build -f docker/dashboard.Dockerfile -t embaid-dashboard .
+          uid=$(docker run --rm embaid-dashboard id -u)
+          test "$uid" -gt 0
+
+  result:
+    name: CI result
+    needs: [scope, doctor, api, web, images]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          CI_RESULTS: ${{ toJSON(needs) }}
+        run: python3 -B .github/scripts/ci_plan.py verify

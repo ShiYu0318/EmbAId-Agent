@@ -6,6 +6,7 @@ export interface TokenStore {
   getUser(): AuthUser | null;
   setSession(access: string, refresh: string, user: AuthUser): void;
   setTokens(access: string, refresh: string): void;
+  setUser(user: AuthUser): void;
   clear(): void;
 }
 
@@ -46,6 +47,10 @@ export function createBrowserTokenStore(): TokenStore {
       window.localStorage.setItem(ACCESS_KEY, access);
       window.localStorage.setItem(REFRESH_KEY, refresh);
     },
+    setUser(user) {
+      if (!hasWindow()) return;
+      window.localStorage.setItem(USER_KEY, JSON.stringify(user));
+    },
     clear() {
       if (!hasWindow()) return;
       window.localStorage.removeItem(ACCESS_KEY);
@@ -71,6 +76,9 @@ export function createMemoryTokenStore(seed?: Partial<{ access: string; refresh:
     setTokens(a, r) {
       access = a;
       refresh = r;
+    },
+    setUser(u) {
+      user = u;
     },
     clear() {
       access = null;

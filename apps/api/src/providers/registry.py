@@ -6,6 +6,7 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
 from ..config import Settings, get_settings
+from .embedding_tasks import with_task_prefixes
 
 ANTHROPIC_MAX_TOKENS = 16000
 
@@ -147,7 +148,9 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
     if provider == "ollama":
         from langchain_ollama import ChatOllama
 
-        return ChatOllama(model=model, base_url=settings.ollama_base_url)
+        return ChatOllama(
+            model=model, base_url=settings.ollama_base_url, num_ctx=settings.ollama_num_ctx
+        )
 
     if provider in COMPATIBLE_PROVIDERS:
         from langchain_openai import ChatOpenAI
@@ -185,6 +188,10 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
 
 
 def build_embeddings(provider: str, model: str) -> Embeddings:
+    return with_task_prefixes(_build_embeddings(provider, model), model)
+
+
+def _build_embeddings(provider: str, model: str) -> Embeddings:
     settings = get_settings()
 
     if provider == "openai":

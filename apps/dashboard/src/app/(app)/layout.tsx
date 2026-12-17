@@ -5,10 +5,12 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
@@ -17,7 +19,10 @@ import {
   IconBook,
   IconChart,
   IconChat,
+  IconChevronUp,
+  IconFlag,
   IconGap,
+  IconGrid,
   IconKey,
   IconLogOut,
   IconMenu,
@@ -31,10 +36,13 @@ import { CommandPalette, type Command } from "@/components/command-palette";
 import { DashboardBot } from "@/components/dashboard-bot";
 import { OnboardingBar } from "@/components/onboarding-bar";
 import { NEW_PROJECT_EVENT } from "@/components/page";
+import { ProjectSwitcher } from "@/components/project-switcher";
 import { ProjectWizard } from "@/components/project-wizard";
-import { IconButton, LoadingBlock, Select } from "@/components/ui";
+import { LoadingBlock } from "@/components/ui";
+import { useAnchoredStyle } from "@/lib/anchored";
 import { useAuth } from "@/lib/auth/context";
-import { LOCALES, useI18n } from "@/lib/i18n";
+import { LOCALE_LABELS, LOCALES, useI18n } from "@/lib/i18n";
+import { isNavItemActive } from "@/lib/nav";
 import { useProjects } from "@/lib/project-context";
 import { useTheme } from "@/lib/theme";
 
@@ -48,6 +56,8 @@ const NAV: { sectionKey: string; items: NavItem[] }[] = [
   {
     sectionKey: "nav.sectionMain",
     items: [
+      { href: "/projects", labelKey: "nav.projects", icon: <IconGrid size={17} /> },
+      { href: "/setup", labelKey: "nav.setup", icon: <IconFlag size={17} /> },
       { href: "/", labelKey: "nav.overview", icon: <IconChart size={17} /> },
       { href: "/knowledge", labelKey: "nav.knowledge", icon: <IconBook size={17} /> },
     ],
@@ -82,45 +92,104 @@ function proportionalWidth(): number {
 }
 const COLLAPSED_KEY = "embaid.sidebar.collapsed";
 
-function AccountBlock() {
-  const { user, logout } = useAuth();
+function AccountMenu({ collapsed, onLogout }: { collapsed: boolean; onLogout: () => void }) {
+  const { user } = useAuth();
   const { t, locale, setLocale } = useI18n();
   const { theme, toggle } = useTheme();
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const panelStyle = useAnchoredStyle(trigger, open, collapsed ? "beside" : "above", 220);
 
   const name = user?.display_name?.trim() || user?.email || "";
   const initial = (name.charAt(0) || "?").toUpperCase();
   const avatar = user?.avatar_url ?? null;
+
+  useEffect(() => {
+    if (!open) return;
+    root.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+    const onPointer = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
 
   const cycleLocale = () => {
     const index = LOCALES.indexOf(locale);
     setLocale(LOCALES[(index + 1) % LOCALES.length]);
   };
 
+  // Arrow keys move between items, as in any menu.
+  const onMenuKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>("[role=menuitem]")];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    items[(at + step + items.length) % items.length]?.focus();
+  };
+
   return (
-    <div className="app-account">
-      <span className="app-account__avatar" aria-hidden>
-        {avatar ? <img src={avatar} alt="" referrerPolicy="no-referrer" /> : initial}
-      </span>
-      <span className="app-account__name" title={name}>
-        {name}
-      </span>
-      <div className="app-account__actions">
-        <IconButton label={t("nav.theme")} onClick={toggle}>
-          {theme === "dark" ? <IconSun size={16} /> : <IconMoon size={16} />}
-        </IconButton>
-        <IconButton label={t("nav.language")} onClick={cycleLocale}>
-          <IconTranslate size={16} />
-        </IconButton>
-        <IconButton label={t("auth.logout")} onClick={() => logout()}>
-          <IconLogOut size={16} />
-        </IconButton>
-      </div>
+    <div className="app-account" ref={root}>
+      <button
+        ref={trigger}
+        type="button"
+        className="app-account__trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-label={t("nav.account")}
+        title={collapsed ? name : undefined}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="app-account__avatar" aria-hidden>
+          {avatar ? <img src={avatar} alt="" referrerPolicy="no-referrer" /> : initial}
+        </span>
+        <span className="app-account__name">{name}</span>
+        <IconChevronUp className="app-account__chevron" size={14} aria-hidden />
+      </button>
+
+      {open && (
+        <div id={menuId} className="app-account__menu" role="menu" style={panelStyle} onKeyDown={onMenuKey}>
+          <div className="app-account__who" aria-hidden>
+            <b>{user?.display_name?.trim() || name}</b>
+            {user?.display_name?.trim() ? <small>{user.email}</small> : null}
+          </div>
+          <button type="button" role="menuitem" className="app-account__item" onClick={toggle}>
+            {theme === "dark" ? <IconSun size={16} /> : <IconMoon size={16} />}
+            <span>{t("nav.theme")}</span>
+            <em>{theme === "dark" ? t("nav.themeDark") : t("nav.themeLight")}</em>
+          </button>
+          <button type="button" role="menuitem" className="app-account__item" onClick={cycleLocale}>
+            <IconTranslate size={16} />
+            <span>{t("nav.language")}</span>
+            <em>{LOCALE_LABELS[locale]}</em>
+          </button>
+          <hr />
+          <button type="button" role="menuitem" className="app-account__item" onClick={onLogout}>
+            <IconLogOut size={16} />
+            <span>{t("auth.logout")}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
 export default function AppLayout({ children }: { children: ReactNode }) {
-  const { ready, user } = useAuth();
+  const { ready, user, logout } = useAuth();
+  const signedOut = useRef(false);
   const { t, locale, setLocale } = useI18n();
   const { projects, current, currentId, setCurrentId } = useProjects();
   const { toggle: toggleTheme } = useTheme();
@@ -134,8 +203,16 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
 
+  // Signing out on purpose goes to a plain login page; losing the session sends the user
+  // back to where they were once they sign in again.
   useEffect(() => {
-    if (ready && !user) router.replace("/login");
+    if (!ready || user) return;
+    if (signedOut.current) {
+      router.replace("/login");
+      return;
+    }
+    const here = window.location.pathname + window.location.search;
+    router.replace(here === "/" ? "/login" : `/login?next=${encodeURIComponent(here)}`);
   }, [ready, user, router]);
 
   useEffect(() => {
@@ -210,7 +287,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         id: "action:new-project",
         label: t("palette.newProject"),
         group: actions,
-        keywords: "create project new",
+        keywords: `create project new ${t("palette.newProjectKeywords")}`,
         icon: <span className="palette__glyph">+</span>,
         run: () => setWizardOpen(true),
       },
@@ -218,7 +295,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         id: "action:verify",
         label: t("palette.verifyInstall"),
         group: actions,
-        keywords: "install live embed verify",
+        keywords: `install live embed verify ${t("palette.verifyInstallKeywords")}`,
         icon: <IconKey size={17} />,
         run: () => router.push("/embed#verify"),
       },
@@ -226,7 +303,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         id: "action:theme",
         label: t("palette.toggleTheme"),
         group: actions,
-        keywords: "dark light theme",
+        keywords: `dark light theme ${t("palette.toggleThemeKeywords")}`,
         icon: <IconMoon size={17} />,
         run: toggleTheme,
       },
@@ -234,7 +311,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
         id: "action:language",
         label: t("palette.toggleLanguage"),
         group: actions,
-        keywords: "language locale english 中文",
+        keywords: `language locale english 中文 ${t("palette.toggleLanguageKeywords")}`,
         icon: <IconTranslate size={17} />,
         run: () => setLocale(LOCALES[(LOCALES.indexOf(locale) + 1) % LOCALES.length]),
       },
@@ -282,32 +359,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             <span className="app-brand-sub">Agent</span>
           </div>
 
-          <div className="app-project-picker">
-            <Select
-              aria-label={t("project.picker")}
-              value={currentId ?? ""}
-              onChange={(e) => setCurrentId(e.target.value)}
-            >
-              {projects.length === 0 ? (
-                <option value="">{t("project.noProjects")}</option>
-              ) : (
-                projects.map((project) => (
-                  <option key={project.id} value={project.id}>
-                    {project.name}
-                  </option>
-                ))
-              )}
-            </Select>
-            <button
-              type="button"
-              className="app-project-new"
-              aria-label={t("project.newProject")}
-              title={t("project.newProject")}
-              onClick={() => setWizardOpen(true)}
-            >
-              +
-            </button>
-          </div>
+          <ProjectSwitcher collapsed={collapsed} onNew={() => setWizardOpen(true)} />
 
           <button type="button" className="app-search" onClick={() => setPaletteOpen(true)}>
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
@@ -321,15 +373,17 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           <nav className="app-nav">
             {NAV.map((section) => (
               <div key={section.sectionKey} className="app-nav-section">
-                <span className="app-nav-heading">{t(section.sectionKey)}</span>
+                <span className="app-nav-heading">
+                  <span className="app-nav-heading-label">{t(section.sectionKey)}</span>
+                </span>
                 {section.items.map((item) => {
-                  const active =
-                    item.href === "/" ? pathname === "/" : pathname.startsWith(item.href);
+                  const active = isNavItemActive(pathname, item.href);
                   return (
                     <Link
                       key={item.href}
                       href={item.href}
                       className={active ? "app-nav-link active" : "app-nav-link"}
+                      aria-current={active ? "page" : undefined}
                       title={t(item.labelKey)}
                     >
                       {item.icon}
@@ -341,7 +395,10 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             ))}
           </nav>
 
-          <AccountBlock />
+          <AccountMenu collapsed={collapsed} onLogout={() => {
+            signedOut.current = true;
+            logout();
+          }} />
         </div>
 
         <div
@@ -360,12 +417,13 @@ export default function AppLayout({ children }: { children: ReactNode }) {
 
       {/* Keyed on the project so switching projects resets the conversation and
           re-reads that project's deployed key and widget config. */}
-      {current ? <DashboardBot key={current.id} projectId={current.id} /> : null}
+      {/* The setup page carries its own live test widget; a second one would cover it. */}
+      {current && pathname !== "/setup" ? <DashboardBot key={current.id} projectId={current.id} /> : null}
 
       <CommandPalette commands={commands} open={paletteOpen} onOpenChange={setPaletteOpen} />
 
       {wizardOpen && (
-        <ProjectWizard onClose={() => setWizardOpen(false)} onCreated={() => router.push("/")} />
+        <ProjectWizard onClose={() => setWizardOpen(false)} onCreated={(next) => router.push(next)} />
       )}
     </div>
   );

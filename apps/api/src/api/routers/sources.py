@@ -13,7 +13,7 @@ from ...ingestion.web import DEFAULT_MAX_PAGES, crawl_page_limit
 from ...security.outbound import UnsafeUrlError, check_url
 from ...storage import get_storage
 from ..deps import CurrentUser, SessionDep, owned_project
-from ..errors import ApiError, Conflict, NotFound
+from ..errors import ApiError, Conflict, EmptyFile, NotFound, UnsafeUrl
 from .documents import purge_document
 
 router = APIRouter(prefix="/v1", tags=["ingestion"])
@@ -103,7 +103,7 @@ def _validate_config(source_type: str, config: dict[str, Any]) -> None:
         try:
             check_url(url)
         except UnsafeUrlError as exc:
-            raise ApiError(f"source url rejected: {exc}") from exc
+            raise UnsafeUrl(f"source url rejected: {exc}") from exc
     if source_type == "url_crawl":
         try:
             crawl_page_limit(config.get("max_pages", DEFAULT_MAX_PAGES))
@@ -242,7 +242,7 @@ async def upload_document(
 
     data = await _read_capped(file)
     if not data:
-        raise ApiError("uploaded file is empty")
+        raise EmptyFile("uploaded file is empty")
 
     filename = jobs.safe_filename(file.filename)
     storage_filename = filename

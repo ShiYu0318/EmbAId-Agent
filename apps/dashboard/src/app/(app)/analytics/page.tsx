@@ -1,14 +1,16 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { HBarList } from "@/components/charts";
 import { NumberTicker } from "@/components/motion";
+import { StatStrip } from "@/components/stat-strip";
 import { PageHeader, RequireProject } from "@/components/page";
 import { Card, CardBody, CardHeader, LoadingBlock, StateBlock } from "@/components/ui";
 import { DataTable, Delta, Histogram, SegmentBar, StackedColumns, TimeSeries } from "@/components/viz";
 import type { Analytics } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/context";
+import { channelLabel } from "@/lib/channels";
 import { formatDecimal, formatNumber, formatPercent } from "@/lib/format";
 import { errorMessage, useAsyncData } from "@/lib/hooks";
 import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
@@ -16,59 +18,40 @@ import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
 const RANGES = [7, 30, 90] as const;
 const CHANNEL_COLORS: Record<string, string> = { widget: "--chart-1", dashboard: "--chart-3", api: "--chart-5" };
 
-function Kpi({
-  label,
-  value,
-  delta,
-}: {
-  label: string;
-  value: ReactNode;
-  delta: ReactNode;
-}) {
-  return (
-    <Card className="kpi">
-      <CardBody>
-        <div className="metric-label">{label}</div>
-        <div className="metric-value">{value}</div>
-        <div className="kpi__delta">{delta}</div>
-      </CardBody>
-    </Card>
-  );
-}
-
 function Report({ data, t, locale }: { data: Analytics; t: TranslateFn; locale: Locale }) {
   const prev = data.previous;
   const dates = data.conversations_by_day.map((p) => p.date);
   const answerRate = data.answers ? 1 - data.refusal_rate : null;
   const prevAnswerRate = prev && prev.answers ? 1 - prev.refusal_rate : null;
   const vs = t("analytics.vsPrevious");
-  const channelName = (label: string) =>
-    label === "widget" ? t("analytics.channelWidget") : label === "dashboard" ? t("analytics.channelDashboard") : t("analytics.channelApi");
+  const channelName = (label: string) => channelLabel(t, label);
 
   return (
     <>
-      <div className="kpi-grid">
-        <Kpi
-          label={t("analytics.conversations")}
-          value={<NumberTicker value={data.conversations} format={(v) => formatNumber(Math.round(v), locale)} />}
-          delta={<Delta current={data.conversations} previous={prev?.conversations ?? null} label={vs} emptyLabel={t("analytics.noPrevious")} />}
-        />
-        <Kpi
-          label={t("analytics.answerRate")}
-          value={answerRate === null ? t("common.none") : <NumberTicker value={answerRate} format={(v) => formatPercent(v, locale)} />}
-          delta={<Delta current={answerRate} previous={prevAnswerRate} label={vs} emptyLabel={t("analytics.noPrevious")} points />}
-        />
-        <Kpi
-          label={t("analytics.satisfaction")}
-          value={data.satisfaction_rate === null ? t("common.none") : <NumberTicker value={data.satisfaction_rate} format={(v) => formatPercent(v, locale)} />}
-          delta={<Delta current={data.satisfaction_rate} previous={prev?.satisfaction_rate ?? null} label={vs} emptyLabel={t("analytics.noPrevious")} points />}
-        />
-        <Kpi
-          label={t("analytics.averageConfidence")}
-          value={data.average_confidence === null ? t("common.none") : <NumberTicker value={data.average_confidence} format={(v) => formatDecimal(v)} />}
-          delta={<Delta current={data.average_confidence} previous={prev?.average_confidence ?? null} label={vs} emptyLabel={t("analytics.noPrevious")} />}
-        />
-      </div>
+      <StatStrip
+        stats={[
+          {
+            label: t("analytics.conversations"),
+            value: <NumberTicker value={data.conversations} format={(v) => formatNumber(Math.round(v), locale)} />,
+            delta: <Delta current={data.conversations} previous={prev?.conversations ?? null} label={vs} emptyLabel={t("analytics.noPrevious")} />,
+          },
+          {
+            label: t("analytics.answerRate"),
+            value: answerRate === null ? t("common.none") : <NumberTicker value={answerRate} format={(v) => formatPercent(v, locale)} />,
+            delta: <Delta current={answerRate} previous={prevAnswerRate} label={vs} emptyLabel={t("analytics.noPrevious")} points />,
+          },
+          {
+            label: t("analytics.satisfaction"),
+            value: data.satisfaction_rate === null ? t("common.none") : <NumberTicker value={data.satisfaction_rate} format={(v) => formatPercent(v, locale)} />,
+            delta: <Delta current={data.satisfaction_rate} previous={prev?.satisfaction_rate ?? null} label={vs} emptyLabel={t("analytics.noPrevious")} points />,
+          },
+          {
+            label: t("analytics.averageConfidence"),
+            value: data.average_confidence === null ? t("common.none") : <NumberTicker value={data.average_confidence} format={(v) => formatDecimal(v)} />,
+            delta: <Delta current={data.average_confidence} previous={prev?.average_confidence ?? null} label={vs} emptyLabel={t("analytics.noPrevious")} />,
+          },
+        ]}
+      />
 
       <div className="viz-grid">
         <Card className="viz-span-2">
@@ -174,30 +157,28 @@ function Report({ data, t, locale }: { data: Analytics; t: TranslateFn; locale: 
   );
 }
 
-function Body({ projectId, t, locale }: { projectId: string; t: TranslateFn; locale: Locale }) {
+type Range = (typeof RANGES)[number];
+
+function RangePicker({ days, onChange, t }: { days: Range; onChange: (days: Range) => void; t: TranslateFn }) {
+  return (
+    <span className="set-segment" role="radiogroup" aria-label={t("analytics.range")}>
+      {RANGES.map((r) => (
+        <button key={r} type="button" role="radio" aria-checked={days === r} onClick={() => onChange(r)}>
+          {t(`analytics.range${r}`)}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+function Body({ projectId, days, t, locale }: { projectId: string; days: Range; t: TranslateFn; locale: Locale }) {
   const { api } = useAuth();
-  const [days, setDays] = useState<(typeof RANGES)[number]>(30);
   const { data, loading, error } = useAsyncData(() => api.analytics.get(projectId, days, false), [projectId, days]);
 
   return (
     <div className="stack">
-      <div className="filter-row" role="radiogroup" aria-label={t("analytics.range")}>
-        {RANGES.map((r) => (
-          <button
-            key={r}
-            type="button"
-            role="radio"
-            aria-checked={days === r}
-            className={days === r ? "filter-chip is-on" : "filter-chip"}
-            onClick={() => setDays(r)}
-          >
-            {t(`analytics.range${r}`)}
-          </button>
-        ))}
-      </div>
-
       {error ? (
-        <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />
+        <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />
       ) : !data ? (
         loading ? <LoadingBlock label={t("common.loading")} /> : <StateBlock title={t("analytics.noData")} />
       ) : (
@@ -212,10 +193,15 @@ function Body({ projectId, t, locale }: { projectId: string; t: TranslateFn; loc
 
 export default function AnalyticsPage() {
   const { t, locale } = useI18n();
+  const [days, setDays] = useState<Range>(30);
   return (
     <>
-      <PageHeader title={t("analytics.title")} subtitle={t("analytics.subtitle")} />
-      <RequireProject>{(projectId) => <Body projectId={projectId} t={t} locale={locale} />}</RequireProject>
+      <PageHeader
+        title={t("analytics.title")}
+        subtitle={t("analytics.subtitle")}
+        actions={<RangePicker days={days} onChange={setDays} t={t} />}
+      />
+      <RequireProject>{(projectId) => <Body projectId={projectId} days={days} t={t} locale={locale} />}</RequireProject>
     </>
   );
 }

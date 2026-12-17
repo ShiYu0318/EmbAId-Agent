@@ -36,8 +36,8 @@ class DarwinPlatformAdapter:
                 "platform.support",
                 "platform",
                 Status.WARNING,
-                "This host is outside the supported macOS Apple Silicon and Windows 10/11 (64-bit x64) scope.",
-                "Use macOS on Apple Silicon or native 64-bit Windows 10/11 (x64) for the supported local Ollama configuration.",
+                "This host is outside the supported macOS Apple Silicon, Windows 10/11 (64-bit x64), and native Debian/Ubuntu LTS (64-bit x86_64) scope.",
+                "Use macOS on Apple Silicon, native 64-bit Windows 10/11 (x64), or native 64-bit Debian 12/13 / Ubuntu 22.04/24.04 LTS (x86_64) for the supported local Ollama configuration.",
                 required=True,
                 message_key="platform.unsupported",
             )

@@ -2,6 +2,19 @@ export type Corner = "bottom-right" | "bottom-left" | "top-right" | "top-left";
 
 export type ThemeMode = "light" | "dark" | "auto";
 
+export type LauncherIcon = "chat" | "sparkle" | "help" | "bot";
+
+export interface LauncherConfig {
+  kind: "icon" | "emoji" | "mascot";
+  icon: LauncherIcon;
+  emoji: string;
+  /** null uses the accent colour. */
+  color: string | null;
+  mascotUrl: string | null;
+  /** Mascot height in px. */
+  mascotSize: number;
+}
+
 export type Locale = "zh-TW" | "en";
 
 export interface WidgetConfig {
@@ -13,6 +26,11 @@ export interface WidgetConfig {
   botAvatarUrl: string | null;
   theme: ThemeMode;
   locale: Locale;
+  /** null follows the light/dark theme. */
+  panelBackground: string | null;
+  launcher: LauncherConfig;
+  /** The owner's default; a visitor's own resize wins. */
+  windowSize: { width: number; height: number };
 }
 
 export interface DoneInfo {
@@ -29,6 +47,8 @@ export interface StreamHandlers {
   onToken?(text: string): void;
   onCitations?(citations: Citation[]): void;
   onQuickReplies?(items: string[]): void;
+  /** Follow-up suggestions; may arrive after onDone. */
+  onFollowUps?(items: string[]): void;
   onDone?(info: DoneInfo): void;
   onError?(error: Error): void;
 }

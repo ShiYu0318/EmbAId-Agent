@@ -64,6 +64,10 @@ def test_normalize_message(raw: str, expected: str) -> None:
         ("哈哈哈", "reaction"),
         ("太棒了！", "reaction"),
         ("すごい", "reaction"),
+        ("Who are you?", "identity"),
+        ("你叫什麼名字", "identity"),
+        ("你好，你是誰？", "identity"),
+        ("謝謝，再見！", "goodbye"),
     ],
 )
 async def test_phrases_route_direct_without_a_model_call(message: str, intent: str) -> None:
@@ -81,6 +85,7 @@ async def test_phrases_route_direct_without_a_model_call(message: str, intent: s
         "Hi, what's your refund policy?",
         "hello?? where is my order",
         "thanks, and what about exchanges?",
+        "你好，請問學費多少？",
         "refund policy?",
         "What did Sukayo receive, and from whom did he receive it?",
         "請問退貨政策是什麼",

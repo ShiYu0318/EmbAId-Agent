@@ -59,6 +59,41 @@ async def test_upload_indexes_document_and_chunks(
     assert len(ingestion_env.chunks) == body["chunk_count"]
 
 
+async def test_upload_indexes_each_passage_under_its_page_title(
+    authed_client: AsyncClient, ingestion_env: FakeSearchBackend
+) -> None:
+    project_id = await _project(authed_client)
+    embedded: list[str] = []
+    embeddings = FakeEmbeddings()
+    original = embeddings.aembed_documents
+
+    async def record(texts: list[str]) -> list[list[float]]:
+        embedded.extend(texts)
+        return await original(texts)
+
+    embeddings.aembed_documents = record  # type: ignore[method-assign]
+    runtime.set_overrides(embeddings=embeddings)
+
+    response = await authed_client.post(
+        f"/v1/projects/{project_id}/documents/upload",
+        files={
+            "file": ("notice.txt", "申請期限為一月十五日，請送交生輔組。".encode(), "text/plain")
+        },
+        data={"title": "健鼎獎學金公告"},
+    )
+    document_id = response.json()["document_id"]
+
+    # Search and embedding see the title, so a question naming the scholarship finds a
+    # passage that never repeats its name; the stored passage stays as written.
+    [indexed] = ingestion_env.chunks.values()
+    assert indexed.text == "健鼎獎學金公告\n申請期限為一月十五日，請送交生輔組。"
+    assert embedded == [indexed.text]
+    detail = await authed_client.get(f"/v1/documents/{document_id}")
+    assert [chunk["content"] for chunk in detail.json()["chunks"]] == [
+        "申請期限為一月十五日，請送交生輔組。"
+    ]
+
+
 async def test_upload_rejects_empty_file(
     authed_client: AsyncClient, ingestion_env: FakeSearchBackend
 ) -> None:
@@ -70,6 +105,7 @@ async def test_upload_rejects_empty_file(
     )
 
     assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "empty_file"
 
 
 @pytest.mark.parametrize(
@@ -167,6 +203,27 @@ async def test_aged_document_is_stale_until_verified(
     verified = await authed_client.post(f"/v1/documents/{document_id}/verify")
     assert verified.status_code == 200
     assert verified.json()["is_stale"] is False
+
+
+async def test_document_that_never_indexed_is_not_counted_as_stale(
+    authed_client: AsyncClient,
+) -> None:
+    from src.db.models import Document
+    from src.db.session import session_scope
+
+    project_id = await _project(authed_client)
+    async with session_scope() as session:
+        session.add(Document(project_id=project_id, title="scanned.pdf", status="failed"))
+
+    listing = await authed_client.get(f"/v1/projects/{project_id}/documents")
+    stale_only = await authed_client.get(
+        f"/v1/projects/{project_id}/documents", params={"stale_only": True}
+    )
+    analytics = await authed_client.get(f"/v1/projects/{project_id}/analytics")
+
+    assert listing.json()[0]["is_stale"] is False
+    assert stale_only.json() == []
+    assert analytics.json()["stale_documents"] == 0
 
 
 async def test_delete_document_removes_index_entries(
@@ -352,7 +409,9 @@ async def test_upload_timeout_and_orphan_recovery(
         await asyncio.Event().wait()
 
     monkeypatch.setattr(runtime.storage({}), "get", hang)
-    monkeypatch.setattr(status, "JOB_TIMEOUT_SECONDS", 0.2)
+    # The timeout also covers the job's first queries. Firing during one on a slow runner cancels
+    # the only in-memory SQLite connection, and its replacement is an empty database.
+    monkeypatch.setattr(status, "JOB_TIMEOUT_SECONDS", 1.5)
     upload = await authed_client.post(
         f"/v1/projects/{project_id}/documents/upload",
         files={"file": ("guide.txt", b"Readable source", "text/plain")},

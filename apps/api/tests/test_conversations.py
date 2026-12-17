@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.api.routers.conversations import _chat_model, _duration_ms
+from src.api.routers.conversations import _chat_model, _duration_ms, _thinking_ms
 from src.rag.types import RetrievalTrace
 
 CHAT = "anthropic/claude-sonnet-5"
@@ -83,3 +83,26 @@ def test_adaptive_refusal_names_no_answering_model() -> None:
 def test_missing_timings_have_no_duration(trace: dict | None) -> None:
     assert _duration_ms(trace) is None
     assert _chat_model(trace) is None
+
+
+def test_thinking_time_leaves_out_writing_the_answer() -> None:
+    trace = {"timings_ms": {"route": 1.0, "rerank": 1800.0, "generate": 9000.0}}
+
+    assert _thinking_ms(trace) == pytest.approx(1801.0)
+    assert _duration_ms(trace) == pytest.approx(10801.0)
+
+
+def test_thinking_time_of_a_refusal_is_the_whole_duration() -> None:
+    trace = {"timings_ms": {"route": 1.0, "rerank": 1800.0}}
+
+    assert _thinking_ms(trace) == _duration_ms(trace)
+    assert _thinking_ms(None) is None
+
+
+def test_thinking_time_includes_waiting_for_the_first_token() -> None:
+    trace = {
+        "timings_ms": {"route": 1.0, "rerank": 1800.0, "generate": 9000.0},
+        "first_token_ms": 6200.0,
+    }
+
+    assert _thinking_ms(trace) == pytest.approx(8001.0)
