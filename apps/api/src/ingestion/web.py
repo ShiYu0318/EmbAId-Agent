@@ -251,7 +251,7 @@ def extract_readable(
 
 
 def _looks_like_menu(element: Tag) -> bool:
-    names = " ".join([*element.get("class", []), element.get("id") or ""])
+    names = " ".join([*element.get_attribute_list("class"), str(element.get("id") or "")])
     if not _MENU_NAME.search(names):
         return False
     text = _fingerprint(element.get_text())
