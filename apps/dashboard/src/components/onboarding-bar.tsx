@@ -34,6 +34,8 @@ function stepsFor(data: LaunchStatus, t: TranslateFn): LaunchStep[] {
   }));
 }
 
+const IMPORT_POLL_MS = 4000;
+
 const dismissKey = (projectId: string) => `embaid.launch.dismissed.${projectId}`;
 
 /**
@@ -51,7 +53,9 @@ export function OnboardingBar({ projectId }: { projectId: string }) {
   );
   const previousDone = useRef<Set<SetupStep> | null>(null);
   const steps = useMemo(() => (data ? stepsFor(data, t) : []), [data, t]);
-  usePoll(Boolean(data?.hasDocuments && !data.indexed), reload);
+  // Importing happens in the background (a crawl can take minutes and has no documents at
+  // first), so keep checking until it lands; the other steps announce themselves by event.
+  usePoll(Boolean(data && !stepDone(1, data)), reload, IMPORT_POLL_MS);
   // The bar lives in the app shell, so re-read progress whenever the user moves on.
   const pathname = usePathname();
   useEffect(() => reload(), [pathname, reload]);
