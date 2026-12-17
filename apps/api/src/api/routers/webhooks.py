@@ -11,7 +11,7 @@ from ...config import get_settings
 from ...db.models import Organization, Project, User, WebhookDelivery, WebhookEndpoint
 from ...security.outbound import UnsafeUrlError, check_url
 from ..deps import CurrentUser, SessionDep, owned_project
-from ..errors import ApiError, NotFound
+from ..errors import ApiError, InvalidWebhookUrl, NotFound
 from ..services import events
 
 router = APIRouter(prefix="/v1", tags=["webhooks"])
@@ -65,13 +65,13 @@ def _payload(endpoint: WebhookEndpoint) -> WebhookPayload:
 def _validate_url(url: str) -> None:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise ApiError("webhook url must be an absolute http or https url")
+        raise InvalidWebhookUrl("webhook url must be an absolute http or https url")
     try:
         check_url(url)
     except UnsafeUrlError as exc:
-        raise ApiError(f"webhook url rejected: {exc}") from exc
+        raise InvalidWebhookUrl(f"webhook url rejected: {exc}") from exc
     if parsed.scheme != "https" and get_settings().is_production:
-        raise ApiError("webhook url must use https in production")
+        raise InvalidWebhookUrl("webhook url must use https in production")
 
 
 def _validate_events(names: list[str]) -> None:

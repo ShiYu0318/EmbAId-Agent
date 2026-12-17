@@ -14,6 +14,22 @@ class UnsafeUrl(ApiError):
     code = "unsafe_url"
 
 
+class WrongPassword(ApiError):
+    """The current password given to change it does not match."""
+
+    code = "wrong_password"
+
+
+class EmptyFile(ApiError):
+    code = "empty_file"
+
+
+class InvalidWebhookUrl(ApiError):
+    """Not an absolute public http(s) address, or not https in production."""
+
+    code = "invalid_webhook_url"
+
+
 class NotFound(ApiError):
     code = "not_found"
 

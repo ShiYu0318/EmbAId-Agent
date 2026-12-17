@@ -881,6 +881,9 @@ const en: LocaleMessages = {
   },
   errors: {
     unsafeUrl: "This address points to this machine or a private network, so it can't be crawled for security reasons. Use a public website address instead.",
+    wrongPassword: "The current password is incorrect. Please check it and try again.",
+    emptyFile: "This file is empty. Choose a file with some content.",
+    invalidWebhookUrl: "The webhook URL must be a public http or https address, not this machine or a private network. Production accepts https only.",
     generic: "Something went wrong. Please try again.",
     network: "Couldn't reach the server. Check your connection or the backend service.",
     notFound: "Resource not found.",
