@@ -130,6 +130,21 @@ function RoundRows({ rounds, t }: { rounds: RetrievalRound[]; t: TranslateFn }) 
   );
 }
 
+const ROUTE_METHODS: Record<string, string> = {
+  rule: "trace.routeByRule",
+  model: "trace.routeByModel",
+  default: "trace.routeByDefault",
+};
+const REFUSAL_REASONS: Record<string, string> = {
+  low_confidence: "trace.refusalLowConfidence",
+  instruction_override: "trace.refusalOverride",
+};
+
+/** A known value in the reader's language; anything newer than this list shows as sent. */
+export function labelOf(t: TranslateFn, labels: Record<string, string>, value: string): string {
+  return labels[value] ? t(labels[value]) : value;
+}
+
 export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
   const { t } = useI18n();
 
@@ -176,12 +191,12 @@ export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
           </div>
           {trace.route && trace.route_method ? (
             <p className="muted">
-              {t("trace.routeMethod")}: {trace.route_method}
+              {t("trace.routeMethod")}: {labelOf(t, ROUTE_METHODS, trace.route_method)}
             </p>
           ) : null}
           {trace.refusal_reason ? (
             <p className="muted">
-              {t("trace.refusalReason")}: {trace.refusal_reason}
+              {t("trace.refusalReason")}: {labelOf(t, REFUSAL_REASONS, trace.refusal_reason)}
             </p>
           ) : null}
         </CardBody>

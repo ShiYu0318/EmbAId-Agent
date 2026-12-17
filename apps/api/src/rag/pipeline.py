@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import get_settings
 from ..db.models import FlaggedQuestion, Project
 from ..search.base import SearchBackend
+from .injection import overrides_instructions
 from .prompt import (
     build_citations,
     build_direct_messages,
@@ -472,10 +473,14 @@ async def prepare(
             threshold=project.confidence_threshold,
         )
         trace.answered = False
-        trace.refusal_reason = "low_confidence"
-        # A follow-up such as "那要準備哪些文件？" means nothing on the gaps page; the
-        # rewritten query carries the topic it was about (the rewrite only runs on follow-ups).
-        await flag_question(session, project, rewritten.strip() or question)
+        if overrides_instructions(question):
+            # Refused the same way, but there is no answer to add, so it is not a gap.
+            trace.refusal_reason = "instruction_override"
+        else:
+            trace.refusal_reason = "low_confidence"
+            # A follow-up such as "那要準備哪些文件？" means nothing on the gaps page; the
+            # rewritten query carries the topic it was about (the rewrite only runs on follow-ups).
+            await flag_question(session, project, rewritten.strip() or question)
         return prepared(
             chunks=chunks,
             answer=refusal_text(resolved_locale),
