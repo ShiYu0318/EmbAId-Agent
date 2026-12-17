@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src=".github/assets/brand/logo-rounded.png" alt="EmbAId Agent logo" width="112" />
+
 # EmbAId Agent
 
 **一段 `<script>`，把 AI 助理嵌入任何網站。它只根據你自己的內容回答、標出每個答案的出處，證據不足時就直說不知道。**

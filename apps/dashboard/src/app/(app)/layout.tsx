@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -355,6 +356,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             >
               <IconMenu size={18} />
             </button>
+            <Image className="app-brand-logo" src="/logo-mark.png" alt="" width={22} height={22} priority />
             <span className="app-brand-mark">EmbAId</span>
             <span className="app-brand-sub">Agent</span>
           </div>

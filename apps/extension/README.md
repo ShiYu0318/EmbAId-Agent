@@ -1,3 +1,5 @@
+<img src="icons/icon-128.png" alt="" width="64" align="right" />
+
 # EmbAId for Chrome
 
 **English** · [繁體中文](README.zh-TW.md)

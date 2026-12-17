@@ -1,5 +1,5 @@
 import { execSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,6 +17,7 @@ for (const file of staticFiles) {
   copyFileSync(join(root, file), join(dist, file));
 }
 copyFileSync(join(widgetDir, "dist", "widget.js"), join(dist, "widget.js"));
+cpSync(join(root, "assets"), join(dist, "assets"), { recursive: true });
 
 // LANDING_DASHBOARD_URL points sign-in buttons at a hosted dashboard. Setting it to an
 // empty string (a public build with no dashboard) sends sign-up to the self-hosting guide.

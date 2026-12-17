@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src=".github/assets/brand/logo-rounded.png" alt="EmbAId Agent logo" width="112" />
+
 # EmbAId Agent
 
 **Embed an AI agent into any website with one `<script>` tag. It answers from your own content, shows where each answer came from, and declines when the evidence is not there.**
