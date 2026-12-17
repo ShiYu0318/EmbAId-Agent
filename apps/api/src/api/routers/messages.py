@@ -6,7 +6,15 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...db.models import ApiKey, Conversation, Message, Organization, Project
+from ...db.models import (
+    ApiKey,
+    Conversation,
+    Document,
+    DocumentChunk,
+    Message,
+    Organization,
+    Project,
+)
 from ...security import api_keys, tokens
 from ..deps import KeyDep, SessionDep
 from ..errors import Forbidden, NotFound, Unauthorized
@@ -23,12 +31,56 @@ class FeedbackPayload(BaseModel):
     feedback: str
 
 
+EXCERPT_CHARS = 120
+
+
+class TraceChunk(BaseModel):
+    document_title: str
+    excerpt: str
+
+
 class TracePayload(BaseModel):
     message_id: str
     conversation_id: str
     confidence_score: float | None
     created_at: datetime
     trace: dict[str, Any]
+    # What each retrieved chunk id is, so a reader sees pages and passages instead of ids.
+    chunks: dict[str, TraceChunk] = {}
+
+
+def _chunk_ids(node: Any) -> set[str]:
+    if isinstance(node, dict):
+        found = {node["chunk_id"]} if isinstance(node.get("chunk_id"), str) else set()
+        for value in node.values():
+            found |= _chunk_ids(value)
+        return found
+    if isinstance(node, list):
+        return set().union(*(_chunk_ids(item) for item in node)) if node else set()
+    return set()
+
+
+def _excerpt(content: str) -> str:
+    text = " ".join(content.split())
+    return text if len(text) <= EXCERPT_CHARS else text[:EXCERPT_CHARS].rstrip() + "…"
+
+
+async def _trace_chunks(
+    session: AsyncSession, project_id: str, trace: dict[str, Any]
+) -> dict[str, TraceChunk]:
+    """Chunks the trace names that still exist; one re-crawled away is left to show its id."""
+    ids = _chunk_ids(trace)
+    if not ids:
+        return {}
+    result = await session.execute(
+        select(DocumentChunk.id, DocumentChunk.content, Document.title)
+        .join(Document, DocumentChunk.document_id == Document.id)
+        .where(DocumentChunk.id.in_(ids), DocumentChunk.project_id == project_id)
+    )
+    return {
+        chunk_id: TraceChunk(document_title=title, excerpt=_excerpt(content))
+        for chunk_id, content, title in result.all()
+    }
 
 
 async def _message_in_project(session: AsyncSession, message_id: str, project_id: str) -> Message:
@@ -104,10 +156,14 @@ async def get_trace(
     x_api_key: Annotated[str | None, Header(alias="X-API-Key")] = None,
 ) -> TracePayload:
     message = await _authorize_trace(session, message_id, authorization, x_api_key)
+    conversation = await session.get(Conversation, message.conversation_id)
+    trace = message.retrieval_trace or {}
+    chunks = await _trace_chunks(session, conversation.project_id, trace) if conversation else {}
     return TracePayload(
         message_id=message.id,
         conversation_id=message.conversation_id,
         confidence_score=message.confidence_score,
         created_at=message.created_at,
-        trace=message.retrieval_trace or {},
+        trace=trace,
+        chunks=chunks,
     )

@@ -60,8 +60,8 @@ function TraceBody({ messageId, projectId, query }: {
       <TraceHeader conversationId={data?.conversation_id ?? null} query={query} />
       {loading ? <LoadingBlock label={t("common.loading")} /> :
         error || !data || !hasRetrievalTrace(data.trace) ? (
-          <StateBlock title={t("trace.notAvailable")} text={error ? errorMessage(t, error) : undefined} />
-        ) : <TraceViewer trace={data.trace} />}
+          <StateBlock tone="error" title={t("trace.notAvailable")} text={error ? errorMessage(t, error) : undefined} />
+        ) : <TraceViewer trace={data.trace} chunks={data.chunks} />}
     </>
   );
 }

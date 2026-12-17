@@ -5,8 +5,17 @@
 .link {
   color: var(--accent-text);
   font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 0.18em;
+  text-decoration: none;
+  background-image: linear-gradient(currentColor, currentColor);
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  background-size: 0% 1.5px;
+  transition: background-size 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.link:hover,
+.link:focus-visible {
+  background-size: 100% 1.5px;
 }
 
 .title {
@@ -49,4 +58,126 @@
   margin: 0.5rem 0 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.selected td {
+  background: var(--accent-soft);
+}
+
+@media (max-width: 900px) {
+  .workspace[data-detail] > * > :first-child,
+  .workspace:not([data-detail]) > * > :last-child {
+    display: none;
+  }
+}
+
+/* Inbox list: one row per conversation, the whole row clickable through a stretched link. */
+.toolbar > input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.inbox {
+  list-style: none;
+  margin: 0 -8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 10px;
+  border-radius: 10px;
+  transition: background-color 160ms ease;
+}
+
+.row[data-selected="true"] {
+  background: var(--accent-soft);
+}
+
+.row[data-selected="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row:not([data-selected="true"]):hover {
+    background: var(--surface-2);
+  }
+}
+
+.avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.row[data-selected="true"] .avatar {
+  color: var(--accent-text);
+  border-color: var(--accent-line);
+}
+
+.rowMain {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.rowLink {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 14px;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  outline: none;
+}
+
+.rowLink::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+}
+
+.rowLink:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.rowMeta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.rowTime {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }

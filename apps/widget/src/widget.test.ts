@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EmbedOptions, StreamHandlers, Transport } from "./types";
-import { ChatWidget } from "./widget";
+import { ChatWidget, OPEN_EVENT } from "./widget";
 
 const done = { answered: true, confidence: null, flagged: false };
 const starters = ["Who wrote this?", "How do I get started?", "Where is the SDK?"];
@@ -141,6 +141,21 @@ describe("conversation starter questions", () => {
     widget.openPanel();
     expect(root.querySelector(".panel")?.getAttribute("data-open")).toBe("true");
     expect(root.querySelector(".launcher")?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("opens when the extension asks on the document, until it is destroyed", async () => {
+    const { widget, root } = await mount(async () => undefined, { mode: "floating" });
+    document.dispatchEvent(new Event(OPEN_EVENT));
+    expect(root.querySelector(".panel")?.getAttribute("data-open")).toBe("true");
+
+    const inline = await mount(async () => undefined, { mode: "inline" });
+    expect(() => document.dispatchEvent(new Event(OPEN_EVENT))).not.toThrow();
+    inline.widget.destroy();
+
+    widget.destroy();
+    root.querySelector(".panel")?.setAttribute("data-open", "false");
+    document.dispatchEvent(new Event(OPEN_EVENT));
+    expect(root.querySelector(".panel")?.getAttribute("data-open")).toBe("false");
   });
 });
 
@@ -364,5 +379,88 @@ describe("follow-up suggestions", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(panel.hasAttribute("inert")).toBe(false);
     expect(panel.querySelectorAll("a.citation")).toHaveLength(3);
+  });
+});
+
+describe("branding", () => {
+  it("links the EmbAId name to the official site in a new tab", async () => {
+    const { root } = await mount(async () => undefined);
+
+    const link = root.querySelector<HTMLAnchorElement>(".branding a.brand")!;
+    expect(link.textContent).toBe("EmbAId");
+    expect(link.getAttribute("href")).toBe("https://embaid-agent.vercel.app");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+});
+
+describe("appearance", () => {
+  const launcher = {
+    kind: "icon" as const,
+    icon: "chat" as const,
+    emoji: "",
+    color: null,
+    mascotUrl: null,
+    mascotSize: 120,
+  };
+  const floating = (config: Record<string, unknown>) =>
+    mount(async () => undefined, {
+      mode: "floating",
+      config: { starterQuestions: starters, locale: "en", ...config },
+    });
+
+  it("shows an emoji launcher in its own colour", async () => {
+    const { root } = await floating({ launcher: { ...launcher, kind: "emoji", emoji: "🦊", color: "#ff8800" } });
+
+    const button = root.querySelector<HTMLElement>(".launcher")!;
+    expect(button.querySelector(".launcher-emoji")?.textContent).toBe("🦊");
+    expect(root.querySelector<HTMLElement>(".root")!.style.getPropertyValue("--paw-launcher")).toBe("#ff8800");
+  });
+
+  it("stands a mascot on the page instead of a round button", async () => {
+    const { root } = await floating({
+      launcher: { ...launcher, kind: "mascot", mascotUrl: "https://cdn.example.com/fox.png", mascotSize: 150 },
+    });
+
+    const button = root.querySelector<HTMLElement>(".launcher")!;
+    expect(button.classList.contains("mascot")).toBe(true);
+    expect(button.querySelector("img")?.getAttribute("src")).toBe("https://cdn.example.com/fox.png");
+    expect(root.querySelector<HTMLElement>(".root")!.getAttribute("data-launcher")).toBe("mascot");
+    expect(root.querySelector<HTMLElement>(".root")!.style.getPropertyValue("--paw-mascot")).toBe("150px");
+  });
+
+  it("picks readable text for a custom panel background", async () => {
+    const dark = await floating({ panelBackground: "#1b1b3a" });
+    expect(dark.widget.element.getAttribute("data-theme")).toBe("dark");
+    expect(dark.root.querySelector<HTMLElement>(".root")!.style.getPropertyValue("--paw-surface")).toBe("#1b1b3a");
+
+    const light = await floating({ panelBackground: "#fdf6e3", theme: "dark" });
+    expect(light.widget.element.getAttribute("data-theme")).toBe("light");
+  });
+
+  it("puts dark text on a light accent colour", async () => {
+    const { root } = await floating({ primaryColor: "#ffe14d" });
+    expect(root.querySelector<HTMLElement>(".root")!.style.getPropertyValue("--paw-on-primary")).toBe("#1d1c22");
+  });
+
+  it("resizes from its inner corner and remembers the size", async () => {
+    localStorage.clear();
+    const first = await floating({ windowSize: { width: 400, height: 640 } });
+    const handle = first.root.querySelector<HTMLElement>(".resize-handle")!;
+    expect(handle.getAttribute("role")).toBe("separator");
+
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+    const panel = first.root.querySelector<HTMLElement>(".panel")!;
+    expect(panel.style.getPropertyValue("--paw-w")).toBe("420px");
+    expect(panel.style.getPropertyValue("--paw-h")).toBe("660px");
+
+    const second = await floating({ windowSize: { width: 400, height: 640 } });
+    expect(second.root.querySelector<HTMLElement>(".panel")!.style.getPropertyValue("--paw-w")).toBe("420px");
+  });
+
+  it("offers no resize handle inline", async () => {
+    const { root } = await mount(async () => undefined);
+    expect(root.querySelector(".resize-handle")).toBeNull();
   });
 });

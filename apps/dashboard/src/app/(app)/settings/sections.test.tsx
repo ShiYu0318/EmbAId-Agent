@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import SettingsPage from "./page";
@@ -7,6 +7,7 @@ import { thresholdMeaning } from "./project-sections";
 import type { Project } from "@/lib/api/types";
 import { I18nProvider } from "@/lib/i18n";
 import { ProjectProvider } from "@/lib/project-context";
+import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 
 const auth = vi.hoisted(() => ({
   user: { id: "user-1", email: "a@example.com", display_name: "Ada", has_password: true },
@@ -17,7 +18,10 @@ const auth = vi.hoisted(() => ({
   },
 }));
 
+const router = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
+
 vi.mock("@/lib/auth/context", () => ({ useAuth: () => auth }));
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
 vi.mock("@/lib/providers", async (importOriginal) => ({
   ...await importOriginal<Record<string, unknown>>(),
   useApiHealth: () => null,
@@ -41,6 +45,7 @@ const project: Project = {
   rerank_min_score: null,
   retrieval_defaults: { candidates: 30, top_k: 5, rerank_min_score: 0.05 },
   widget_config: {
+    ...DEFAULT_WIDGET_CONFIG,
     greeting: "", suggested_questions: [], bot_name: "", bot_avatar_url: null,
     persona: "", accent_color: "#0033ff", theme: "auto", position: "bottom-right",
   },
@@ -116,5 +121,15 @@ describe("deleting a project", () => {
     expect(button).toBeDisabled();
     fireEvent.change(screen.getByLabelText(/Type the project name/), { target: { value: "Docs bot" } });
     expect(button).toBeEnabled();
+  });
+
+  it("goes back to the project list once the project is gone", async () => {
+    auth.api.projects.remove.mockResolvedValue(undefined);
+    renderAt("danger");
+    const button = await screen.findByRole("button", { name: "Delete project" });
+    fireEvent.change(screen.getByLabelText(/Type the project name/), { target: { value: "Docs bot" } });
+    fireEvent.click(button);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/projects"));
+    expect(auth.api.projects.remove).toHaveBeenCalledWith("proj-1");
   });
 });

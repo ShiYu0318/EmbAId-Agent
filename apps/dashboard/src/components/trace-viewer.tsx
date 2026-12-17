@@ -6,6 +6,7 @@ import type {
   RerankedHit,
   RetrievalRound,
   RetrievalTrace,
+  TraceChunk,
   VectorHit,
 } from "@/lib/api/types";
 import { useI18n, type TranslateFn } from "@/lib/i18n";
@@ -14,7 +15,21 @@ function Score({ value }: { value: number | null }) {
   return <span className="trace-score">{value === null ? "—" : value.toFixed(3)}</span>;
 }
 
-function HitRows({ hits, t }: { hits: VectorHit[]; t: TranslateFn }) {
+type Chunks = Record<string, TraceChunk>;
+
+/** A passage by its page and opening words; the id stays for chunks a later crawl removed. */
+function ChunkCell({ id, chunks }: { id: string; chunks: Chunks }) {
+  const chunk = chunks[id];
+  if (!chunk) return <code>{id}</code>;
+  return (
+    <span className="trace-chunk" title={id}>
+      <span className="trace-chunk__title">{chunk.document_title}</span>
+      <span className="trace-chunk__excerpt">{chunk.excerpt}</span>
+    </span>
+  );
+}
+
+function HitRows({ hits, chunks, t }: { hits: VectorHit[]; chunks: Chunks; t: TranslateFn }) {
   if (hits.length === 0) return <p className="muted">{t("trace.noHits")}</p>;
   return (
     <table className="data-table compact">
@@ -30,7 +45,7 @@ function HitRows({ hits, t }: { hits: VectorHit[]; t: TranslateFn }) {
           <tr key={hit.chunk_id}>
             <td>{hit.rank}</td>
             <td>
-              <code>{hit.chunk_id}</code>
+              <ChunkCell id={hit.chunk_id} chunks={chunks} />
             </td>
             <td>
               <Score value={hit.score} />
@@ -42,7 +57,7 @@ function HitRows({ hits, t }: { hits: VectorHit[]; t: TranslateFn }) {
   );
 }
 
-function FusedRows({ hits, t }: { hits: FusedHit[]; t: TranslateFn }) {
+function FusedRows({ hits, chunks, t }: { hits: FusedHit[]; chunks: Chunks; t: TranslateFn }) {
   if (hits.length === 0) return <p className="muted">{t("trace.noHits")}</p>;
   return (
     <table className="data-table compact">
@@ -59,7 +74,7 @@ function FusedRows({ hits, t }: { hits: FusedHit[]; t: TranslateFn }) {
         {hits.map((hit) => (
           <tr key={hit.chunk_id}>
             <td>
-              <code>{hit.chunk_id}</code>
+              <ChunkCell id={hit.chunk_id} chunks={chunks} />
               {hit.is_stale ? <Badge tone="warning">{t("trace.staleFlag")}</Badge> : null}
             </td>
             <td>
@@ -75,7 +90,7 @@ function FusedRows({ hits, t }: { hits: FusedHit[]; t: TranslateFn }) {
   );
 }
 
-function RerankRows({ hits, t }: { hits: RerankedHit[]; t: TranslateFn }) {
+function RerankRows({ hits, chunks, t }: { hits: RerankedHit[]; chunks: Chunks; t: TranslateFn }) {
   if (hits.length === 0) return <p className="muted">{t("trace.noHits")}</p>;
   return (
     <table className="data-table compact">
@@ -91,7 +106,7 @@ function RerankRows({ hits, t }: { hits: RerankedHit[]; t: TranslateFn }) {
           <tr key={hit.chunk_id}>
             <td>{index + 1}</td>
             <td>
-              <code>{hit.chunk_id}</code>
+              <ChunkCell id={hit.chunk_id} chunks={chunks} />
             </td>
             <td>
               <Score value={hit.rerank_score} />
@@ -130,7 +145,22 @@ function RoundRows({ rounds, t }: { rounds: RetrievalRound[]; t: TranslateFn }) 
   );
 }
 
-export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
+const ROUTE_METHODS: Record<string, string> = {
+  rule: "trace.routeByRule",
+  model: "trace.routeByModel",
+  default: "trace.routeByDefault",
+};
+const REFUSAL_REASONS: Record<string, string> = {
+  low_confidence: "trace.refusalLowConfidence",
+  instruction_override: "trace.refusalOverride",
+};
+
+/** A known value in the reader's language; anything newer than this list shows as sent. */
+export function labelOf(t: TranslateFn, labels: Record<string, string>, value: string): string {
+  return labels[value] ? t(labels[value]) : value;
+}
+
+export function TraceViewer({ trace, chunks = {} }: { trace: RetrievalTrace; chunks?: Chunks }) {
   const { t } = useI18n();
 
   const aboveThreshold =
@@ -176,12 +206,12 @@ export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
           </div>
           {trace.route && trace.route_method ? (
             <p className="muted">
-              {t("trace.routeMethod")}: {trace.route_method}
+              {t("trace.routeMethod")}: {labelOf(t, ROUTE_METHODS, trace.route_method)}
             </p>
           ) : null}
           {trace.refusal_reason ? (
             <p className="muted">
-              {t("trace.refusalReason")}: {trace.refusal_reason}
+              {t("trace.refusalReason")}: {labelOf(t, REFUSAL_REASONS, trace.refusal_reason)}
             </p>
           ) : null}
         </CardBody>
@@ -200,13 +230,13 @@ export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
         <Card>
           <CardHeader title={t("trace.vectorHits")} subtitle={t("trace.hitsCount", { count: trace.vector_hits.length })} />
           <CardBody>
-            <HitRows hits={trace.vector_hits} t={t} />
+            <HitRows hits={trace.vector_hits} chunks={chunks} t={t} />
           </CardBody>
         </Card>
         <Card>
           <CardHeader title={t("trace.lexicalHits")} subtitle={t("trace.hitsCount", { count: trace.lexical_hits.length })} />
           <CardBody>
-            <HitRows hits={trace.lexical_hits} t={t} />
+            <HitRows hits={trace.lexical_hits} chunks={chunks} t={t} />
           </CardBody>
         </Card>
       </div>
@@ -214,14 +244,14 @@ export function TraceViewer({ trace }: { trace: RetrievalTrace }) {
       <Card>
         <CardHeader title={t("trace.fusedRanking")} />
         <CardBody>
-          <FusedRows hits={trace.fused_hits} t={t} />
+          <FusedRows hits={trace.fused_hits} chunks={chunks} t={t} />
         </CardBody>
       </Card>
 
       <Card>
         <CardHeader title={t("trace.rerankOrder")} />
         <CardBody>
-          <RerankRows hits={trace.reranked_hits} t={t} />
+          <RerankRows hits={trace.reranked_hits} chunks={chunks} t={t} />
         </CardBody>
       </Card>
 

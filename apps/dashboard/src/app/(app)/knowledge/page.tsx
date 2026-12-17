@@ -42,12 +42,8 @@ import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
 import { LAUNCH_CHANGED_EVENT } from "@/lib/launch";
 import { CrawlProgress, DEFAULT_CRAWL_PAGES, MAX_CRAWL_PAGES, parseCrawlPageLimit } from "./crawl-progress";
 import { SourceStatus } from "./source-status";
+import { UPLOAD_ACCEPT } from "@/lib/setup";
 
-const UPLOAD_ACCEPT = [
-  ".pdf", ".docx", ".md", ".markdown", ".txt", ".text",
-  "application/pdf", "application/x-pdf", "text/markdown", "text/x-markdown", "text/plain",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-].join(",");
 
 const UPLOAD_TYPE = "upload";
 const TYPE_ORDER = [UPLOAD_TYPE, "url_crawl", "sitemap", "notion", "google_docs"];
@@ -156,7 +152,7 @@ function ChunkViewer({
       {loading ? (
         <SkeletonLines count={6} />
       ) : error ? (
-        <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />
+        <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />
       ) : !data || data.chunks.length === 0 ? (
         <StateBlock title={t("knowledge.noChunks")} />
       ) : (
@@ -1030,6 +1026,12 @@ function KnowledgeBase({
     }
   }
 
+  // One click away from losing an upload or an approved answer, so ask first (#229).
+  function deleteDocument(doc: DocumentSummary) {
+    if (!window.confirm(t("knowledge.deleteDocumentConfirm", { title: doc.title }))) return;
+    void withBusy(doc.id, () => api.documents.remove(doc.id));
+  }
+
   function deleteSource(source: Source) {
     if (!window.confirm(t("knowledge.deleteSourceConfirm"))) return;
     void withBusy(source.id, () => api.sources.remove(source.id));
@@ -1089,7 +1091,7 @@ function KnowledgeBase({
           {loading ? (
             <SkeletonTable rows={5} cols={6} />
           ) : error ? (
-            <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />
+            <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />
           ) : (
             <>
               {documents.length > 0 && (
@@ -1151,9 +1153,7 @@ function KnowledgeBase({
                                       api.documents.update(doc.id, { enabled: !doc.enabled }),
                                     )
                                   }
-                                  onDelete={() =>
-                                    void withBusy(doc.id, () => api.documents.remove(doc.id))
-                                  }
+                                  onDelete={() => deleteDocument(doc)}
                                 />
                               ))
                             : []),
@@ -1175,7 +1175,7 @@ function KnowledgeBase({
                               api.documents.update(doc.id, { enabled: !doc.enabled }),
                             )
                           }
-                          onDelete={() => void withBusy(doc.id, () => api.documents.remove(doc.id))}
+                          onDelete={() => deleteDocument(doc)}
                         />
                       ))}
                     </tbody>

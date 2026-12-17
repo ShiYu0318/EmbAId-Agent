@@ -673,7 +673,6 @@ Ubuntu 22.04/24.04 LTS (64-bit x86_64, excluding WSL)**. Platform-specific `stat
 architecture checks are isolated by detected platform family. Help and dry-run are read-only; if
 the CLI is unprepared, dry-run prints the required preparation and exits 2 without downloading
 tools, creating `.setup` or a venv, or syncing dependencies.
-
 Bootstrap reuses verified uv and Python. If uv is confirmed missing, it offers only the pinned
 Astral release for the current platform (`uv-aarch64-apple-darwin.tar.gz` on macOS ARM64 or
 `uv-x86_64-unknown-linux-gnu.tar.gz` on Linux x86_64) and checks its SHA-256 before storing it in
@@ -1296,7 +1295,6 @@ WSL）**。平台專屬的 `stat`（BSD `-f` 與 GNU `-c`）、SHA-256（`shasum
 PATH 回退、Apple CLT shim 探測與架構驗證皆依偵測平台分離。Help 與 dry-run 為唯讀；若 CLI 尚未
 準備好，dry-run 只顯示準備計畫並以 exit code 2 結束，不下載工具、不建立 `.setup` 或虛擬環境，
 也不同步依賴。
-
 Bootstrap 會重用已驗證的 uv 與 Python。只有確認 uv 缺少時，才提供對應平台的固定 Astral 發行版
 （macOS ARM64 為 `uv-aarch64-apple-darwin.tar.gz`，Linux x86_64 為
 `uv-x86_64-unknown-linux-gnu.tar.gz`），並在放入 `.setup/bootstrap-uv/` 前驗證 SHA-256。若找不到

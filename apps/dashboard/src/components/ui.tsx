@@ -10,12 +10,14 @@ import {
   useState,
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
 import { useI18n } from "@/lib/i18n";
-import { IconAlert, IconCheck, IconChevronDown, IconInfo, IconX } from "./icons";
+import { passwordStrength, STRENGTH_LEVEL } from "@/lib/password";
+import { IconAlert, IconCheck, IconChevronDown, IconEye, IconEyeOff, IconInfo, IconSparkle, IconX } from "./icons";
 import styles from "./ui.module.css";
 
 type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "dangerSolid";
@@ -277,7 +279,7 @@ export function Field({
 }) {
   const id = useId();
   const control = isValidElement<InputHTMLAttributes<HTMLInputElement>>(children)
-    && (children.type === Input || children.type === Select || children.type === Textarea
+    && (children.type === Input || children.type === PasswordInput || children.type === Select || children.type === Textarea
       || children.type === "input" || children.type === "select" || children.type === "textarea")
     && children.props.type !== "hidden"
     ? children : null;
@@ -324,6 +326,71 @@ export function Field({
 
 export function Input({ className, ...props }: InputHTMLAttributes<HTMLInputElement>) {
   return <input className={[styles.input, className ?? ""].join(" ")} {...props} />;
+}
+
+/**
+ * A password field with a show/hide switch, a Caps Lock warning, and, for new passwords,
+ * a strength meter. Field passes it the same id and descriptions as any other input.
+ */
+export function PasswordInput({
+  className,
+  meter = false,
+  onKeyDown,
+  onKeyUp,
+  onBlur,
+  ...props
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "type"> & { meter?: boolean }) {
+  const { t } = useI18n();
+  const [visible, setVisible] = useState(false);
+  const [capsLock, setCapsLock] = useState(false);
+  const strength = passwordStrength(String(props.value ?? ""));
+  const level = STRENGTH_LEVEL[strength];
+  const readCaps = (event: ReactKeyboardEvent<HTMLInputElement>) => setCapsLock(event.getModifierState?.("CapsLock") ?? false);
+
+  return (
+    <div className={styles.password}>
+      <div className={styles.passwordBox}>
+        <input
+          {...props}
+          type={visible ? "text" : "password"}
+          className={[styles.input, styles.passwordInput, className ?? ""].join(" ")}
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
+          onKeyDown={(event) => { readCaps(event); onKeyDown?.(event); }}
+          onKeyUp={(event) => { readCaps(event); onKeyUp?.(event); }}
+          onBlur={(event) => { setCapsLock(false); onBlur?.(event); }}
+        />
+        <button
+          type="button"
+          className={styles.passwordReveal}
+          aria-label={visible ? t("password.hide") : t("password.show")}
+          aria-pressed={visible}
+          title={visible ? t("password.hide") : t("password.show")}
+          // Keep focus (and the caret) in the field while toggling.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => setVisible((value) => !value)}
+          disabled={props.disabled}
+        >
+          {visible ? <IconEyeOff size={17} /> : <IconEye size={17} />}
+        </button>
+      </div>
+      {capsLock ? (
+        <span className={styles.passwordCaps} role="status">
+          <IconAlert size={13} aria-hidden />
+          {t("password.capsLock")}
+        </span>
+      ) : null}
+      {meter && strength !== "empty" ? (
+        <div className={styles.passwordMeter} data-strength={strength}>
+          <span className={styles.passwordBars} aria-hidden>
+            {[1, 2, 3, 4].map((n) => <i key={n} data-on={n <= level || undefined} />)}
+          </span>
+          <span className={styles.passwordLabel} aria-live="polite">{t(`password.${strength}`)}</span>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
@@ -398,23 +465,34 @@ export function Tabs<T extends string>({
   );
 }
 
+export type StateTone = "empty" | "error" | "done";
+
+const STATE_ICONS: Record<StateTone, ReactNode> = {
+  empty: <IconSparkle size={20} aria-hidden="true" />,
+  error: <IconAlert size={20} aria-hidden="true" />,
+  done: <IconCheck size={20} aria-hidden="true" />,
+};
+
+/** An empty, failed or all-clear state: an icon badge, a title, a line of help and an optional action. */
 export function StateBlock({
   icon,
   title,
   text,
   action,
+  tone = "empty",
 }: {
   icon?: ReactNode;
   title?: ReactNode;
   text?: ReactNode;
   action?: ReactNode;
+  tone?: StateTone;
 }) {
   return (
-    <div className={styles.state}>
-      {icon ? <span className={styles.stateIcon}>{icon}</span> : null}
+    <div className={styles.state} data-tone={tone}>
+      <span className={styles.stateIcon}>{icon ?? STATE_ICONS[tone]}</span>
       {title ? <div className={styles.stateTitle}>{title}</div> : null}
       {text ? <div className={styles.stateText}>{text}</div> : null}
-      {action}
+      {action ? <div className={styles.stateAction}>{action}</div> : null}
     </div>
   );
 }

@@ -14,7 +14,7 @@ export interface Command {
   run: () => void;
 }
 
-function matches(command: Command, query: string): boolean {
+export function matches(command: Command, query: string): boolean {
   if (!query) return true;
   const haystack = `${command.label} ${command.keywords ?? ""} ${command.group}`.toLowerCase();
   // Every typed character must appear in order — forgiving enough for "kb" → "knowledge base".

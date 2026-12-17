@@ -2,28 +2,72 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EmbAId Page Chat settings</title>
+<title>EmbAId</title>
 <style>
-  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
-  body { max-width: 34rem; margin: 4rem auto; padding: 0 1.25rem; }
-  h1 { line-height: 1.2; }
-  label { display: block; margin-top: 1.25rem; font-weight: 600; }
-  input { box-sizing: border-box; width: 100%; margin-top: .25rem; padding: .6rem; font: inherit; }
-  small { display: block; margin-top: .25rem; }
-  button { margin: 1.25rem .5rem 0 0; padding: .5rem .8rem; font: inherit; }
+  :root {
+    color-scheme: light dark;
+    --accent: #0033ff;
+    --border: color-mix(in oklab, CanvasText 16%, Canvas);
+    --muted: color-mix(in oklab, CanvasText 62%, Canvas);
+    font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  body { max-width: 32rem; margin: 3.5rem auto; padding: 0 1.25rem; }
+  h1 { margin: 0 0 .25rem; font-size: 1.5rem; letter-spacing: -.01em; }
+  h1 span { background: linear-gradient(90deg, #0033ff, #4d7cff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  p.lead { margin: 0 0 2rem; color: var(--muted); }
+  fieldset { margin: 0 0 1.5rem; padding: 0; border: 0; }
+  legend, label.title { display: block; margin-bottom: .5rem; font-weight: 600; }
+  .row { display: flex; gap: .75rem; align-items: center; }
+  input[type="color"] { width: 2.75rem; height: 2.5rem; padding: 2px; border: 1px solid var(--border); border-radius: 10px; background: none; cursor: pointer; }
+  input[type="text"], input[type="url"] { flex: 1; min-width: 0; padding: .6rem .75rem; border: 1px solid var(--border); border-radius: 10px; font: inherit; background: Canvas; color: CanvasText; }
+  .segment { display: inline-flex; padding: 3px; border: 1px solid var(--border); border-radius: 999px; }
+  .segment label { padding: .35rem .9rem; border-radius: 999px; cursor: pointer; transition: background-color .16s ease, color .16s ease; }
+  .segment input { position: absolute; opacity: 0; pointer-events: none; }
+  .segment label:has(input:checked) { background: var(--accent); color: #fff; }
+  .segment label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+  details { margin-top: 2rem; border-top: 1px solid var(--border); padding-top: 1rem; }
+  summary { margin-bottom: .75rem; cursor: pointer; color: var(--muted); font-weight: 600; }
+  small { display: block; margin-top: .4rem; color: var(--muted); }
+  button { padding: .55rem 1.1rem; border: 0; border-radius: 999px; background: var(--accent); color: #fff; font: inherit; font-weight: 600; cursor: pointer; transition: transform .12s ease, opacity .16s ease; }
+  button:active { transform: scale(.97); }
+  button.quiet { background: none; color: var(--muted); border: 1px solid var(--border); }
+  #status { min-height: 1.5em; margin-top: 1rem; color: var(--muted); }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 <main>
-  <h1>EmbAId Page Chat</h1>
-  <p>Connect the extension to your self-hosted EmbAId API. Each question sends readable text from the current page to this API and the model provider configured for that project.</p>
-  <form>
-    <label for="origin">EmbAId API origin</label>
-    <input id="origin" type="url" placeholder="http://localhost:8000" required>
-    <label for="key">Project sandbox key</label>
-    <input id="key" type="password" autocomplete="off" placeholder="sbx_…" aria-describedby="key-hint">
-    <small id="key-hint">Use a dedicated sandbox key with the allowed origins list empty.</small>
-    <button type="submit">Save and allow API host</button>
-    <button type="button" id="clear">Disconnect</button>
-  </form>
+  <h1><span>EmbAId</span></h1>
+  <p class="lead" data-i18n="lead">Ask any website a question. No account needed.</p>
+
+  <fieldset>
+    <legend id="color-label" data-i18n="color">Theme colour</legend>
+    <div class="row">
+      <input id="color" type="color" aria-labelledby="color-label">
+      <input id="color-text" type="text" spellcheck="false" maxlength="7" aria-label="Hex">
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend data-i18n="theme">Appearance</legend>
+    <div class="segment" role="radiogroup">
+      <label><input type="radio" name="theme" value="auto"><span data-i18n="auto">System</span></label>
+      <label><input type="radio" name="theme" value="light"><span data-i18n="light">Light</span></label>
+      <label><input type="radio" name="theme" value="dark"><span data-i18n="dark">Dark</span></label>
+    </div>
+  </fieldset>
+
+  <details>
+    <summary data-i18n="advanced">Advanced</summary>
+    <form id="server-form">
+      <label class="title" for="server" data-i18n="server">EmbAId server</label>
+      <div class="row">
+        <input id="server" type="url" placeholder="http://localhost:8000" required>
+        <button type="submit" data-i18n="save">Save</button>
+      </div>
+      <small data-i18n="serverHint">Questions and page text go to this server. Use HTTPS, or HTTP on localhost.</small>
+      <p><button type="button" class="quiet" id="reset" data-i18n="reset">Use the default server</button></p>
+    </form>
+  </details>
+
   <p id="status" role="status"></p>
 </main>
 <script type="module" src="options.js"></script>

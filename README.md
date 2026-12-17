@@ -47,7 +47,7 @@ responsibilities and [SECURITY.md](SECURITY.md) for private vulnerability report
 - [Your first agent](#your-first-agent)
 - [Configuration](#configuration)
 - [Embedding the widget](#embedding-the-widget)
-- [Chrome Page Chat extension](#chrome-page-chat-extension)
+- [Chrome extension](#chrome-extension)
 - [Troubleshooting](#troubleshooting)
 - [Using the SDK](#using-the-sdk)
 - [API reference](#api-reference)
@@ -200,7 +200,7 @@ flowchart TB
 | Component | Responsibility |
 | --- | --- |
 | **API** (`apps/api`) | The only writer of durable state. Owns auth, tenancy, ingestion orchestration, retrieval, and answer generation. |
-| **Dashboard** (`apps/dashboard`) | Operator console: launch checklist, knowledge base, floating test bot with reasoning steps, widget studio, embed settings with install verification, conversations, analytics, knowledge gaps, ⌘K command palette. Talks to the API with a JWT. |
+| **Dashboard** (`apps/dashboard`) | Operator console: launch checklist, knowledge base, floating test bot with reasoning steps, customization studio, embed settings with install verification, conversations, analytics, knowledge gaps, ⌘K command palette. Talks to the API with a JWT. |
 | **Widget** (`apps/widget`) | The embedded agent visitors see on your site: presence states, live reasoning steps, paced streaming, citation chips. Reads its configuration from the API at boot using a publishable key. |
 | **SDK** (`packages/sdk-js`) | Typed client for both the chat surface and the management surface, with streaming helpers. |
 | **Landing** (`apps/landing`) | Static marketing site with a WebGL particle hero, a scripted reasoning demo, and the real widget embedded as a live demo. |
@@ -595,8 +595,8 @@ vectors, so a crawl can be cleanly undone in one action.
 
 ### Other clients and tools
 
-- Chrome Page Chat extension: ask about the page you are on, with a resizable panel and a
-  first-use notice saying where the data is sent
+- Chrome extension: ask any website a question without an account; opens the site's own
+  assistant when it has one
 - Environment Doctor (`tools/setup_cli`): checks a local deployment on macOS Apple Silicon and
   Windows 10/11; the guided setup wizard currently supports macOS
 
@@ -671,7 +671,7 @@ EmbAId-Agent/
 │   │   └── tests/               Offline suite with fakes for search, embeddings, chat
 │   ├── dashboard/               Next.js management console
 │   ├── widget/                  Embeddable Shadow DOM widget + demo page
-│   ├── extension/               Chrome Page Chat extension
+│   ├── extension/               Chrome extension (guest answers on any site)
 │   └── landing/                 Static marketing site: WebGL particle hero, live agent demo
 ├── packages/
 │   └── sdk-js/                  @embaid/sdk-js official TypeScript client
@@ -863,7 +863,7 @@ the same steps and ticks each one off from real project state.
    website and let the crawler follow its links within the hosts you allow. Each document shows
    its status and flips from processing to ready when indexing finishes. Open one to check the
    extracted text and chunks, and disable anything that should not be public.
-3. **Shape the agent.** In **Widget studio**, set the name, avatar, greeting, persona, accent
+3. **Shape the agent.** In **Customization studio**, set the name, avatar, greeting, persona, accent
    colour, and starter questions. The preview on the right is the real widget, so what you see is
    what visitors get. Tap a starter question there to see a sample answer.
 4. **Deploy.** On **Embed**, create a publishable key and list the websites allowed to use it.
@@ -1028,7 +1028,7 @@ or `--forwarded-allow-ips`), otherwise every visitor shares the proxy's address 
 ## Embedding the widget
 
 To ask about pages on sites you don't own, use the
-[Chrome Page Chat extension](#chrome-page-chat-extension) instead.
+[Chrome extension](#chrome-extension) instead.
 
 The dashboard's **Embed** page generates this snippet for you:
 
@@ -1067,23 +1067,28 @@ dashboard test bot first. Then visit the published page and send a question to v
 
 ---
 
-## Chrome Page Chat extension
+## Chrome extension
 
-The widget is for websites you own. The Chrome Page Chat extension covers the other case: you want
-to ask about a page you are reading but cannot change, such as a course portal or someone else's
-documentation. It adds a question panel to the current tab and sends that page's readable text to
-your own EmbAId API. Nothing is installed on the website, and only you see the panel.
+The widget is for websites you own. The EmbAId Chrome extension covers every other site: anyone can
+ask a question about the site they are reading, without an account.
 
-| | Widget | Page Chat extension |
+- If the site already embeds EmbAId, the toolbar icon shows a ✓ badge and opens the site's own
+  assistant.
+- Otherwise the extension opens the same widget on the page. It answers from the open page at once,
+  while the browser reads up to 20 more public pages of the site (one per second, obeying
+  `robots.txt`, no cookies).
+- Crawled text sits in a private in-memory index for that device and site. It is never added to a
+  project and is deleted after an hour without use.
+
+| | Widget | Extension |
 | --- | --- | --- |
-| Installed by | The website owner, in the site's HTML | You, in your own Chrome |
-| Answers from | The project's knowledge base | The text of the page you have open |
-| Key | Publishable (`pub_…`) | Sandbox (`sbx_…`) with no allowed origins |
-| Who sees it | Every visitor to the site | Only you |
+| Installed by | The website owner, in the site's HTML | Anyone, in their own Chrome |
+| Answers from | The project's knowledge base | The open page and up to 20 pages of the same site |
+| Credentials | Publishable key (`pub_…`) | Anonymous device token, issued automatically |
+| Limits | Per key and per address | 30 questions per device per hour, 200 per address per day (configurable) |
 
-The extension is an unpacked prototype with no build step. Follow the
-[install guide](apps/extension/README.md) ([繁體中文](apps/extension/README.zh-TW.md)) to load it
-in Chrome and connect it to your API.
+See the [extension guide](apps/extension/README.md) ([繁體中文](apps/extension/README.zh-TW.md)) to
+install it and for the `GUEST_*` server settings.
 
 ---
 

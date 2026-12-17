@@ -8,6 +8,7 @@ import {
   Button,
   Card,
   CardBody,
+  InlineError,
   InlineSuccess,
   LoadingBlock,
   StateBlock,
@@ -18,32 +19,41 @@ import type { KnowledgeGap } from "@/lib/api/types";
 import { errorMessage, useAsyncData } from "@/lib/hooks";
 import { useI18n, type TranslateFn } from "@/lib/i18n";
 
+// Blanks the API's draft template leaves for the administrator; the API refuses to publish them.
+const BLANK = /【待補充|\[To fill in/;
+
 function GapCard({ gap, t, onChange }: { gap: KnowledgeGap; t: TranslateFn; onChange: () => void }) {
   const { api } = useAuth();
   const [answer, setAnswer] = useState(gap.draft_answer ?? "");
   const [busy, setBusy] = useState<"draft" | "approve" | null>(null);
   const [done, setDone] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const hasBlank = BLANK.test(answer);
 
-  async function draft() {
-    setBusy("draft");
+  async function run(kind: "draft" | "approve", action: () => Promise<void>) {
+    setBusy(kind);
+    setError(null);
     try {
-      const result = await api.knowledgeGaps.draft(gap.id);
-      setAnswer(result.draft_answer);
+      await action();
+    } catch (err) {
+      setError(errorMessage(t, err));
     } finally {
       setBusy(null);
     }
   }
 
-  async function approve() {
-    setBusy("approve");
-    try {
+  const draft = () =>
+    run("draft", async () => {
+      const result = await api.knowledgeGaps.draft(gap.id);
+      setAnswer(result.draft_answer);
+    });
+
+  const approve = () =>
+    run("approve", async () => {
       await api.knowledgeGaps.approve(gap.id, { answer });
       setDone(true);
       onChange();
-    } finally {
-      setBusy(null);
-    }
-  }
+    });
 
   const tone =
     gap.status === "resolved" ? "success" : gap.status === "draft_ready" ? "accent" : "neutral";
@@ -61,6 +71,16 @@ function GapCard({ gap, t, onChange }: { gap: KnowledgeGap; t: TranslateFn; onCh
 
         {done ? (
           <InlineSuccess>{t("knowledgeGaps.approvedNote")}</InlineSuccess>
+        ) : gap.status === "resolved" ? (
+          // Already a document: show what was published, and only the way off the list (#227).
+          <>
+            <p className="gap-published">{gap.draft_answer}</p>
+            <div className="row-actions">
+              <Button onClick={() => void api.knowledgeGaps.dismiss(gap.id).then(onChange)}>
+                {t("knowledgeGaps.dismiss")}
+              </Button>
+            </div>
+          </>
         ) : (
           <>
             <Textarea
@@ -69,13 +89,15 @@ function GapCard({ gap, t, onChange }: { gap: KnowledgeGap; t: TranslateFn; onCh
               placeholder={t("knowledgeGaps.answerPlaceholder")}
               onChange={(e) => setAnswer(e.target.value)}
             />
+            {hasBlank ? <p className="muted">{t("knowledgeGaps.fillBlanks")}</p> : null}
+            {error ? <InlineError>{error}</InlineError> : null}
             <div className="row-actions">
               <Button loading={busy === "draft"} onClick={() => void draft()}>
                 {answer ? t("knowledgeGaps.regenerate") : t("knowledgeGaps.generateDraft")}
               </Button>
               <Button
                 variant="primary"
-                disabled={!answer.trim()}
+                disabled={!answer.trim() || hasBlank}
                 loading={busy === "approve"}
                 onClick={() => void approve()}
               >
@@ -106,8 +128,8 @@ function Gaps({ projectId, t }: { projectId: string; t: TranslateFn }) {
   );
 
   if (loading) return <LoadingBlock label={t("common.loading")} />;
-  if (error) return <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />;
-  if (!data || data.length === 0) return <StateBlock title={t("knowledgeGaps.noGaps")} />;
+  if (error) return <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />;
+  if (!data || data.length === 0) return <StateBlock tone="done" title={t("knowledgeGaps.noGaps")} text={t("knowledgeGaps.noGapsHint")} />;
 
   return (
     <div className="stack">

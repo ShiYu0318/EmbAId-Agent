@@ -76,6 +76,12 @@ export function createApi(client: ApiClient) {
       getWidgetConfig: (id: string) => client.get<WidgetConfig>(`/v1/projects/${id}/widget-config`),
       putWidgetConfig: (id: string, body: WidgetConfig) =>
         client.put<WidgetConfig>(`/v1/projects/${id}/widget-config`, body),
+      /** An avatar or mascot image; resolves to its public URL. */
+      uploadAsset: (id: string, file: File) => {
+        const form = new FormData();
+        form.append("file", file);
+        return client.request<{ url: string }>(`/v1/projects/${id}/assets`, { method: "POST", body: form });
+      },
       generatedQuestions: (id: string) =>
         client.get<GeneratedQuestions>(`/v1/projects/${id}/generated-questions`),
       regenerateQuestions: (id: string) =>

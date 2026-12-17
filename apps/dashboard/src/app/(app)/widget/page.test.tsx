@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import WidgetPage from "./page";
@@ -8,6 +8,7 @@ const wait = { timeout: 5000 };
 import type { Project, WidgetConfig } from "@/lib/api/types";
 import { I18nProvider } from "@/lib/i18n";
 import { ProjectProvider } from "@/lib/project-context";
+import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 
 const auth = vi.hoisted(() => ({
   user: { id: "user-1" },
@@ -31,6 +32,7 @@ vi.mock("@/components/live-widget", () => ({
 }));
 
 const config: WidgetConfig = {
+  ...DEFAULT_WIDGET_CONFIG,
   greeting: "",
   suggested_questions: ["系辦在哪裡？"],
   bot_name: "",
@@ -134,7 +136,13 @@ describe("suggestions written from the website", { timeout: 20000 }, () => {
   });
 
   it("writes drafts on request when there are none yet", async () => {
-    auth.api.projects.generatedQuestions.mockResolvedValue({ questions: [], generated_at: null });
+    // The first load answers only after the new drafts arrive: it must not wipe them out.
+    let answerFirstLoad: (value: { questions: string[]; generated_at: null }) => void = () => undefined;
+    auth.api.projects.generatedQuestions.mockReturnValue(
+      new Promise((resolve) => {
+        answerFirstLoad = resolve;
+      }),
+    );
     auth.api.projects.regenerateQuestions.mockResolvedValue({
       questions: ["獎學金怎麼申請？"],
       generated_at: "2026-12-16T10:00:00Z",
@@ -144,9 +152,34 @@ describe("suggestions written from the website", { timeout: 20000 }, () => {
     const section = (await screen.findByText("Suggestions from your website", {}, wait)).closest("section")!;
     fireEvent.click(within(section).getByRole("button", { name: "Write suggestions" }));
 
-    expect(
-      await screen.findByRole("button", { name: "Add suggested question: 獎學金怎麼申請？" }, wait),
-    ).toBeVisible();
+    await screen.findByRole("button", { name: "Add suggested question: 獎學金怎麼申請？" }, wait);
+    await act(async () => answerFirstLoad({ questions: [], generated_at: null }));
+
+    expect(screen.getByRole("button", { name: "Add suggested question: 獎學金怎麼申請？" })).toBeVisible();
     expect(auth.api.projects.regenerateQuestions).toHaveBeenCalledWith("proj-1");
+  });
+});
+
+describe("studio layout", { timeout: 20000 }, () => {
+  it("tracks unsaved changes across tabs and discards them", async () => {
+    auth.api.projects.generatedQuestions.mockResolvedValue({ questions: [], generated_at: null });
+    renderStudio();
+
+    const save = await screen.findByRole("button", { name: "Save appearance" }, wait);
+    expect(save).toBeDisabled();
+    expect(screen.getByText("All changes saved")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Launcher & layout" }));
+    const corner = screen.getByRole("radio", { name: "Top left" });
+    expect(corner).toBeVisible();
+    fireEvent.click(corner);
+
+    expect(corner).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+    expect(save).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.getByRole("radio", { name: "Bottom right" })).toHaveAttribute("aria-checked", "true");
+    expect(save).toBeDisabled();
   });
 });

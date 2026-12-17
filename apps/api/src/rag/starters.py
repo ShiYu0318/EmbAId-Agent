@@ -37,7 +37,10 @@ MIN_PASSAGE_CHARS = 120
 MAX_QUESTION_CHARS = 60
 
 _CJK = re.compile(r"[぀-ヿ㐀-䶿一-鿿]")
-_LEADING_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)、:]|[Qq]\d*[:：.])\s*")
+# Numbering, bullets and stray punctuation ("？什麼是…") that small models put first.
+_LEADING_MARKER = re.compile(
+    r"^[\s?？:：、。.,，]*(?:(?:[-*•]|\d+[.)、:]|[Qq]\d*[:：.])[\s?？:：]*)?"
+)
 _QUOTES = "\"'“”‘’「」『』"
 # A Chinese chip must actually ask something ("碩士班招生快訊？" is a headline, not a question).
 _CJK_QUESTION = re.compile(

@@ -1,10 +1,19 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 
 import { IconPlus, IconRefresh, IconSparkle, IconTrash } from "@/components/icons";
 import { previewTransport, toEmbedConfig, useChatWidget } from "@/components/live-widget";
+import { SplitPane } from "@/components/split-pane";
+import {
+  ColorField,
+  ImageUpload,
+  LauncherFields,
+  PositionPicker,
+  Segment,
+  WindowSizeFields,
+} from "./appearance-fields";
 import { PageHeader, RequireProject } from "@/components/page";
 import {
   Button,
@@ -15,7 +24,6 @@ import {
   Field,
   IconButton,
   InlineError,
-  InlineSuccess,
   Input,
   LoadingBlock,
   Select,
@@ -31,6 +39,27 @@ import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
 
 const MAX_SUGGESTED = 6;
+
+type StudioTab = "content" | "style" | "launcher";
+
+const THEME_LABEL = {
+  auto: "widget.themeAuto",
+  light: "widget.themeLight",
+  dark: "widget.themeDark",
+} as const;
+
+/** One titled block of settings, like a section in a properties panel. */
+function StudioGroup({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section className="studio-group">
+      <header className="studio-group__head">
+        <h3>{title}</h3>
+        {hint && <p>{hint}</p>}
+      </header>
+      <div className="studio-group__body">{children}</div>
+    </section>
+  );
+}
 
 /** Drafts the API wrote from the crawled site; tapping one adds it to the editable list. */
 function GeneratedSuggestions({
@@ -50,13 +79,16 @@ function GeneratedSuggestions({
   const [drafts, setDrafts] = useState<GeneratedQuestions | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Set once drafts are written on request: a slower first load must not replace them.
+  const regenerated = useRef(false);
 
   useEffect(() => {
     let active = true;
+    regenerated.current = false;
     api.projects
       .generatedQuestions(projectId)
       .then((result) => {
-        if (active) setDrafts(result);
+        if (active && !regenerated.current) setDrafts(result);
       })
       .catch(() => undefined);
     return () => {
@@ -68,7 +100,9 @@ function GeneratedSuggestions({
     setBusy(true);
     setError(null);
     try {
-      setDrafts(await api.projects.regenerateQuestions(projectId));
+      const result = await api.projects.regenerateQuestions(projectId);
+      regenerated.current = true;
+      setDrafts(result);
     } catch (err) {
       setError(errorMessage(t, err));
     } finally {
@@ -154,10 +188,18 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
   const [appliedSystemPrompt, setAppliedSystemPrompt] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<StudioTab>("content");
+  // What the server holds: the save bar compares against it to know when there is work to save.
+  const [baseline, setBaseline] = useState<WidgetConfig>(DEFAULT_WIDGET_CONFIG);
 
   useEffect(() => {
-    if (data) setConfig({ ...DEFAULT_WIDGET_CONFIG, ...data });
+    if (!data) return;
+    const loaded = { ...DEFAULT_WIDGET_CONFIG, ...data };
+    setConfig(loaded);
+    setBaseline(loaded);
   }, [data]);
+
+  const dirty = appliedSystemPrompt !== null || JSON.stringify(config) !== JSON.stringify(baseline);
 
   useEffect(() => {
     let active = true;
@@ -200,7 +242,11 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
   );
 
   if (loading) return <LoadingBlock label={t("common.loading")} />;
-  if (error) return <StateBlock title={t("common.loadFailed")} text={errorMessage(t, error)} />;
+  if (error) return <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />;
+
+  async function uploadAsset(file: File): Promise<string> {
+    return (await api.projects.uploadAsset(projectId, file)).url;
+  }
 
   function set<K extends keyof WidgetConfig>(key: K, value: WidgetConfig[K]) {
     setConfig((prev) => ({ ...prev, [key]: value }));
@@ -237,6 +283,13 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
     setPendingTemplate(null);
   }
 
+  function discard() {
+    setConfig(baseline);
+    setAppliedSystemPrompt(null);
+    setTemplateKey("");
+    setSaved(false);
+  }
+
   async function save() {
     setBusy(true);
     try {
@@ -249,6 +302,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
         await api.projects.update(projectId, { system_prompt: appliedSystemPrompt });
         setAppliedSystemPrompt(null);
       }
+      setBaseline(config);
       setSaved(true);
       refreshLaunchStatus(projectId);
     } finally {
@@ -256,163 +310,242 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
     }
   }
 
+  const tabs: { key: StudioTab; label: string }[] = [
+    { key: "content", label: t("widget.tabContent") },
+    { key: "style", label: t("widget.tabStyle") },
+    { key: "launcher", label: t("widget.tabLauncher") },
+  ];
+  const tabIndex = tabs.findIndex((item) => item.key === tab);
+
+  function onTabKey(event: KeyboardEvent) {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    const next = tabs[(tabIndex + step + tabs.length) % tabs.length];
+    setTab(next.key);
+    document.getElementById(`studio-tab-${next.key}`)?.focus();
+  }
+
+  const panel = (key: StudioTab) => ({
+    id: `studio-panel-${key}`,
+    role: "tabpanel",
+    "aria-labelledby": `studio-tab-${key}`,
+    hidden: tab !== key,
+    className: "studio-panel",
+  });
+
   return (
     <div className="widget-studio">
-      <Card>
-        <CardHeader title={t("widget.appearance")} />
-        <CardBody>
-          <Field label={t("project.template")} info={t("widget.templateHint")}>
-            <Select value={templateKey} onChange={(e) => onTemplatePick(e.target.value)}>
-              <option value="">{t("project.noTemplate")}</option>
-              {templates.map((tpl) => (
-                <option key={tpl.key} value={tpl.key}>
-                  {tpl.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
+      <SplitPane id="widget-studio" className="studio-split" label={t("common.resizePanes")} initial={0.56}>
+      <Card className="studio-editor">
+        <div
+          className="studio-tabs"
+          role="tablist"
+          aria-label={t("widget.sections")}
+          style={{ "--tab-i": tabIndex, "--tab-n": tabs.length } as CSSProperties}
+          onKeyDown={onTabKey}
+        >
+          <span className="studio-tabs__thumb" aria-hidden="true" />
+          {tabs.map((item) => (
+            <button
+              key={item.key}
+              id={`studio-tab-${item.key}`}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.key}
+              aria-controls={`studio-panel-${item.key}`}
+              tabIndex={tab === item.key ? 0 : -1}
+              onClick={() => setTab(item.key)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
 
-          <Field label={t("widget.botName")}>
-            <Input
-              value={config.bot_name}
-              placeholder={t("widget.botNamePlaceholder")}
-              onChange={(e) => set("bot_name", e.target.value)}
-            />
-          </Field>
-          <Field label={t("widget.greeting")}>
-            <Textarea
-              rows={2}
-              value={config.greeting}
-              placeholder={t("widget.greetingPlaceholder")}
-              onChange={(e) => set("greeting", e.target.value)}
-            />
-          </Field>
-          <Field label={t("widget.persona")}>
-            <Textarea
-              rows={2}
-              value={config.persona}
-              placeholder={t("widget.personaPlaceholder")}
-              onChange={(e) => set("persona", e.target.value)}
-            />
-          </Field>
-          <Field label={t("widget.accentColor")}>
-            <div className="color-field">
-              <input
-                type="color"
-                className="color-field__swatch"
-                value={/^#[0-9a-f]{6}$/i.test(config.accent_color) ? config.accent_color : DEFAULT_WIDGET_CONFIG.accent_color}
-                onChange={(e) => set("accent_color", e.target.value)}
-                aria-label={t("widget.accentColor")}
-              />
-              <Input
-                value={config.accent_color}
-                maxLength={7}
-                spellCheck={false}
-                aria-label={t("widget.accentColorHex")}
-                onChange={(e) => set("accent_color", e.target.value.trim())}
-              />
-            </div>
-          </Field>
-          <Field label={t("widget.theme")}>
-            <Select
-              value={config.theme}
-              onChange={(e) => set("theme", e.target.value as WidgetConfig["theme"])}
-            >
-              <option value="auto">{t("widget.themeAuto")}</option>
-              <option value="light">{t("widget.themeLight")}</option>
-              <option value="dark">{t("widget.themeDark")}</option>
-            </Select>
-          </Field>
-          <Field label={t("widget.position")}>
-            <Select
-              value={config.position}
-              onChange={(e) => set("position", e.target.value as WidgetConfig["position"])}
-            >
-              <option value="bottom-right">{t("widget.positionBottomRight")}</option>
-              <option value="bottom-left">{t("widget.positionBottomLeft")}</option>
-              <option value="top-right">{t("widget.positionTopRight")}</option>
-              <option value="top-left">{t("widget.positionTopLeft")}</option>
-            </Select>
-          </Field>
-          <Field label={t("widget.avatarUrl")}>
-            <Input
-              value={config.bot_avatar_url ?? ""}
-              placeholder={t("widget.avatarPlaceholder")}
-              onChange={(e) => set("bot_avatar_url", e.target.value || null)}
-            />
-          </Field>
-          <Field label={t("widget.suggestedQuestions")}>
-            <div className="question-editor">
-              {config.suggested_questions.map((q, i) => (
-                <div key={i} className="question-row">
-                  <Input
-                    value={q}
-                    placeholder={t("widget.questionPlaceholder")}
-                    aria-label={t("widget.suggestedQuestionLabel", { index: i + 1 })}
-                    onChange={(e) =>
-                      set(
-                        "suggested_questions",
-                        config.suggested_questions.map((item, j) => (j === i ? e.target.value : item)),
-                      )
-                    }
-                  />
-                  <IconButton
+        <CardBody className="studio-body">
+          <div {...panel("content")}>
+            <StudioGroup title={t("widget.groupIdentity")} hint={t("widget.groupIdentityHint")}>
+              <Field label={t("project.template")} info={t("widget.templateHint")}>
+                <Select value={templateKey} onChange={(e) => onTemplatePick(e.target.value)}>
+                  <option value="">{t("project.noTemplate")}</option>
+                  {templates.map((tpl) => (
+                    <option key={tpl.key} value={tpl.key}>
+                      {tpl.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label={t("widget.botName")}>
+                <Input
+                  value={config.bot_name}
+                  placeholder={t("widget.botNamePlaceholder")}
+                  onChange={(e) => set("bot_name", e.target.value)}
+                />
+              </Field>
+              <Field label={t("widget.greeting")}>
+                <Textarea
+                  rows={2}
+                  value={config.greeting}
+                  placeholder={t("widget.greetingPlaceholder")}
+                  onChange={(e) => set("greeting", e.target.value)}
+                />
+              </Field>
+              <Field label={t("widget.persona")}>
+                <Textarea
+                  rows={2}
+                  value={config.persona}
+                  placeholder={t("widget.personaPlaceholder")}
+                  onChange={(e) => set("persona", e.target.value)}
+                />
+              </Field>
+            </StudioGroup>
+
+            <StudioGroup title={t("widget.groupStarters")} hint={t("widget.groupStartersHint")}>
+              <div className="question-editor" role="group" aria-label={t("widget.suggestedQuestions")}>
+                {config.suggested_questions.map((q, i) => (
+                  <div key={i} className="question-row">
+                    <span className="question-row__index" aria-hidden="true">{i + 1}</span>
+                    <Input
+                      value={q}
+                      placeholder={t("widget.questionPlaceholder")}
+                      aria-label={t("widget.suggestedQuestionLabel", { index: i + 1 })}
+                      onChange={(e) =>
+                        set(
+                          "suggested_questions",
+                          config.suggested_questions.map((item, j) => (j === i ? e.target.value : item)),
+                        )
+                      }
+                    />
+                    <IconButton
+                      type="button"
+                      label={`${t("common.remove")} · ${t("widget.suggestedQuestions")} ${i + 1}`}
+                      onClick={() =>
+                        set(
+                          "suggested_questions",
+                          config.suggested_questions.filter((_, j) => j !== i),
+                        )
+                      }
+                    >
+                      <IconTrash size={16} aria-hidden="true" />
+                    </IconButton>
+                  </div>
+                ))}
+                {config.suggested_questions.length < MAX_SUGGESTED && (
+                  <button
                     type="button"
-                    label={`${t("common.remove")} · ${t("widget.suggestedQuestions")} ${i + 1}`}
-                    onClick={() =>
-                      set(
-                        "suggested_questions",
-                        config.suggested_questions.filter((_, j) => j !== i),
-                      )
-                    }
+                    className="question-add"
+                    onClick={() => set("suggested_questions", [...config.suggested_questions, ""])}
                   >
-                    <IconTrash size={17} aria-hidden="true" />
-                  </IconButton>
-                </div>
-              ))}
-              {config.suggested_questions.length < MAX_SUGGESTED && (
-                <Button size="sm" onClick={() => set("suggested_questions", [...config.suggested_questions, ""])}>
-                  {t("widget.addQuestion")}
-                </Button>
-              )}
-            </div>
-          </Field>
-          <GeneratedSuggestions
-            projectId={projectId}
-            current={config.suggested_questions}
-            t={t}
-            locale={locale}
-            onAdd={(question) => {
-              // Fill an empty row first, so "Add suggested question" leftovers are reused.
-              const list = [...config.suggested_questions];
-              const empty = list.findIndex((item) => !item.trim());
-              if (empty >= 0) list[empty] = question;
-              else list.push(question);
-              set("suggested_questions", list.slice(0, MAX_SUGGESTED));
-            }}
-          />
+                    <IconPlus size={14} aria-hidden="true" />
+                    {t("widget.addQuestion")}
+                  </button>
+                )}
+              </div>
+              <GeneratedSuggestions
+                projectId={projectId}
+                current={config.suggested_questions}
+                t={t}
+                locale={locale}
+                onAdd={(question) => {
+                  // Fill an empty row first, so "Add suggested question" leftovers are reused.
+                  const list = [...config.suggested_questions];
+                  const empty = list.findIndex((item) => !item.trim());
+                  if (empty >= 0) list[empty] = question;
+                  else list.push(question);
+                  set("suggested_questions", list.slice(0, MAX_SUGGESTED));
+                }}
+              />
+            </StudioGroup>
+          </div>
 
-          {saved && <InlineSuccess>{t("widget.savedConfig")}</InlineSuccess>}
-          <div className="row-actions">
-            <Button variant="primary" loading={busy} onClick={() => void save()}>
-              {t("widget.saveConfig")}
-            </Button>
-            {saved && (
-              <Button variant="secondary" onClick={() => router.push("/embed")}>
+          <div {...panel("style")}>
+            <StudioGroup title={t("widget.groupColors")} hint={t("widget.groupColorsHint")}>
+              <Field label={t("widget.theme")}>
+                <Segment
+                  label={t("widget.theme")}
+                  value={config.theme}
+                  options={(["auto", "light", "dark"] as const).map((theme) => {
+                    const name = t(THEME_LABEL[theme]);
+                    return { value: theme, label: name, name };
+                  })}
+                  onChange={(theme) => set("theme", theme)}
+                />
+              </Field>
+              <div className="studio-pair">
+                <ColorField
+                  label={t("widget.accentColor")}
+                  value={config.accent_color}
+                  fallback={DEFAULT_WIDGET_CONFIG.accent_color}
+                  onChange={(value) => set("accent_color", value ?? "")}
+                  t={t}
+                />
+                <ColorField
+                  label={t("widget.panelBackground")}
+                  value={config.panel_background}
+                  fallback="#ffffff"
+                  onChange={(value) => set("panel_background", value)}
+                  clearLabel={t("widget.followTheme")}
+                  t={t}
+                />
+              </div>
+            </StudioGroup>
+            <StudioGroup title={t("widget.groupAvatar")}>
+              <ImageUpload
+                label={t("widget.avatar")}
+                value={config.bot_avatar_url}
+                onChange={(url) => set("bot_avatar_url", url)}
+                upload={uploadAsset}
+                t={t}
+              />
+            </StudioGroup>
+          </div>
+
+          <div {...panel("launcher")}>
+            <StudioGroup title={t("widget.groupLauncher")}>
+              <LauncherFields config={config} set={set} upload={uploadAsset} t={t} />
+            </StudioGroup>
+            <StudioGroup title={t("widget.groupLayout")} hint={t("widget.groupLayoutHint")}>
+              <Field label={t("widget.position")}>
+                <PositionPicker value={config.position} onChange={(value) => set("position", value)} t={t} />
+              </Field>
+              <Field label={t("widget.windowSize")} info={t("widget.windowSizeHint")}>
+                <WindowSizeFields config={config} set={set} t={t} />
+              </Field>
+            </StudioGroup>
+          </div>
+        </CardBody>
+
+        <div className="studio-savebar" data-state={dirty ? "dirty" : saved ? "saved" : "clean"} aria-live="polite">
+          <span className="studio-savebar__status">
+            <span className="studio-savebar__dot" aria-hidden="true" />
+            {dirty ? t("widget.unsaved") : saved ? t("widget.savedConfig") : t("widget.allSaved")}
+          </span>
+          <div className="studio-savebar__actions">
+            {dirty && (
+              <Button size="sm" variant="ghost" onClick={discard}>
+                {t("widget.discard")}
+              </Button>
+            )}
+            {!dirty && saved && (
+              <Button size="sm" variant="secondary" onClick={() => router.push("/embed")}>
                 {t("widget.goToEmbed")}
               </Button>
             )}
+            <Button size="sm" variant="primary" loading={busy} disabled={!dirty} onClick={() => void save()}>
+              {t("widget.saveConfig")}
+            </Button>
           </div>
-        </CardBody>
+        </div>
       </Card>
 
-      <Card>
+      <Card className="studio-preview">
         <CardHeader title={t("widget.preview")} />
         <CardBody>
           <div className="widget-preview" ref={previewRef} />
           <p className="muted widget-preview__hint">{t("widget.previewHint")}</p>
         </CardBody>
       </Card>
+      </SplitPane>
 
       {pendingTemplate && (
         <Dialog
