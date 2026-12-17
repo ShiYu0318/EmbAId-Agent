@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 
@@ -136,7 +137,7 @@ function LoginForm() {
           {LOCALE_LABELS[otherLocale]}
         </button>
         <div className="auth-brand">
-          <span className="auth-brand__mark">E</span>
+          <Image className="auth-brand__mark" src="/logo-mark.png" alt="" width={32} height={32} priority />
           <span className="auth-brand__name">{t("common.appName")}</span>
         </div>
 

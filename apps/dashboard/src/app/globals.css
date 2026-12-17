@@ -577,16 +577,14 @@ select {
 }
 
 .auth-brand__mark {
+  display: block;
   width: 32px;
   height: 32px;
-  border-radius: 9px;
-  background: var(--accent);
-  color: var(--accent-contrast);
-  display: grid;
-  place-items: center;
-  font-weight: 700;
-  font-size: 15px;
-  box-shadow: 0 8px 24px -8px var(--accent-glow);
+  border-radius: 8px;
+  /* the tile is black: a hairline keeps its edge on the dark ground */
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.12),
+    0 8px 24px -8px var(--accent-glow);
 }
 
 .auth-brand__name {
@@ -742,6 +740,16 @@ select {
   background: var(--surface-2);
   color: var(--text);
   border-color: var(--border);
+}
+
+.app-brand-logo {
+  display: block;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-right: 2px;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.12);
 }
 
 .app-brand-mark {
@@ -1528,6 +1536,7 @@ select {
 
 /* Collapsed icon rail (desktop only). Nothing is removed from the layout: labels fade while
    the column narrows and clips them, and frames dissolve, so both directions are one motion. */
+.app-brand-logo,
 .app-brand-mark,
 .app-brand-sub,
 .switcher__trigger .switcher__name,
@@ -1543,6 +1552,7 @@ select {
 
 @media (min-width: 861px) {
   .app-sidebar.is-collapsed :is(
+    .app-brand-logo,
     .app-brand-mark,
     .app-brand-sub,
     .switcher__trigger .switcher__name,
@@ -4450,7 +4460,6 @@ body {
 /* Numbers and labels use the UI face. Monospace stays for code only: its zero carries a
    slash (to tell 0 from O in code), which is noise in figures and captions. */
 .auth-aside__eyebrow,
-.auth-brand__mark,
 .chunk-item__head,
 .kb-num,
 .kb-stat__value,
