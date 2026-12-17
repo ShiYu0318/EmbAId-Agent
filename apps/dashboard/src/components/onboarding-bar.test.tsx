@@ -6,6 +6,8 @@ import { I18nProvider } from "@/lib/i18n";
 
 const state = vi.hoisted(() => ({
   pathname: "/",
+  hasDocuments: true,
+  indexed: true,
   tested: false,
   live: false,
   reload: vi.fn(),
@@ -15,8 +17,8 @@ vi.mock("next/navigation", () => ({ usePathname: () => state.pathname }));
 vi.mock("@/lib/launch", () => ({
   useLaunchStatus: () => ({
     data: {
-      hasDocuments: true,
-      indexed: true,
+      hasDocuments: state.hasDocuments,
+      indexed: state.indexed,
       tested: state.tested,
       customized: true,
       hasKey: true,
@@ -41,8 +43,11 @@ beforeEach(() => {
   window.localStorage.clear();
   window.localStorage.setItem("embaid.locale", "zh-TW");
   state.pathname = "/";
+  state.hasDocuments = true;
+  state.indexed = true;
   state.tested = false;
   state.live = false;
+  state.reload.mockClear();
 });
 
 afterEach(() => {
@@ -79,6 +84,27 @@ describe("OnboardingBar", () => {
       vi.advanceTimersByTime(3000);
     });
     expect(screen.queryByText("第 2 / 3 步完成")).toBeNull();
+  });
+
+  it("keeps checking until imported content is indexed, so that moment is noticed anywhere", async () => {
+    state.hasDocuments = false;
+    state.indexed = false;
+    const { rerender } = render(bar());
+    state.reload.mockClear();
+    await act(async () => {
+      vi.advanceTimersByTime(4100);
+    });
+    expect(state.reload).toHaveBeenCalled();
+    state.hasDocuments = true;
+    state.indexed = true;
+    rerender(bar());
+    await flushFrame();
+    expect(screen.getByText("第 1 / 3 步完成")).toBeInTheDocument();
+    state.reload.mockClear();
+    await act(async () => {
+      vi.advanceTimersByTime(8000);
+    });
+    expect(state.reload).not.toHaveBeenCalled();
   });
 
   it("does not celebrate what was already done when the page opened", async () => {
