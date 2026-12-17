@@ -65,3 +65,52 @@ def test_contact_details_in_a_div_footer_survive_extraction() -> None:
     assert "地址： (320317) 桃園市中壢區中大路300號" in page.text
     assert "電話：03-422-7151" in page.text
     assert "駐警隊｜ 03-426-7144" in page.text
+
+
+CMS_MENU_PAGE = """
+<html><head><title>聯絡與交通資訊 - 國立中央大學</title></head><body>
+<main id="main-content">
+  <div class="module module-cgmenu module-menu"><section class="mb">
+    <a accesskey="L" title="左方內容區">:::</a>
+    <ul class="cgmenu list-group dropmenu-down">
+      <li class="dropdown"><a href="/a">認識中大</a>
+        <ul class="dropdown-menu">
+          <li><a href="/b">校史沿革</a></li><li><a href="/c">辦學願景</a></li>
+        </ul>
+      </li>
+      <li class="dropdown"><a href="/d">校園生活</a>
+        <ul class="dropdown-menu">
+          <li><a href="/e">校園公告</a></li><li><a href="/f">中大校曆</a></li>
+        </ul>
+      </li>
+    </ul>
+  </section></div>
+  <div class="module module-path"><section class="mb">
+    <ol class="breadcrumb"><li><a href="/">首頁</a></li><li><a href="/a">關於中大</a></li></ol>
+  </section></div>
+  <div class="module module-detail"><div class="meditor">
+    <a accesskey="C" title="主要內容區">:::</a>
+    <h2>交通方式</h2>
+    <p>搭乘高鐵至桃園站，轉乘 <a href="/bus">132 號公車</a> 即可抵達校區。</p>
+    <ul class="news-list">
+      <li><a href="/n1">寒假宿舍開放申請</a></li>
+      <li><a href="/n2">期末考週圖書館延長開放</a></li>
+    </ul>
+  </div></div>
+</main>
+</body></html>
+"""
+
+
+def test_cms_menus_and_breadcrumbs_inside_main_are_dropped() -> None:
+    # The NCU theme builds its menus from divs and lists inside <main>, so no <nav> marks them.
+    page = extract_readable(CMS_MENU_PAGE, "https://www.ncu.edu.tw/")
+
+    for menu_item in ("校史沿革", "辦學願景", "中大校曆", "首頁", ":::"):
+        assert menu_item not in page.text
+    assert "交通方式" in page.text
+    assert "轉乘 132 號公車 即可抵達校區" in " ".join(page.text.split())
+    # A list of links that is the page's own content stays.
+    assert "寒假宿舍開放申請" in page.text
+    # The menu's links are still followed by the crawler.
+    assert "https://www.ncu.edu.tw/b" in page.links
