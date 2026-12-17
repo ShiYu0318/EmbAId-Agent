@@ -545,3 +545,47 @@ async def test_recrawl_removes_pages_the_site_no_longer_has(
     docs = (await authed_client.get(f"{base}/documents")).json()
     assert [doc["title"] for doc in docs] == ["Home"]
     assert all(chunk.document_id != notice_id for chunk in ingestion_env.chunks.values())
+
+
+_SITE_MENU = (
+    '<div class="module module-menu"><ul class="cgmenu">'
+    '<li><a href="/about">認識中大</a></li><li><a href="/teaching">教學</a></li>'
+    '<li><a href="/life">校園生活</a></li><li><a href="/contact">聯絡我們</a></li>'
+    "</ul></div>"
+)
+
+
+def _campus_page(title: str, body: str) -> str:
+    return f"<html><title>{title}</title><main>{_SITE_MENU}{body}</main></html>"
+
+
+async def test_crawl_drops_the_menu_every_page_repeats_but_keeps_one_page_lists() -> None:
+    departments = (
+        '<div class="module module-menu"><ul class="cgmenu">'
+        '<li><a href="/chinese">中國文學系</a></li><li><a href="/physics">物理學系</a></li>'
+        "</ul></div>"
+    )
+    fetcher = _StaticFetcher(
+        {
+            "https://ncu.test": _campus_page("首頁", "<p>歡迎來到中央大學。</p>"),
+            "https://ncu.test/about": _campus_page("認識中大", "<p>創校於 1915 年。</p>"),
+            "https://ncu.test/teaching": _campus_page("教學", "<h2>教學單位</h2>" + departments),
+            "https://ncu.test/life": _campus_page("校園生活", "<p>社團超過一百個。</p>"),
+            "https://ncu.test/contact": _campus_page("聯絡我們", "<p>電話 03-422-7151</p>"),
+        }
+    )
+
+    pages = await crawl_site(
+        "https://ncu.test/", fetcher=fetcher, allow_render=False, delay=0, respect_robots=False
+    )
+
+    by_title = {page.title: page.text for page in pages}
+    assert len(by_title) == 5
+    for text in by_title.values():
+        assert "校園生活" not in text
+        assert "聯絡我們" not in text
+    assert "中國文學系" in by_title["教學"]
+    assert "物理學系" in by_title["教學"]
+    assert "創校於 1915 年" in by_title["認識中大"]
+    # The pages' raw HTML is only needed while the crawl runs.
+    assert all(not page.html for page in pages)
