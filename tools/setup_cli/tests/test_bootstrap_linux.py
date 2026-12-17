@@ -5,6 +5,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -45,10 +46,10 @@ def _make_repo(root: Path) -> None:
     (root / "tools/setup_cli/uv.lock").write_text(
         "version = 1\npackage = []\n", encoding="utf-8"
     )
-    # Minimal setup_cli package inside repo so validate_repository succeeds
+    # Bootstrap rejects symlinked target package directories; use a real fixture.
     src_pkg = REPOSITORY_ROOT / "tools/setup_cli/setup_cli"
     dst_pkg = root / "tools/setup_cli/setup_cli"
-    dst_pkg.symlink_to(src_pkg)
+    shutil.copytree(src_pkg, dst_pkg)
     (root / "tools/setup_cli/setup.sh").write_text(
         SCRIPT.read_text(encoding="utf-8"), encoding="utf-8"
     )

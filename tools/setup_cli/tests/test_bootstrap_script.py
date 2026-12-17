@@ -962,7 +962,15 @@ class BootstrapScriptTests(unittest.TestCase):
             root = base / "repo"
             self._make_repository(root)
             call_log = base / "uname calls"
-            self._platform_script(root, "Darwin", "arm64", call_log=call_log)
+            isolated_path = base / "empty executable path"
+            isolated_path.mkdir()
+            self._platform_script(
+                root,
+                "Darwin",
+                "arm64",
+                call_log=call_log,
+                isolate_path_dir=isolated_path,
+            )
             result = subprocess.run(
                 [
                     "/bin/bash",
@@ -977,6 +985,7 @@ class BootstrapScriptTests(unittest.TestCase):
                 check=False,
                 env={
                     **os.environ,
+                    "PATH": str(isolated_path),
                     "OS_NAME": "Linux",
                     "ARCH_NAME": "x86_64",
                     "PLATFORM_OS": "Linux",
@@ -1191,14 +1200,26 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
-    def test_missing_launcher_entry_fails_before_platform_or_mutation(self):
+    def test_missing_launcher_entry_fails_after_supported_platform_probe(self):
         with tempfile.TemporaryDirectory(prefix="bootstrap launcher missing ") as temp:
-            root = Path(temp) / "repo"
+            base = Path(temp)
+            root = base / "repo"
             self._make_repository(root)
             (root / "tools/setup_cli/setup_cli/launcher.py").unlink()
+            call_log = base / "uname calls"
+            isolated_path = base / "empty executable path"
+            isolated_path.mkdir()
+            self._platform_script(
+                root,
+                "Darwin",
+                "arm64",
+                call_log=call_log,
+                isolate_path_dir=isolated_path,
+            )
             result = subprocess.run(
                 ["/bin/bash", str(root / "tools/setup_cli/bootstrap.sh"), "launcher"],
-                cwd=temp,
+                cwd=base,
+                env={**os.environ, "PATH": str(isolated_path)},
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -1207,6 +1228,7 @@ class BootstrapScriptTests(unittest.TestCase):
             output = result.stdout + result.stderr
             self.assertEqual(result.returncode, 2, output)
             self.assertIn("CLI entry is unavailable", output)
+            self.assertEqual(call_log.read_text().splitlines(), ["-s", "-m"])
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
@@ -1314,7 +1336,15 @@ class BootstrapScriptTests(unittest.TestCase):
             root = base / "repo"
             self._make_repository(root)
             call_log = base / "uname calls"
-            self._platform_script(root, "Darwin", "arm64", call_log=call_log)
+            isolated_path = base / "empty executable path"
+            isolated_path.mkdir()
+            self._platform_script(
+                root,
+                "Darwin",
+                "arm64",
+                call_log=call_log,
+                isolate_path_dir=isolated_path,
+            )
             result = subprocess.run(
                 [
                     "/bin/bash",
@@ -1322,6 +1352,7 @@ class BootstrapScriptTests(unittest.TestCase):
                     "--dry-run",
                 ],
                 cwd=base,
+                env={**os.environ, "PATH": str(isolated_path)},
                 capture_output=True,
                 text=True,
                 timeout=10,
