@@ -23,4 +23,15 @@ describe("DashboardBot", () => {
     );
     expect(mounted.config).toMatchObject({ position: "bottom-right" });
   });
+
+  it("speaks the dashboard's language, not the widget's default", () => {
+    window.localStorage.setItem("embaid.locale", "en");
+    render(
+      <I18nProvider>
+        <DashboardBot projectId="proj_1" />
+      </I18nProvider>,
+    );
+    window.localStorage.removeItem("embaid.locale");
+    expect(mounted.config).toMatchObject({ locale: "en" });
+  });
 });

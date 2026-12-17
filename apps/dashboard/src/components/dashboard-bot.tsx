@@ -23,14 +23,15 @@ export const DASHBOARD_BOT_CONFIG = { position: "bottom-right" } as const;
  * bot can use.
  */
 export function DashboardBot({ projectId }: { projectId: string }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { key } = useProjectKey(projectId, "embed");
 
   const openWhenMounted = useRef(false);
   const widget = useChatWidget(
     key ? { apiKey: key, projectId, apiUrl: apiBaseUrl(), persist: false } : null,
     () => document.body,
-    DASHBOARD_BOT_CONFIG,
+    // The server keeps no language, and the widget falls back to Chinese: follow the dashboard's.
+    { ...DASHBOARD_BOT_CONFIG, locale },
     (instance) => {
       if (openWhenMounted.current) {
         openWhenMounted.current = false;

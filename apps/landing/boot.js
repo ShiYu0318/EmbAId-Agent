@@ -150,6 +150,22 @@
     const url = String(typeof input === "string" ? input : input?.url ?? "");
 
     if (url.includes("/widget-config")) {
+      // Live: the project's own settings, in the page's language and theme. Falls back
+      // to a generic greeting when the server has none to give.
+      if (live) {
+        try {
+          const response = await nativeFetch(input, init);
+          if (response.ok) {
+            const config = await response.json();
+            const page = liveConfig();
+            return new Response(JSON.stringify({ ...page, ...config, theme: page.theme, locale: page.locale }), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+        } catch {
+          void 0;
+        }
+      }
       return new Response(JSON.stringify(live ? liveConfig() : demoConfig()), {
         headers: { "Content-Type": "application/json" },
       });
