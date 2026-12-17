@@ -545,6 +545,7 @@ const zhTW = {
     filterAll: "全部",
     noGaps: "目前沒有待處理的知識缺口。",
     noGapsHint: "Agent 從資料來源找不到答案的問題會出現在這裡，讓你知道下一步該補哪些內容。",
+    fillBlanks: "請先填完所有【待補充】的地方再核准。",
     approvedNote: "已收錄為文件並排入索引。",
     noDraftYet: "尚未生成草稿。",
   },

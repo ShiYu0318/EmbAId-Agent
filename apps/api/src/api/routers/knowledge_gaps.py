@@ -8,10 +8,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...config import get_settings
 from ...db.models import Document, FlaggedQuestion, Organization, Project, User
 from ...ingestion import jobs
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
+from ...rag.grounding import grounded_query
+from ...rag.pipeline import site_name
 from ...rag.prompt import sanitize
+from ...rag.rerank import rerank
 from ...rag.retriever import Retriever
 from ...rag.types import RetrievalTrace
 from ...search.factory import get_search_backend
@@ -44,6 +48,33 @@ DRAFT_SYSTEM_PROMPTS = {
     ),
 }
 QUESTION_LABELS = {"zh": "問題：", "en": "Question: "}
+# With no passage relevant enough to answer from, the draft is a template to fill in rather
+# than a model's guess, and an answer still holding one of these blanks is not approved.
+DRAFT_TEMPLATES = {
+    "zh": "【待補充：這個問題的答案】\n\n知識庫目前沒有足夠相關的資料可以草擬答案，請直接填寫。",
+    "en": (
+        "[To fill in: the answer to this question]\n\n"
+        "The knowledge base has nothing relevant enough to draft from yet; write the answer here."
+    ),
+}
+BLANK_MARKERS = ("【待補充", "[To fill in")
+# Repeated after the question: small local models follow the last instruction they read and
+# drop the system prompt's, writing in English and filling gaps with guesses (#225).
+DRAFT_CLOSINGS = {
+    "zh": (
+        "請以繁體中文撰寫這則草稿。只寫 <source> 段落裡有的事實。段落沒寫到的部分，"
+        "用「【待補充：】」標出，冒號後寫出缺少的具體項目，讓管理者填寫；"
+        "段落已完整回答時就不要加。"
+        "不要推測，不要提供一般建議，也不要叫讀者去查詢其他管道。"
+    ),
+    "en": (
+        "Write the draft in English. State only facts found in the <source> passages. Mark "
+        'anything they do not cover as "[To fill in: ]", naming the missing item after the '
+        "colon, for the administrator to complete; add none when the passages fully answer "
+        "it. Do not guess, give general advice, or send "
+        "the reader elsewhere."
+    ),
+}
 
 
 def _language(locale: str | None) -> str:
@@ -132,7 +163,13 @@ async def list_gaps(
 async def _related_passages(
     session: AsyncSession, project: Project, question: str
 ) -> list[tuple[str, str]]:
-    """The knowledge base's best passages for the question, as (title, text); none on failure."""
+    """Passages relevant enough to answer from, as (title, text); none on failure.
+
+    The reranker keeps only passages that clear the project's confidence threshold, the bar
+    that made this question a gap. Without a reranker every retrieved passage is kept.
+    """
+    settings = get_settings()
+    trace = RetrievalTrace(original_query=question)
     try:
         retriever = Retriever(
             session,
@@ -141,20 +178,32 @@ async def _related_passages(
             build_embeddings(project.embedding_provider, project.embedding_model),
             candidates=DRAFT_CANDIDATES,
         )
-        chunks = await retriever.retrieve(question, RetrievalTrace(original_query=question))
+        chunks = await retriever.retrieve(question, trace)
+        chunks = await rerank(
+            grounded_query(question, await site_name(session, project)),
+            chunks,
+            trace,
+            model_name=settings.rerank_model,
+            enabled=settings.rerank_enabled,
+        )
     except Exception:
         # A draft without passages is still useful; never fail the request over search.
         logger.warning("knowledge gap draft: retrieval failed", exc_info=True)
         return []
-    return [(chunk.document_title, chunk.content) for chunk in chunks[:DRAFT_PASSAGES]]
+    relevant = [
+        chunk
+        for chunk in chunks
+        if chunk.rerank_score is None or chunk.rerank_score >= project.confidence_threshold
+    ]
+    return [(chunk.document_title, chunk.content) for chunk in relevant[:DRAFT_PASSAGES]]
 
 
-def _draft_request(question: str, passages: list[tuple[str, str]]) -> str:
+def _draft_request(question: str, passages: list[tuple[str, str]], language: str) -> str:
     blocks = [
         f'<source title="{sanitize(title).replace(chr(34), " ")}">\n{sanitize(text)}\n</source>'
         for title, text in passages
     ]
-    return "\n\n".join([*blocks, sanitize(question)])
+    return "\n\n".join([*blocks, sanitize(question), DRAFT_CLOSINGS[language]])
 
 
 @router.post("/knowledge-gaps/{gap_id}/draft-answer", response_model=DraftPayload)
@@ -170,13 +219,17 @@ async def draft_answer(gap_id: str, user: CurrentUser, session: SessionDep) -> D
         raise ProviderUnavailable(str(exc)) from exc
 
     passages = await _related_passages(session, project, gap.question_text)
-    response = await model.ainvoke(
-        [
-            SystemMessage(content=DRAFT_SYSTEM_PROMPTS[_language(project.default_locale)]),
-            HumanMessage(content=_draft_request(gap.question_text, passages)),
-        ]
-    )
-    content = response.content if isinstance(response.content, str) else str(response.content)
+    language = _language(project.default_locale)
+    if passages:
+        response = await model.ainvoke(
+            [
+                SystemMessage(content=DRAFT_SYSTEM_PROMPTS[language]),
+                HumanMessage(content=_draft_request(gap.question_text, passages, language)),
+            ]
+        )
+        content = response.content if isinstance(response.content, str) else str(response.content)
+    else:
+        content = DRAFT_TEMPLATES[language]
 
     gap.draft_answer = content
     gap.status = "draft_ready"
@@ -192,6 +245,8 @@ async def approve_gap(
     answer = (payload.answer or gap.draft_answer or "").strip()
     if not answer:
         raise ApiError("an answer is required before approving")
+    if any(marker in answer for marker in BLANK_MARKERS):
+        raise ApiError("fill in every 【待補充】 / [To fill in] blank before approving")
 
     title = (payload.title or gap.question_text)[:500]
     document = Document(project_id=gap.project_id, title=title, status="pending")

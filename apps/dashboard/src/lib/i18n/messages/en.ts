@@ -548,6 +548,7 @@ const en: LocaleMessages = {
     filterAll: "All",
     noGaps: "No open knowledge gaps right now.",
     noGapsHint: "Questions the assistant could not answer from your sources land here, so you know what to add next.",
+    fillBlanks: "Fill in every [To fill in] blank before approving.",
     approvedNote: "Published as a document and queued for indexing.",
     noDraftYet: "No draft generated yet.",
   },
