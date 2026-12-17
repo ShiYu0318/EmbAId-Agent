@@ -21,7 +21,7 @@ from ...rag.types import RetrievalTrace
 from ...search.factory import get_search_backend
 from ...storage import get_storage
 from ..deps import CurrentUser, SessionDep, owned_project
-from ..errors import ApiError, NotFound, ProviderUnavailable
+from ..errors import ApiError, Conflict, NotFound, ProviderUnavailable
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["knowledge-gaps"])
@@ -206,9 +206,16 @@ def _draft_request(question: str, passages: list[tuple[str, str]], language: str
     return "\n\n".join([*blocks, sanitize(question), DRAFT_CLOSINGS[language]])
 
 
+def _refuse_resolved(gap: FlaggedQuestion) -> None:
+    # Its answer is already a document; publishing again would add a duplicate (#227).
+    if gap.status == "resolved":
+        raise Conflict("this gap's answer is already published")
+
+
 @router.post("/knowledge-gaps/{gap_id}/draft-answer", response_model=DraftPayload)
 async def draft_answer(gap_id: str, user: CurrentUser, session: SessionDep) -> DraftPayload:
     gap = await _owned_gap(session, user, gap_id)
+    _refuse_resolved(gap)
     project = await session.get(Project, gap.project_id)
     if project is None:
         raise NotFound("project not found")
@@ -242,6 +249,7 @@ async def approve_gap(
     gap_id: str, payload: ApproveRequest, user: CurrentUser, session: SessionDep
 ) -> ApprovePayload:
     gap = await _owned_gap(session, user, gap_id)
+    _refuse_resolved(gap)
     answer = (payload.answer or gap.draft_answer or "").strip()
     if not answer:
         raise ApiError("an answer is required before approving")

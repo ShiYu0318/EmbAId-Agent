@@ -217,3 +217,43 @@ async def test_the_draft_reranks_a_question_about_us_as_about_the_site(
     await authed_client.post(f"/v1/knowledge-gaps/{gap_id}/draft-answer")
 
     assert seen == ["你們的退貨政策是什麼？（光年書店）"]
+
+
+async def _resolved_gap(client: AsyncClient) -> str:
+    gap_id = await _gap(client, "zh-TW")
+    response = await client.post(
+        f"/v1/knowledge-gaps/{gap_id}/approve", json={"answer": "Refunds take 30 days."}
+    )
+    assert response.status_code == 200
+    return gap_id
+
+
+async def test_a_resolved_gap_is_not_published_twice(authed_client: AsyncClient) -> None:
+    gap_id = await _resolved_gap(authed_client)
+
+    again = await authed_client.post(
+        f"/v1/knowledge-gaps/{gap_id}/approve", json={"answer": "Refunds take 30 days."}
+    )
+
+    assert again.status_code == 409
+    from sqlalchemy import func, select
+
+    async with session_scope() as session:
+        gap = await session.get(FlaggedQuestion, gap_id)
+        count = await session.scalar(
+            select(func.count()).select_from(Document).where(Document.project_id == gap.project_id)
+        )
+    assert count == 1
+
+
+async def test_a_resolved_gap_is_not_redrafted(
+    authed_client: AsyncClient, model: FakeChatModel
+) -> None:
+    gap_id = await _resolved_gap(authed_client)
+
+    response = await authed_client.post(f"/v1/knowledge-gaps/{gap_id}/draft-answer")
+
+    assert response.status_code == 409
+    assert model.prompts == []
+    async with session_scope() as session:
+        assert (await session.get(FlaggedQuestion, gap_id)).status == "resolved"
