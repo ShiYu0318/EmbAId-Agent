@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ProjectTemplate, Source } from "@/lib/api/types";
 import type { LaunchStatus } from "@/lib/launch";
 import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
-import { activeCrawl, crawlOrigin, firstOpenStep, normalizeSiteUrl, parseStep, siteOrigin, stepDone, withTemplate } from "./setup";
+import { activeCrawl, crawlOrigin, firstOpenStep, normalizeSiteUrl, parseStep, siteOrigin, stepDone, templateInUse, withTemplate } from "./setup";
 
 const blank: LaunchStatus = {
   hasDocuments: false,
@@ -108,5 +108,28 @@ describe("withTemplate", () => {
   it("fills an empty list from the template", () => {
     const next = withTemplate({ ...DEFAULT_WIDGET_CONFIG, suggested_questions: [" "] }, template);
     expect(next.suggested_questions).toEqual(["Template question?"]);
+  });
+});
+
+describe("templateInUse", () => {
+  const template: ProjectTemplate = {
+    key: "docs",
+    name: "Docs assistant",
+    description: "",
+    system_prompt: "",
+    greeting: "Hi",
+    suggested_questions: [],
+    bot_name: "Docs",
+    persona: "Precise",
+  };
+
+  it("finds the template a new project was created with", () => {
+    const config = withTemplate(DEFAULT_WIDGET_CONFIG, template);
+    expect(templateInUse(config, [template])).toBe("docs");
+  });
+
+  it("finds none once the owner renamed the bot", () => {
+    const config = { ...withTemplate(DEFAULT_WIDGET_CONFIG, template), bot_name: "系辦小幫手" };
+    expect(templateInUse(config, [template])).toBeNull();
   });
 });

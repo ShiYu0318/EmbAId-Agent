@@ -16,7 +16,7 @@ import { useProjects } from "@/lib/project-context";
  */
 export function ProjectWizard({ onClose, onCreated }: { onClose: () => void; onCreated?: (next: string) => void }) {
   const { t } = useI18n();
-  const { create } = useProjects();
+  const { create, rename } = useProjects();
   const { api } = useAuth();
 
   const [name, setName] = useState("");
@@ -25,7 +25,7 @@ export function ProjectWizard({ onClose, onCreated }: { onClose: () => void; onC
   const urlInvalid = url.trim() !== "" && !origin;
   const [busy, setBusy] = useState(false);
   // Set once the project exists, so retrying a failed crawl never creates a second project.
-  const [createdId, setCreatedId] = useState<string | null>(null);
+  const [created, setCreated] = useState<{ id: string; name: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   async function submit() {
@@ -33,8 +33,16 @@ export function ProjectWizard({ onClose, onCreated }: { onClose: () => void; onC
     setBusy(true);
     setError(null);
     try {
-      const projectId = createdId ?? (await create({ name: name.trim() })).id;
-      setCreatedId(projectId);
+      const wanted = name.trim();
+      let projectId: string;
+      if (created) {
+        projectId = created.id;
+        // A retry may come with a corrected name: apply it rather than keep the first one.
+        if (created.name !== wanted) await rename(projectId, wanted);
+      } else {
+        projectId = (await create({ name: wanted })).id;
+      }
+      setCreated({ id: projectId, name: wanted });
       if (origin) {
         const address = normalizeSiteUrl(url) as string;
         await api.sources.create(projectId, { type: "url_crawl", config: { url: address, max_pages: DEFAULT_CRAWL_PAGES } });

@@ -148,6 +148,7 @@ const zhTW = {
     processing: "處理中",
   },
   auth: {
+    signInToContinue: "登入後即可繼續前往原本的頁面。",
     loginTitle: "登入管理後台",
     loginSubtitle: "管理你的 EmbAId Agent 專案、知識庫與對話。",
     signupTitle: "建立帳號",
@@ -845,6 +846,7 @@ const zhTW = {
     language: "介面語言",
   },
   errors: {
+    unsafeUrl: "這個網址指向本機或內部網路，為了安全不能爬取。請改用公開網站的網址。",
     generic: "發生錯誤，請稍後再試。",
     network: "無法連線到伺服器，請確認網路或後端服務。",
     notFound: "找不到資源。",

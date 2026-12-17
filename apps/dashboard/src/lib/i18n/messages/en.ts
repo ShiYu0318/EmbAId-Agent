@@ -150,6 +150,7 @@ const en: LocaleMessages = {
     processing: "Processing",
   },
   auth: {
+    signInToContinue: "Sign in to continue to the page you requested.",
     loginTitle: "Sign in to the console",
     loginSubtitle: "Manage your EmbAId Agent projects, knowledge base and conversations.",
     signupTitle: "Create an account",
@@ -848,6 +849,7 @@ const en: LocaleMessages = {
     language: "Interface language",
   },
   errors: {
+    unsafeUrl: "This address points to this machine or a private network, so it can't be crawled for security reasons. Use a public website address instead.",
     generic: "Something went wrong. Please try again.",
     network: "Couldn't reach the server. Check your connection or the backend service.",
     notFound: "Resource not found.",

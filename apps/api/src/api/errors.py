@@ -8,6 +8,12 @@ class ApiError(HTTPException):
         super().__init__(status_code=status_code, detail={"code": self.code, "message": message})
 
 
+class UnsafeUrl(ApiError):
+    """An address that points at this machine or a private network, refused to prevent SSRF."""
+
+    code = "unsafe_url"
+
+
 class NotFound(ApiError):
     code = "not_found"
 

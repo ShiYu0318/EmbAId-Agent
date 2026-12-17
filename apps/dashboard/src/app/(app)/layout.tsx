@@ -88,8 +88,8 @@ function proportionalWidth(): number {
 }
 const COLLAPSED_KEY = "embaid.sidebar.collapsed";
 
-function AccountBlock() {
-  const { user, logout } = useAuth();
+function AccountBlock({ onLogout }: { onLogout: () => void }) {
+  const { user } = useAuth();
   const { t, locale, setLocale } = useI18n();
   const { theme, toggle } = useTheme();
 
@@ -117,7 +117,7 @@ function AccountBlock() {
         <IconButton label={t("nav.language")} onClick={cycleLocale}>
           <IconTranslate size={16} />
         </IconButton>
-        <IconButton label={t("auth.logout")} onClick={() => logout()}>
+        <IconButton label={t("auth.logout")} onClick={onLogout}>
           <IconLogOut size={16} />
         </IconButton>
       </div>
@@ -126,7 +126,8 @@ function AccountBlock() {
 }
 
 export default function AppLayout({ children }: { children: ReactNode }) {
-  const { ready, user } = useAuth();
+  const { ready, user, logout } = useAuth();
+  const signedOut = useRef(false);
   const { t, locale, setLocale } = useI18n();
   const { projects, current, currentId, setCurrentId } = useProjects();
   const { toggle: toggleTheme } = useTheme();
@@ -140,8 +141,16 @@ export default function AppLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
 
+  // Signing out on purpose goes to a plain login page; losing the session sends the user
+  // back to where they were once they sign in again.
   useEffect(() => {
-    if (ready && !user) router.replace("/login");
+    if (!ready || user) return;
+    if (signedOut.current) {
+      router.replace("/login");
+      return;
+    }
+    const here = window.location.pathname + window.location.search;
+    router.replace(here === "/" ? "/login" : `/login?next=${encodeURIComponent(here)}`);
   }, [ready, user, router]);
 
   useEffect(() => {
@@ -322,7 +331,10 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             ))}
           </nav>
 
-          <AccountBlock />
+          <AccountBlock onLogout={() => {
+            signedOut.current = true;
+            logout();
+          }} />
         </div>
 
         <div

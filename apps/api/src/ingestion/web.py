@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -61,6 +62,17 @@ _CHROME_SELECTORS = (
     "[aria-hidden=true]",
 )
 
+# A site footer is mostly links, but it is often the only place the address
+# and phone number appear. Lines that look like contact details are kept.
+_CONTACT_LINE = re.compile(
+    r"[\w.+-]+@[\w-]+\.[\w.-]+"
+    r"|\d{2,4}[-\s)]\d{3,4}[-\s]?\d{3,4}"
+    r"|(?:tel|fax|phone|e-?mail|address)\b"
+    r"|電話|傳真|地址|信箱|\d+\s*號",
+    re.IGNORECASE,
+)
+_FOOTER_SELECTORS = ("footer", "[role=contentinfo]")
+
 _SKIP_SUFFIXES = (
     ".pdf",
     ".zip",
@@ -101,6 +113,8 @@ class HttpPageFetcher:
         self.timeout = timeout
         self.user_agent = user_agent
         self._client: object | None = None
+        # Where the last fetch ended up after redirects; pages and their links belong there.
+        self.last_url: str | None = None
 
     def _ensure_client(self) -> object:
         if self._client is None:
@@ -115,6 +129,7 @@ class HttpPageFetcher:
         client = self._ensure_client()
         limit = get_settings().crawl_max_response_bytes
         current = url
+        self.last_url = None
         try:
             for _ in range(MAX_REDIRECTS + 1):
                 await assert_public_url(current)
@@ -133,6 +148,7 @@ class HttpPageFetcher:
                         body.extend(chunk)
                         if len(body) > limit:
                             return None
+                    self.last_url = current
                     return bytes(body).decode(response.encoding or "utf-8", errors="replace")
         except CrawlFailure:
             raise
@@ -184,6 +200,7 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
             if candidate and _is_crawlable(candidate):
                 links.append(candidate)
 
+    contact = _footer_contact_lines(soup)
     for tag in soup.find_all(_CHROME_TAGS):
         tag.decompose()
     for selector in _CHROME_SELECTORS:
@@ -197,6 +214,9 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
 
     root = soup.find("main") or soup.find("article") or soup.body or soup
     text = _collapse(root.get_text("\n"))
+    extra = [line for line in contact if line not in text]
+    if extra:
+        text = "\n\n".join(part for part in (text, "\n".join(extra)) if part)
 
     return FetchedPage(
         url=url,
@@ -204,6 +224,17 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
         text=text,
         links=list(dict.fromkeys(links)),
     )
+
+
+def _footer_contact_lines(soup: BeautifulSoup) -> list[str]:
+    lines: list[str] = []
+    for selector in _FOOTER_SELECTORS:
+        for footer in soup.select(selector):
+            for line in footer.get_text("\n").split("\n"):
+                line = " ".join(line.split())
+                if line and _CONTACT_LINE.search(line):
+                    lines.append(line)
+    return list(dict.fromkeys(lines))
 
 
 def _collapse(text: str) -> str:
@@ -276,6 +307,8 @@ async def fetch_page(
     if html is None:
         raise FetchError(f"could not fetch {url}")
 
+    # After a redirect the page lives at its final address: cite that, and resolve links from it.
+    url = getattr(active, "last_url", None) or url
     if on_step is not None:
         await on_step("parse")
     page = await asyncio.to_thread(extract_readable, html, url)
@@ -342,6 +375,7 @@ async def crawl_site(
     allow_render: bool = True,
     on_progress: Callable[[int, int, str | None], Awaitable[None]] | None = None,
     on_step: Callable[[str], Awaitable[None]] | None = None,
+    on_excluded: Callable[[str], None] | None = None,
 ) -> list[FetchedPage]:
     if max_pages <= 0:
         return []
@@ -362,6 +396,7 @@ async def crawl_site(
     failed = 0
     last_error: str | None = None
 
+    truncated = False
     while queue and len(pages) < max_pages:
         url = queue.pop(0)
         if on_step is not None:
@@ -379,9 +414,7 @@ async def crawl_site(
             await asyncio.sleep(polite_delay)
 
         try:
-            page = await fetch_page(
-                url, fetcher=active, allow_render=allow_render, on_step=on_step
-            )
+            page = await fetch_page(url, fetcher=active, allow_render=allow_render, on_step=on_step)
         except FetchError as exc:
             if url == start:
                 if isinstance(exc, CrawlFailure):
@@ -395,6 +428,18 @@ async def crawl_site(
                 await on_progress(len(pages), failed, last_error)
             continue
 
+        if not same_origin(start, page.url):
+            if url != start:
+                # A link that redirects off the site (ad and news redirectors do) is not this
+                # site's content, even though its first address was. Knowing that is complete
+                # information, not a gap in discovery, so the crawl still counts as whole.
+                if on_excluded is not None:
+                    on_excluded(url)
+                continue
+            # The start page moved to its canonical host (apex to www): crawl that site instead.
+            start = normalize_url(page.url)
+            seen.add(start)
+
         digest = hashlib.sha256(page.text.encode("utf-8")).hexdigest()
         if digest not in contents:
             contents.add(digest)
@@ -403,13 +448,18 @@ async def crawl_site(
                 await on_progress(len(pages), failed, last_error)
 
         for link in page.links:
-            if len(seen) >= max_pages * 10:
-                break
             if link in seen or not same_origin(start, link):
                 continue
+            if len(seen) >= max_pages * 10:
+                truncated = True
+                break
             seen.add(link)
             queue.append(link)
 
+    if (queue or truncated) and on_progress is not None and not failed:
+        # Keep the successful page count accurate. The last diagnostic travels
+        # with the run so even an asynchronous indexer knows discovery stopped.
+        await on_progress(len(pages), 0, "Discovery was incomplete. Previous pages were kept.")
     return pages
 
 

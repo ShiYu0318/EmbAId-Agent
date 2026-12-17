@@ -9,6 +9,7 @@ import { PageHeader, RequireProject } from "@/components/page";
 import { SplitPane } from "@/components/split-pane";
 import { Badge, Button, Card, CardBody, InlineNotice, Input, LoadingBlock, StateBlock } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
+import { channelLabel } from "@/lib/channels";
 import { conversationHref, conversationTraceHref } from "@/lib/conversation-links";
 import { formatDateTime, formatNumber, formatRelative } from "@/lib/format";
 import { errorMessage, useAsyncData, useDebounced } from "@/lib/hooks";
@@ -109,7 +110,7 @@ function List({ projectId, initialQuery, selectedId }: { projectId: string; init
                   </Link>
                   <span className={styles.rowMeta}>
                     <Badge tone={conversation.is_sandbox ? "warning" : "neutral"}>
-                      {conversation.is_sandbox ? t("conversations.sandbox") : conversation.channel}
+                      {conversation.is_sandbox ? t("conversations.sandbox") : channelLabel(t, conversation.channel)}
                     </Badge>
                     <span>
                       {t("conversations.messageCountHeader")} {conversation.message_count}

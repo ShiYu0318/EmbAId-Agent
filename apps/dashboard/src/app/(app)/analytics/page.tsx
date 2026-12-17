@@ -10,6 +10,7 @@ import { Card, CardBody, CardHeader, LoadingBlock, StateBlock } from "@/componen
 import { DataTable, Delta, Histogram, SegmentBar, StackedColumns, TimeSeries } from "@/components/viz";
 import type { Analytics } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/context";
+import { channelLabel } from "@/lib/channels";
 import { formatDecimal, formatNumber, formatPercent } from "@/lib/format";
 import { errorMessage, useAsyncData } from "@/lib/hooks";
 import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
@@ -23,8 +24,7 @@ function Report({ data, t, locale }: { data: Analytics; t: TranslateFn; locale: 
   const answerRate = data.answers ? 1 - data.refusal_rate : null;
   const prevAnswerRate = prev && prev.answers ? 1 - prev.refusal_rate : null;
   const vs = t("analytics.vsPrevious");
-  const channelName = (label: string) =>
-    label === "widget" ? t("analytics.channelWidget") : label === "dashboard" ? t("analytics.channelDashboard") : t("analytics.channelApi");
+  const channelName = (label: string) => channelLabel(t, label);
 
   return (
     <>
