@@ -200,7 +200,7 @@ flowchart TB
 | Component | Responsibility |
 | --- | --- |
 | **API** (`apps/api`) | The only writer of durable state. Owns auth, tenancy, ingestion orchestration, retrieval, and answer generation. |
-| **Dashboard** (`apps/dashboard`) | Operator console: launch checklist, knowledge base, floating test bot with reasoning steps, widget studio, embed settings with install verification, conversations, analytics, knowledge gaps, ⌘K command palette. Talks to the API with a JWT. |
+| **Dashboard** (`apps/dashboard`) | Operator console: launch checklist, knowledge base, floating test bot with reasoning steps, customization studio, embed settings with install verification, conversations, analytics, knowledge gaps, ⌘K command palette. Talks to the API with a JWT. |
 | **Widget** (`apps/widget`) | The embedded agent visitors see on your site: presence states, live reasoning steps, paced streaming, citation chips. Reads its configuration from the API at boot using a publishable key. |
 | **SDK** (`packages/sdk-js`) | Typed client for both the chat surface and the management surface, with streaming helpers. |
 | **Landing** (`apps/landing`) | Static marketing site with a WebGL particle hero, a scripted reasoning demo, and the real widget embedded as a live demo. |
@@ -863,7 +863,7 @@ the same steps and ticks each one off from real project state.
    website and let the crawler follow its links within the hosts you allow. Each document shows
    its status and flips from processing to ready when indexing finishes. Open one to check the
    extracted text and chunks, and disable anything that should not be public.
-3. **Shape the agent.** In **Widget studio**, set the name, avatar, greeting, persona, accent
+3. **Shape the agent.** In **Customization studio**, set the name, avatar, greeting, persona, accent
    colour, and starter questions. The preview on the right is the real widget, so what you see is
    what visitors get. Tap a starter question there to see a sample answer.
 4. **Deploy.** On **Embed**, create a publishable key and list the websites allowed to use it.

@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 
-import { Field, Input } from "@/components/ui";
+import { IconCheck } from "@/components/icons";
+import { Field, Input, PasswordInput } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { useAsyncData } from "@/lib/hooks";
 import { LOCALE_LABELS, LOCALES, useI18n, type TranslateFn } from "@/lib/i18n";
@@ -84,8 +85,7 @@ export function PasswordSection({ t }: { t: TranslateFn }) {
     >
       {needsCurrent && (
         <Field label={t("settings.currentPassword")}>
-          <Input
-            type="password"
+          <PasswordInput
             autoComplete="current-password"
             value={current}
             onChange={(e) => setCurrent(e.target.value)}
@@ -98,8 +98,8 @@ export function PasswordSection({ t }: { t: TranslateFn }) {
           hint={t("auth.passwordHint")}
           error={problem === "short" ? t("settings.passwordShort") : undefined}
         >
-          <Input
-            type="password"
+          <PasswordInput
+            meter
             autoComplete="new-password"
             value={next}
             onChange={(e) => setNext(e.target.value)}
@@ -108,9 +108,14 @@ export function PasswordSection({ t }: { t: TranslateFn }) {
         <Field
           label={t("settings.confirmPassword")}
           error={problem === "mismatch" ? t("settings.passwordMismatch") : undefined}
+          hint={confirm && confirm === next ? (
+            <span className="password-match">
+              <IconCheck size={13} aria-hidden />
+              {t("password.match")}
+            </span>
+          ) : undefined}
         >
-          <Input
-            type="password"
+          <PasswordInput
             autoComplete="new-password"
             value={confirm}
             onChange={(e) => setConfirm(e.target.value)}

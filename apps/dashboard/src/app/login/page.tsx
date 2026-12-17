@@ -7,7 +7,7 @@ import { ApiError } from "@/lib/api/errors";
 import { apiBaseUrl } from "@/lib/api/config";
 import { useAuth } from "@/lib/auth/context";
 import { LOCALE_LABELS, LOCALES, useI18n } from "@/lib/i18n";
-import { Button, Field, Input, InlineError, InlineNotice } from "@/components/ui";
+import { Button, Field, Input, InlineError, InlineNotice, PasswordInput } from "@/components/ui";
 import { safeNext } from "@/lib/safe-next";
 
 type Mode = "login" | "signup";
@@ -158,8 +158,8 @@ function LoginForm() {
             />
           </Field>
           <Field label={t("auth.password")} hint={isLogin ? undefined : t("auth.passwordHint")}>
-            <Input
-              type="password"
+            <PasswordInput
+              meter={!isLogin}
               autoComplete={isLogin ? "current-password" : "new-password"}
               required
               minLength={isLogin ? undefined : 10}
