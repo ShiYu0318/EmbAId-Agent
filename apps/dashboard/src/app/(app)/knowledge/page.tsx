@@ -1026,6 +1026,12 @@ function KnowledgeBase({
     }
   }
 
+  // One click away from losing an upload or an approved answer, so ask first (#229).
+  function deleteDocument(doc: DocumentSummary) {
+    if (!window.confirm(t("knowledge.deleteDocumentConfirm", { title: doc.title }))) return;
+    void withBusy(doc.id, () => api.documents.remove(doc.id));
+  }
+
   function deleteSource(source: Source) {
     if (!window.confirm(t("knowledge.deleteSourceConfirm"))) return;
     void withBusy(source.id, () => api.sources.remove(source.id));
@@ -1147,9 +1153,7 @@ function KnowledgeBase({
                                       api.documents.update(doc.id, { enabled: !doc.enabled }),
                                     )
                                   }
-                                  onDelete={() =>
-                                    void withBusy(doc.id, () => api.documents.remove(doc.id))
-                                  }
+                                  onDelete={() => deleteDocument(doc)}
                                 />
                               ))
                             : []),
@@ -1171,7 +1175,7 @@ function KnowledgeBase({
                               api.documents.update(doc.id, { enabled: !doc.enabled }),
                             )
                           }
-                          onDelete={() => void withBusy(doc.id, () => api.documents.remove(doc.id))}
+                          onDelete={() => deleteDocument(doc)}
                         />
                       ))}
                     </tbody>
