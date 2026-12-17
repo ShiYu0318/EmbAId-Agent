@@ -158,6 +158,17 @@
 
   // --- Transport -------------------------------------------------------------------------
 
+  // Why the server's model could not answer, by the `code` in the stream's error event (#177).
+  // Guest answers use the server's own model, so the fixes are for whoever runs the server.
+  const MODEL_ERRORS = {
+    model_timeout: "The model took too long to answer. Try again, or ask the server owner for a faster guest model.",
+    provider_auth_failed: "The server's model provider rejected its API key. The server owner needs to check it.",
+    provider_rate_limited: "The server's model provider reached its quota or rate limit. Try again later.",
+    model_not_found: "The server's model provider does not know the guest model. The server owner needs to check its name.",
+    provider_unreachable: "The server could not reach its model provider. Try again in a moment.",
+    empty_answer: "The model returned no answer. Try asking another way.",
+  };
+
   function parseFrames(buffer) {
     const frames = [];
     let rest = buffer.replace(/\r\n/g, "\n");
@@ -195,7 +206,9 @@
       })));
     } else if (event === "done") {
       handlers.onDone?.({ answered: Boolean(payload.answered), confidence: null, flagged: false });
-    } else if (event === "error") handlers.onError?.(new Error(String(payload.message ?? "failed")));
+    } else if (event === "error") {
+      handlers.onError?.(new Error(MODEL_ERRORS[payload.code] ?? String(payload.message ?? "failed")));
+    }
   }
 
   function transport(message, _conversationId, handlers) {
