@@ -878,6 +878,9 @@ const zhTW = {
   },
   errors: {
     unsafeUrl: "這個網址指向本機或內部網路，為了安全不能爬取。請改用公開網站的網址。",
+    wrongPassword: "目前的密碼不正確，請再確認一次。",
+    emptyFile: "這個檔案是空的，請選擇有內容的檔案。",
+    invalidWebhookUrl: "Webhook 網址必須是公開的 http 或 https 網址，不能指向本機或內部網路；正式環境只接受 https。",
     generic: "發生錯誤，請稍後再試。",
     network: "無法連線到伺服器，請確認網路或後端服務。",
     notFound: "找不到資源。",
