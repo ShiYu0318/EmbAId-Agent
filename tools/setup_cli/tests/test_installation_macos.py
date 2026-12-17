@@ -52,6 +52,7 @@ class FakeCommandRunner:
         self.calls: list[tuple[Path, tuple[str, ...], Path]] = []
         self.extra_environments: list[dict[str, str] | None] = []
         self.prefix = prefix
+        self.prefix_output: str | None = None
 
     def run(self, executable, args, context, *, cwd, cancellation, **kwargs):
         self.calls.append((executable, args, cwd))
@@ -67,7 +68,8 @@ class FakeCommandRunner:
             python.write_text("synthetic", encoding="utf-8")
             python.chmod(0o700)
         if args[:1] == ("--prefix",) and self.prefix is not None:
-            return InstallCommandResult(0, f"{self.prefix}\n")
+            output = self.prefix_output or str(self.prefix)
+            return InstallCommandResult(0, f"{output}\n")
         if (
             args
             and args[0] == "install"
@@ -274,12 +276,21 @@ class MacOSInstallerTests(unittest.TestCase):
     def test_post_install_node_timeout_fails_without_retry_or_context_update(
         self,
     ) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(
+            dir=Path.cwd() if os.name == "nt" else None
+        ) as temporary:
             root = Path(temporary)
             self.write_requirements(root)
             (root / ".nvmrc").write_text("22\n", encoding="utf-8")
             prefix = root / "brew-formula"
             runner = FakeCommandRunner(prefix)
+            if os.name == "nt":
+                drive_root = Path.cwd().anchor
+                self.assertEqual(prefix.anchor.casefold(), drive_root.casefold())
+                runner.prefix_output = "/" + os.path.relpath(
+                    prefix, drive_root
+                ).replace(os.sep, "/")
+                self.assertEqual(Path(os.path.abspath(runner.prefix_output)), prefix)
             adapter = MacOSInstallerAdapter(runner=runner)
             planned = action(
                 "node.install",
@@ -333,6 +344,7 @@ class MacOSInstallerTests(unittest.TestCase):
             )
             self.assertEqual(runner.calls[0][1], ("install", "node@22"))
             self.assertEqual(len(runner.calls), 2)
+            self.assertEqual(runner.calls[1][1], ("--prefix", "node@22"))
             self.assertEqual(inspect.call_count, 3)
             self.assertEqual(inspect.call_args.kwargs["timeout"], 15.0)
 

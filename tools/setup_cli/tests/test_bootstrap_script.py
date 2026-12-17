@@ -915,9 +915,30 @@ class BootstrapScriptTests(unittest.TestCase):
             wrapper.write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
             caller = base / "unrelated caller cwd"
             caller.mkdir()
+            isolated_path = base / "empty executable path"
+            isolated_path.mkdir()
+            bootstrap = wrapper.with_name("bootstrap.sh")
+            source = bootstrap.read_text(encoding="utf-8")
+            fixed_paths = (
+                "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin "
+                "/usr/sbin /sbin; do"
+            )
+            self.assertEqual(
+                source.count(fixed_paths), 1, "Bootstrap fixed search block changed"
+            )
+            isolated_search = f"for path_entry in {shlex.quote(str(isolated_path))}; do"
+            source = source.replace(fixed_paths, isolated_search)
+            self.assertEqual(
+                source.count(isolated_search), 1, "Bootstrap fallback isolation failed"
+            )
+            bootstrap.write_text(source, encoding="utf-8")
+            self.assertEqual(list(isolated_path.iterdir()), [])
+            for executable in ("uv", "python", "python3", "python3.13"):
+                self.assertIsNone(shutil.which(executable, path=str(isolated_path)))
             result = subprocess.run(
                 ["/bin/bash", str(wrapper), "--dry-run"],
                 cwd=caller,
+                env={**os.environ, "PATH": str(isolated_path)},
                 capture_output=True,
                 text=True,
                 timeout=20,
