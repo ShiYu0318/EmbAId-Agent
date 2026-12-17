@@ -26,8 +26,10 @@ responsibilities, [SECURITY.md](SECURITY.md) for private vulnerability reports, 
 </div>
 
 <p align="center">
-  <img src=".github/assets/screenshots/hero-en.png" alt="The EmbAId Agent landing page with its galaxy hero and the chat open, showing a question, the reasoning steps and a cited answer" width="880" />
+  <img src=".github/assets/screenshots/demo-en.gif" alt="The EmbAId Agent website streams a cited answer, shows retrieval steps, and declines an unsupported question." width="880" />
 </p>
+
+<p align="center"><sub>Recorded on a local build of the EmbAId Agent website with a live API and Ollama.</sub></p>
 
 ---
 
@@ -130,16 +132,18 @@ no cloud model at all.
 
 | | |
 | --- | --- |
-| ![Landing page hero](.github/assets/screenshots/landing-hero.png) | ![Landing page introduction](.github/assets/screenshots/landing-intro.png) |
-| **Landing page.** A WebGL particle field morphs through shapes that tell the product story. | **One script tag.** The embed snippet and the stages of the RAG pipeline. |
-| ![Dashboard overview](.github/assets/screenshots/dashboard-overview.png) | ![Test bot with reasoning steps](.github/assets/screenshots/dashboard-playground.png) |
-| **Overview.** Suggested next steps from real project state, and KPIs with period-over-period trends. | **Test bot.** Ask from the dashboard's corner bot before going live and unfold each reasoning step. |
-| ![Embed settings with install verification](.github/assets/screenshots/dashboard-embed.png) | ![The agent declining a question it has no evidence for and logging a knowledge gap](.github/assets/screenshots/widget-demo.png) |
-| **Embed.** Keys, allowed sites, the snippet, and automatic install verification. | **On your site.** The agent answers from your documents, cites them, and declines what they do not cover. |
+| ![Landing page hero](.github/assets/screenshots/landing-hero-en.webp) | ![Landing page introduction](.github/assets/screenshots/landing-intro-en.webp) |
+| ![Dashboard overview](.github/assets/screenshots/dashboard-overview-en.webp) | ![Dashboard test assistant](.github/assets/screenshots/dashboard-playground-en.webp) |
+| ![Knowledge base](.github/assets/screenshots/dashboard-knowledge-en.webp) | ![Customization studio](.github/assets/screenshots/dashboard-studio-en.webp) |
+| ![Conversation history](.github/assets/screenshots/dashboard-conversations-en.webp) | ![Usage analytics](.github/assets/screenshots/dashboard-analytics-en.webp) |
 
 ---
 
 ## Product tour
+
+| | |
+| --- | --- |
+| ![Cited answer on the EmbAId Agent website](.github/assets/screenshots/widget-answer-en.webp) | ![The assistant declines a question the documentation does not cover](.github/assets/screenshots/widget-refusal-en.webp) |
 
 ### What visitors see
 
@@ -289,6 +293,8 @@ flowchart TB
 ---
 
 ## The agent loop
+
+![Retrieval trace for a question about local models](.github/assets/screenshots/dashboard-trace-en.webp)
 
 Answering is not a single model call. The API runs a bounded agent loop over the retrieval pipeline
 and reports each stage on the same SSE stream that later carries the answer:
@@ -563,6 +569,8 @@ crawl can be undone in one action.
 
 ## The knowledge-gap loop
 
+![Unanswered questions ready for review in Knowledge gaps](.github/assets/screenshots/dashboard-gaps-en.webp)
+
 A refusal is the start of a fix, not a dead end.
 
 ```mermaid
@@ -592,6 +600,8 @@ flowchart LR
 ---
 
 ## Guest mode
+
+![The Chrome extension answering a question about the EmbAId Agent website](.github/assets/screenshots/extension-guest-en.webp)
 
 Guest mode powers the Chrome extension on sites that do not embed EmbAId. It answers from what the
 visitor is reading and keeps nothing.
@@ -825,6 +835,8 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 
 ## Your first agent
 
+![Quick setup after indexing the EmbAId Agent documentation](.github/assets/screenshots/dashboard-setup-en.webp)
+
 From an empty database to an agent answering on a website. A new project opens on **Quick setup**,
 which ticks each step off from real project state.
 
@@ -1019,6 +1031,8 @@ origin.
 
 ---
 ## Embedding the widget
+
+![Embed settings and install verification](.github/assets/screenshots/dashboard-embed-en.webp)
 
 The dashboard's **Embed** page generates this snippet with your keys filled in:
 
