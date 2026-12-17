@@ -72,4 +72,14 @@ describe("KnowledgeGapsPage", () => {
 
     expect(await screen.findByRole("alert")).toBeInTheDocument();
   });
+
+  it("shows a published answer without the actions that would publish it again", async () => {
+    mocks.list.mockResolvedValue([{ ...gap, status: "resolved", draft_answer: "Take bus 132." }]);
+    renderPage();
+
+    expect(await screen.findByText("Take bus 132.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Approve & publish" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Regenerate" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
 });
