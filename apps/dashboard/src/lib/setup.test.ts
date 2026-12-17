@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ProjectTemplate, Source } from "@/lib/api/types";
 import type { LaunchStatus } from "@/lib/launch";
 import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
-import { activeCrawl, crawlOrigin, firstOpenStep, normalizeSiteUrl, parseStep, siteOrigin, stepDone, templateInUse, withTemplate } from "./setup";
+import { activeCrawl, crawlOrigin, failedImport, firstOpenStep, normalizeSiteUrl, parseStep, siteOrigin, stepDone, templateInUse, withTemplate } from "./setup";
 
 const blank: LaunchStatus = {
   hasDocuments: false,
@@ -83,6 +83,19 @@ describe("site origin", () => {
     const running = source({ progress: { phase: "indexing", pages_fetched: 3, pages_failed: 0, documents_total: 3, documents_indexed: 1, documents_failed: 0 } });
     expect(activeCrawl([source({}), running])).toBe(running);
     expect(activeCrawl([source({})])).toBeNull();
+  });
+
+  it("reports the latest website import that failed while nothing else was imported", () => {
+    const blocked = source({ id: "new", status: "failed", last_error: "The website returned 403 Forbidden.", created_at: "2026-12-02T00:00:00Z" });
+    expect(failedImport([source({ status: "failed" }), blocked], false)).toBe(blocked);
+  });
+
+  it("stays quiet once content exists, while a retry runs, or when the latest import worked", () => {
+    const blocked = source({ status: "failed" });
+    expect(failedImport([blocked], true)).toBeNull();
+    const retry = source({ id: "retry", created_at: "2026-12-02T00:00:00Z", progress: { phase: "crawling", pages_fetched: 0, pages_failed: 0, documents_total: 0, documents_indexed: 0, documents_failed: 0 } });
+    expect(failedImport([blocked, retry], false)).toBeNull();
+    expect(failedImport([blocked, source({ id: "ok", created_at: "2026-12-02T00:00:00Z" })], false)).toBeNull();
   });
 });
 

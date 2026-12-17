@@ -72,6 +72,18 @@ export function activeCrawl(sources: Source[]): Source | null {
 }
 
 /**
+ * The website import that failed and left the project with nothing to answer from, or null.
+ * Once any content exists, a failed re-crawl is the knowledge base's business, not setup's.
+ */
+export function failedImport(sources: Source[], hasDocuments: boolean): Source | null {
+  if (hasDocuments || activeCrawl(sources)) return null;
+  const crawls = sources
+    .filter((source) => source.type === "url_crawl")
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return crawls[0]?.status === "failed" ? crawls[0] : null;
+}
+
+/**
  * Template fields a persona controls. Starter questions already in the list were written
  * from this site, so a generic template set only fills an empty list.
  */

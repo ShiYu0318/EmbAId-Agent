@@ -16,6 +16,7 @@ const ZH_TW_EXACT_MESSAGES: Record<string, string> = {
   "Ingestion failed due to an internal error.": "處理來源時發生內部錯誤。",
   "The crawl found no readable pages.": "找不到含可讀內容的頁面。",
   "The crawl stopped before it could finish.": "爬取在完成前停止，請重試。",
+  "Discovery was incomplete. Previous pages were kept.": "這次沒能探索完整個網站，先保留之前爬到的頁面。",
 };
 
 const SERVER_ERROR_PATTERN = /^The website returned a server error \(HTTP (\d{3})\)\.$/;
