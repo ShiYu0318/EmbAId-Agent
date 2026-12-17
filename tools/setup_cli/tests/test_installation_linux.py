@@ -657,6 +657,7 @@ class LinuxInstallerAdapterTests(unittest.TestCase):
         self.assertFalse(adapter.supports_action(brew_install))
         self.assertFalse(adapter.supports_action(brew_reuse))
 
+    @unittest.skipUnless(os.name == "posix", "Linux uv installation requires POSIX executable modes")
     def test_uv_install_verifies_checksum_extracts_and_cleans_staging(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
