@@ -71,6 +71,16 @@ function GapCard({ gap, t, onChange }: { gap: KnowledgeGap; t: TranslateFn; onCh
 
         {done ? (
           <InlineSuccess>{t("knowledgeGaps.approvedNote")}</InlineSuccess>
+        ) : gap.status === "resolved" ? (
+          // Already a document: show what was published, and only the way off the list (#227).
+          <>
+            <p className="gap-published">{gap.draft_answer}</p>
+            <div className="row-actions">
+              <Button onClick={() => void api.knowledgeGaps.dismiss(gap.id).then(onChange)}>
+                {t("knowledgeGaps.dismiss")}
+              </Button>
+            </div>
+          </>
         ) : (
           <>
             <Textarea
