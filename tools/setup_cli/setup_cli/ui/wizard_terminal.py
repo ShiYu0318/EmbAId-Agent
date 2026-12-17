@@ -537,6 +537,8 @@ class RichWizardInteraction:
                 self.console.print(Text(msg["wizard.homebrew_warning"]))
             elif target_platform.startswith("linux/"):
                 self.console.print(Text(msg["wizard.linux_runtime_note"]))
+            elif target_platform.startswith("windows/"):
+                self.console.print(Text(msg["wizard.windows_runtime_note"]))
         if any(
             key
             in {

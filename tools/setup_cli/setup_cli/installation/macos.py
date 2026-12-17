@@ -704,6 +704,25 @@ class MacOSInstallerAdapter(InstallerAdapter):
             "executor.action.succeeded",
         )
 
+    def _spawn_ollama_process(
+        self,
+        command: list[str],
+        *,
+        cwd: Path,
+        env: dict[str, str],
+    ) -> tuple[object, object]:
+        process = self._process_factory(
+            command,
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            shell=False,
+            start_new_session=True,
+        )
+        return process, None
+
     def _service_lifecycle_action(
         self,
         action: InstallAction,
@@ -737,7 +756,12 @@ class MacOSInstallerAdapter(InstallerAdapter):
             try:
                 from setup_cli.installation.command import _terminate_process_group
 
-                stopped = _terminate_process_group(handle.process, handle.pgid)
+                if handle.job_handle is not None:
+                    stopped = _terminate_process_group(
+                        handle.process, handle.pgid, job_handle=handle.job_handle
+                    )
+                else:
+                    stopped = _terminate_process_group(handle.process, handle.pgid)
             except Exception:  # noqa: BLE001 - keep cleanup errors safe
                 stopped = False
             return _result(
@@ -771,7 +795,9 @@ class MacOSInstallerAdapter(InstallerAdapter):
         executable = self._resolve_tool(context, "ollama")
         if (
             executable is None
-            or _inspect_tool("ollama.installed", "ollama", executable, context).status
+            or self._inspect_tool_for_action(
+                "ollama.installed", "ollama", executable, context
+            ).status
             != Status.PASS
         ):
             return _result(action, False, "installer.executable_unavailable")
@@ -787,21 +813,19 @@ class MacOSInstallerAdapter(InstallerAdapter):
         port = parsed.port
         process = None
         handle = None
+        job_handle = None
         try:
             environment = safe_installation_environment(
                 context, {"OLLAMA_HOST": f"{host}:{port}"}
             )
-            process = self._process_factory(
+            process, job_handle = self._spawn_ollama_process(
                 [str(executable), "serve"],
                 cwd=context.repo_root,
                 env=environment,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                shell=False,
-                start_new_session=True,
             )
-            handle = OwnedOllamaProcess(process, normalized_endpoint, process.pid)
+            handle = OwnedOllamaProcess(
+                process, normalized_endpoint, process.pid, job_handle=job_handle
+            )
             # Transfer ownership before readiness polling can fail or be cancelled.
             register_owned_resource(handle)
             handle.mark_registered()
@@ -810,7 +834,12 @@ class MacOSInstallerAdapter(InstallerAdapter):
                 try:
                     from setup_cli.installation.command import _terminate_process_group
 
-                    cleanup_ok = _terminate_process_group(process, process.pid)
+                    if job_handle is not None:
+                        cleanup_ok = _terminate_process_group(
+                            process, process.pid, job_handle=job_handle
+                        )
+                    else:
+                        cleanup_ok = _terminate_process_group(process, process.pid)
                 except Exception:  # noqa: BLE001 - preserve safe start failure
                     cleanup_ok = False
                 if not cleanup_ok:
@@ -825,7 +854,12 @@ class MacOSInstallerAdapter(InstallerAdapter):
                 try:
                     from setup_cli.installation.command import _terminate_process_group
 
-                    cleanup_ok = _terminate_process_group(process, process.pid)
+                    if job_handle is not None:
+                        cleanup_ok = _terminate_process_group(
+                            process, process.pid, job_handle=job_handle
+                        )
+                    else:
+                        cleanup_ok = _terminate_process_group(process, process.pid)
                 except Exception:  # noqa: BLE001 - preserve safe start failure
                     cleanup_ok = False
             return _result(
@@ -1216,7 +1250,7 @@ class MacOSInstallerAdapter(InstallerAdapter):
         except (OSError, ValueError):
             return _result(action, False, "installer.runtime_path_unsafe")
         if install:
-            current = _inspect_tool(check_id, tool, executable, context)
+            current = self._inspect_tool_for_action(check_id, tool, executable, context)
             if tool == "ollama" and current.status != Status.FAIL:
                 # Ollama installation is allowed only after a positive
                 # not-found result. WARNING (unparseable version), ERROR
@@ -1243,7 +1277,7 @@ class MacOSInstallerAdapter(InstallerAdapter):
             if installed is not None:
                 return installed
             executable = self._resolve_tool(context, tool)
-        check = _inspect_tool(check_id, tool, executable, context)
+        check = self._inspect_tool_for_action(check_id, tool, executable, context)
         update = (
             _tool_context_update(action, tool, executable, context)
             if check.status == Status.PASS
@@ -1399,6 +1433,41 @@ class MacOSInstallerAdapter(InstallerAdapter):
         update = ExecutionContextUpdate(action.action_id, tool, candidate)
         return _result(action, True, context_update=update)
 
+    def _resolve_npm_cli(self, node_path: Path) -> Path | None:
+        npm = node_path.parent / "npm"
+        try:
+            node_prefix = node_path.resolve(strict=True).parent.parent
+            if (
+                not _is_pnpm_javascript_entrypoint(npm)
+                or not os.access(npm, os.R_OK)
+                or not _path_is_within(npm.resolve(strict=True), node_prefix)
+            ):
+                return None
+            return npm
+        except OSError:
+            return None
+
+    def _pnpm_installed_executable(self, runtime: Path) -> Path:
+        return runtime / "node_modules" / ".bin" / "pnpm"
+
+    def _validated_pnpm_command(
+        self, action: InstallAction, context: ExecutionContext
+    ) -> tuple[Path, tuple[str, ...]] | None:
+        pnpm = _validated_pnpm_entrypoint(action, context)
+        if pnpm is None:
+            return None
+        node, entrypoint = pnpm
+        return node, (str(entrypoint),)
+
+    def _inspect_tool_for_action(
+        self,
+        check_id: str,
+        tool: str | None,
+        executable: Path | None,
+        context: ExecutionContext,
+    ) -> CheckResult:
+        return _inspect_tool(check_id, tool, executable, context)
+
     def _install_pnpm(
         self,
         action: InstallAction,
@@ -1410,15 +1479,8 @@ class MacOSInstallerAdapter(InstallerAdapter):
             return _result(action, False, "installer.node_required")
         pin = action.description_params.get("required_version", "")
         match = re.fullmatch(r"==(\d+\.\d+\.\d+)", pin)
-        npm = context.node_path.parent / "npm"
-        node_prefix = context.node_path.resolve(strict=True).parent.parent
-        if (
-            match is None
-            or pin != _pnpm_requirement(context.repo_root)
-            or not _is_pnpm_javascript_entrypoint(npm)
-            or not os.access(npm, os.R_OK)
-            or not _path_is_within(npm.resolve(strict=True), node_prefix)
-        ):
+        npm = self._resolve_npm_cli(context.node_path)
+        if match is None or pin != _pnpm_requirement(context.repo_root) or npm is None:
             return _result(action, False, "installer.pnpm_requirement_invalid")
         runtime = context.repo_root / ".setup" / "runtimes" / "pnpm"
         if not _secure_runtime_directory(context.repo_root, runtime):
@@ -1505,12 +1567,12 @@ class MacOSInstallerAdapter(InstallerAdapter):
                 except (TypeError, ValueError):
                     pass
             return failed
-        executable = runtime / "node_modules" / ".bin" / "pnpm"
+        executable = self._pnpm_installed_executable(runtime)
         if not _secure_runtime_executable(
             root=context.repo_root, runtime=runtime, executable=executable
         ):
             return _result(action, False, "installer.runtime_path_unsafe")
-        check = _inspect_tool("tool.pnpm", "pnpm", executable, context)
+        check = self._inspect_tool_for_action("tool.pnpm", "pnpm", executable, context)
         if check.status != Status.PASS:
             return _result(action, False, "installer.post_install_validation_failed")
         return _result(
@@ -1526,13 +1588,13 @@ class MacOSInstallerAdapter(InstallerAdapter):
         cancellation: CancellationToken,
         on_progress: ProgressCallback | None,
     ) -> ActionResult:
-        pnpm = _validated_pnpm_entrypoint(action, context)
+        pnpm = self._validated_pnpm_command(action, context)
         if pnpm is None:
             return _result(action, False, "installer.frontend_tools_invalid")
-        node, entrypoint = pnpm
+        command_executable, prefix_args = pnpm
         outcome = self._runner.run(
-            node,
-            (str(entrypoint), "install", "--frozen-lockfile"),
+            command_executable,
+            (*prefix_args, "install", "--frozen-lockfile"),
             context,
             cwd=context.repo_root,
             cancellation=cancellation,
@@ -1657,13 +1719,13 @@ class MacOSInstallerAdapter(InstallerAdapter):
         if not safe_path:
             return _result(action, False, "installer.widget_bundle_invalid")
         if action.action_type == ActionType.BUILD:
-            pnpm = _validated_pnpm_entrypoint(action, context)
+            pnpm = self._validated_pnpm_command(action, context)
             if pnpm is None:
                 return _result(action, False, "installer.frontend_tools_invalid")
-            node, entrypoint = pnpm
+            command_executable, prefix_args = pnpm
             outcome = self._runner.run(
-                node,
-                (str(entrypoint), "--filter", "@embaid/widget", "build"),
+                command_executable,
+                (*prefix_args, "--filter", "@embaid/widget", "build"),
                 context,
                 cwd=context.repo_root,
                 cancellation=cancellation,
@@ -1819,7 +1881,8 @@ def _widget_artifact_state(
         return False, None
     for directory in (root / "apps", root / "apps" / "widget"):
         try:
-            if not stat.S_ISDIR(directory.lstat().st_mode):
+            dir_info = directory.lstat()
+            if not stat.S_ISDIR(dir_info.st_mode) or _is_reparse_point(dir_info):
                 return False, None
         except OSError:
             return False, None
@@ -1830,7 +1893,7 @@ def _widget_artifact_state(
         return True, None
     except OSError:
         return False, None
-    if not stat.S_ISDIR(dist_info.st_mode):
+    if not stat.S_ISDIR(dist_info.st_mode) or _is_reparse_point(dist_info):
         return False, None
     try:
         artifact_info = artifact.lstat()
@@ -1838,7 +1901,7 @@ def _widget_artifact_state(
         return True, None
     except OSError:
         return False, None
-    if not stat.S_ISREG(artifact_info.st_mode):
+    if not stat.S_ISREG(artifact_info.st_mode) or _is_reparse_point(artifact_info):
         return False, None
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -2097,7 +2160,8 @@ def _find_brew(context: ExecutionContext) -> Path | None:
 
 
 def _find_executable(name: str, context: ExecutionContext) -> Path | None:
-    path = context.subprocess_environment().get("PATH", "")
+    env = context.subprocess_environment()
+    path = next((v for k, v in env.items() if k.lower() == "path"), "")
     found = shutil.which(name, path=path)
     return Path(os.path.abspath(found)) if found else None
 
@@ -2554,9 +2618,25 @@ class _NpmConfigCreationCancelled(KeyboardInterrupt):
         self.cleanup_failed = cleanup_failed
 
 
+def _is_reparse_point(info: os.stat_result) -> bool:
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if os.name == "nt":
+        attrs = getattr(info, "st_file_attributes", 0)
+        if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            return True
+    return False
+
+
 def _create_npm_config_files() -> _OwnedNpmConfigFiles | None:
     """Create two empty, private npm configs in a uniquely owned temp folder."""
-    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "geteuid"):
+    os_name = getattr(os, "name", None)
+    is_posix = os_name != "nt"
+    if is_posix and (
+        not hasattr(os, "O_NOFOLLOW")
+        or not hasattr(os, "geteuid")
+        or not hasattr(os, "fchmod")
+    ):
         return None
     parent: Path | None = None
     directory: Path | None = None
@@ -2573,8 +2653,9 @@ def _create_npm_config_files() -> _OwnedNpmConfigFiles | None:
         directory_identity = (dir_stat.st_dev, dir_stat.st_ino)
         if (
             not stat.S_ISDIR(dir_stat.st_mode)
-            or dir_stat.st_uid != os.geteuid()
-            or stat.S_IMODE(dir_stat.st_mode) != 0o700
+            or _is_reparse_point(dir_stat)
+            or (is_posix and dir_stat.st_uid != os.geteuid())
+            or (is_posix and stat.S_IMODE(dir_stat.st_mode) != 0o700)
             or directory.resolve(strict=True).parent != parent
         ):
             if not _cleanup_owned_npm_config_files(
@@ -2584,25 +2665,26 @@ def _create_npm_config_files() -> _OwnedNpmConfigFiles | None:
             return None
 
         paths = (directory / "user.npmrc", directory / "global.npmrc")
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        if is_posix:
+            open_flags |= os.O_NOFOLLOW
         for path in paths:
-            descriptor = os.open(
-                path,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                0o600,
-            )
+            descriptor = os.open(path, open_flags, 0o600)
             try:
                 initial = os.fstat(descriptor)
                 identity = (initial.st_dev, initial.st_ino)
                 created_files.append((path, identity))
-                os.fchmod(descriptor, 0o600)
+                if is_posix:
+                    os.fchmod(descriptor, 0o600)
                 checked = os.fstat(descriptor)
                 path_stat = path.lstat()
                 if (
                     not stat.S_ISREG(checked.st_mode)
-                    or checked.st_uid != os.geteuid()
+                    or _is_reparse_point(path_stat)
+                    or (is_posix and checked.st_uid != os.geteuid())
                     or checked.st_nlink != 1
                     or checked.st_size != 0
-                    or stat.S_IMODE(checked.st_mode) != 0o600
+                    or (is_posix and stat.S_IMODE(checked.st_mode) != 0o600)
                     or (path_stat.st_dev, path_stat.st_ino) != identity
                     or not stat.S_ISREG(path_stat.st_mode)
                     or path.resolve(strict=True).parent
@@ -2668,14 +2750,16 @@ def _cleanup_owned_npm_config_files(
     file_identities: tuple[tuple[Path, tuple[int, int]], ...],
 ) -> bool:
     """Unlink only verified files and directory created by this invocation."""
+    is_posix = os.name == "posix"
     try:
         parent = parent.resolve(strict=True)
         directory_stat = directory.lstat()
         if (
             (directory_stat.st_dev, directory_stat.st_ino) != directory_identity
             or not stat.S_ISDIR(directory_stat.st_mode)
-            or directory_stat.st_uid != os.geteuid()
-            or stat.S_IMODE(directory_stat.st_mode) != 0o700
+            or _is_reparse_point(directory_stat)
+            or (is_posix and directory_stat.st_uid != os.geteuid())
+            or (is_posix and stat.S_IMODE(directory_stat.st_mode) != 0o700)
             or directory.resolve(strict=True).parent != parent
         ):
             return False
@@ -2689,7 +2773,8 @@ def _cleanup_owned_npm_config_files(
             if (
                 (info.st_dev, info.st_ino) != identity
                 or not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.geteuid()
+                or _is_reparse_point(info)
+                or (is_posix and info.st_uid != os.geteuid())
                 or info.st_nlink != 1
                 or path.resolve(strict=True).parent != directory.resolve(strict=True)
             ):

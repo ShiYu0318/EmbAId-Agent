@@ -2513,7 +2513,7 @@ class OutputAndExitTests(unittest.TestCase):
                     [sys.executable, "-B", "-m", "setup_cli.doctor", *extra_args],
                     env=env,
                     capture_output=True,
-                    timeout=15,
+                    timeout=30,
                     check=False,
                 )
                 self.assertIn(result.returncode, (0, 1, 2, 3))
@@ -2537,7 +2537,7 @@ class OutputAndExitTests(unittest.TestCase):
                     [sys.executable, "-B", "-m", "setup_cli.doctor", *extra_args],
                     env=env,
                     capture_output=True,
-                    timeout=15,
+                    timeout=30,
                     check=False,
                 )
                 self.assertIn(result.returncode, (0, 1, 2, 3))

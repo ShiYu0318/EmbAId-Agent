@@ -42,6 +42,10 @@ from setup_cli.platforms.linux import (
     LinuxPlatformAdapter,
     is_supported_linux_platform,
 )
+from setup_cli.platforms.windows import (
+    WindowsPlatformAdapter,
+    is_supported_windows_platform,
+)
 
 _MUTATING_TYPES = frozenset(
     {
@@ -529,6 +533,12 @@ def _target_platform_matches(
             "linux/x86_64",
             "linux/amd64",
         }
+    if operating_system == "Windows":
+        return target in {
+            f"windows/{architecture}",
+            "windows/amd64",
+            "windows/x86_64",
+        }
     return False
 
 
@@ -547,6 +557,15 @@ def _runtime_platform_info() -> dict[str, str | bool]:
         actual["operating_system"] = system
         actual["architecture"] = machine
         actual["supported"] = is_supported_linux_platform(
+            {**actual, "supported": True}
+        )
+        return actual
+    if system == "Windows":
+        details, _ = WindowsPlatformAdapter().identify()
+        actual = dict(details)
+        actual["operating_system"] = system
+        actual["architecture"] = machine
+        actual["supported"] = is_supported_windows_platform(
             {**actual, "supported": True}
         )
         return actual

@@ -1,9 +1,29 @@
+import os
 import platform
+from collections.abc import Mapping
 
 from setup_cli.core.models import CheckResult, Status
 
 SUPPORTED_WINDOWS_RELEASES = frozenset({"10", "11"})
 SUPPORTED_WINDOWS_ARCHITECTURES = frozenset({"amd64", "x86_64"})
+
+
+def is_supported_windows_platform(platform_info: Mapping[str, str | bool]) -> bool:
+    """Return whether platform metadata matches the supported native Windows profile."""
+    if (
+        platform_info.get("supported") is not True
+        or platform_info.get("operating_system") != "Windows"
+        or platform_info.get("wsl") is True
+    ):
+        return False
+    release = str(platform_info.get("os_release", "")).strip()
+    arch = str(platform_info.get("architecture", "")).strip().lower()
+    python_arch = str(platform_info.get("python_architecture", "64bit")).strip()
+    return (
+        release in SUPPORTED_WINDOWS_RELEASES
+        and arch in SUPPORTED_WINDOWS_ARCHITECTURES
+        and python_arch == "64bit"
+    )
 
 
 class WindowsPlatformAdapter:
@@ -17,8 +37,10 @@ class WindowsPlatformAdapter:
         version = platform.version()
         machine = platform.machine().lower()
         python_architecture = platform.architecture()[0]
+        wsl = bool(os.environ.get("WSL_DISTRO_NAME") or os.environ.get("WSL_INTEROP"))
         is_supported = (
             system == "Windows"
+            and not wsl
             and release in SUPPORTED_WINDOWS_RELEASES
             and machine in SUPPORTED_WINDOWS_ARCHITECTURES
             and python_architecture == "64bit"

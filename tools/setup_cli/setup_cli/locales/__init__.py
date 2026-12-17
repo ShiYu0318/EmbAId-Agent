@@ -300,8 +300,8 @@ CATALOG = {
         "診斷檢查發生錯誤，相關變更已阻止。",
     ),
     "planner.platform.unsupported": (
-        "This installer supports macOS Apple Silicon and native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64) only.",
-        "此安裝規劃器僅支援 macOS Apple Silicon 與原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）。",
+        "This installer supports macOS Apple Silicon, native Windows 10/11 (64-bit x64), and native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64) only.",
+        "此安裝規劃器僅支援 macOS Apple Silicon、原生 Windows 10/11（64 位元 x64）與原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）。",
     ),
     "planner.requirements.unavailable": (
         "Repository version requirements could not be read.",
@@ -336,8 +336,8 @@ CATALOG = {
         "缺少相容 Node.js，無法選定 pnpm 執行環境。",
     ),
     "planner.api_python.uv_required": (
-        "Preparing managed API Python on Linux requires uv to be available or selected.",
-        "在 Linux 上準備管理版 API Python 需要先具備或選擇安裝 uv。",
+        "Preparing managed API Python requires uv to be available or selected.",
+        "準備管理版 API Python 需要先具備或選擇安裝 uv。",
     ),
     "planner.frontend.unverified": (
         "Frontend dependencies remain unverified.",
@@ -986,6 +986,7 @@ WIZARD_MESSAGES = {
         "wizard.secret_replace": "JWT Secret: replace only after individual authorization",
         "wizard.homebrew_warning": "Homebrew installation may change shared Homebrew dependencies.",
         "wizard.linux_runtime_note": "Linux tool installations are stored inside this repository's .setup directory without sudo or system-package changes.",
+        "wizard.windows_runtime_note": "Windows tool installations are stored inside this repository's .setup directory without administrator elevation or system PATH changes.",
         "wizard.index_warning": "Changing an embedding model or dimension may affect existing indexes; no index is modified.",
         "wizard.next_steps": "Review the listed failed or incomplete actions, then run the wizard again to create a fresh plan and approvals.",
     },
@@ -1218,6 +1219,7 @@ WIZARD_MESSAGES = {
         "wizard.secret_replace": "JWT Secret：僅於個別授權後替換",
         "wizard.homebrew_warning": "Homebrew 安裝可能變更共用的 Homebrew 相依套件。",
         "wizard.linux_runtime_note": "Linux 工具安裝會存放於本 Repository 的 .setup 目錄，不使用 sudo 也不修改系統套件或系統 Python。",
+        "wizard.windows_runtime_note": "Windows 工具安裝會存放於本 Repository 的 .setup 目錄，不提升系統管理員權限，也不修改系統 PATH 或登錄檔。",
         "wizard.index_warning": "變更嵌入模型或維度可能影響既有索引；本流程不會修改索引。",
         "wizard.next_steps": "請檢視失敗或未完成操作，再重新執行精靈以建立新計畫及授權。",
     },

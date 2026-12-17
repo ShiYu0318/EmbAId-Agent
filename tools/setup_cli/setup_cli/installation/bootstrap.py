@@ -39,9 +39,14 @@ def cli_bootstrap_ready(
             actual_candidate.parent.resolve(strict=True) / actual_candidate.name
         )
         expected_identity = expected_prefix.lstat()
+        is_reparse = os.name == "nt" and bool(
+            getattr(expected_identity, "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        )
         version = python_version or sys.version_info[:3]
         if (
             not stat.S_ISDIR(expected_identity.st_mode)
+            or is_reparse
             or actual_prefix != expected_prefix
             or version < (3, 13)
         ):

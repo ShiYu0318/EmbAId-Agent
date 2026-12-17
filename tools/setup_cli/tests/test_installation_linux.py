@@ -442,14 +442,14 @@ class LinuxPlatformSupportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _make_repo(root)
-            windows_platform = {
+            unsupported_platform = {
                 "operating_system": "Windows",
-                "os_release": "11",
+                "os_release": "2022Server",
                 "architecture": "amd64",
                 "python_architecture": "64bit",
                 "supported": True,
             }
-            report = _linux_doctor_report(windows_platform)
+            report = _linux_doctor_report(unsupported_platform)
             result = plan_installation(
                 report,
                 root,
@@ -507,11 +507,11 @@ class LinuxPlatformSupportTests(unittest.TestCase):
 
             with patch(
                 "setup_cli.installation.factory.platform.system",
-                return_value="Windows",
+                return_value="FreeBSD",
             ):
                 unsupported = default_installer_adapter()
                 self.assertIsInstance(unsupported, UnsupportedInstallerAdapter)
-                self.assertFalse(unsupported.supports({"operating_system": "Windows"}))
+                self.assertFalse(unsupported.supports({"operating_system": "FreeBSD"}))
 
 
 class LinuxPlannerTests(unittest.TestCase):
@@ -657,6 +657,7 @@ class LinuxInstallerAdapterTests(unittest.TestCase):
         self.assertFalse(adapter.supports_action(brew_install))
         self.assertFalse(adapter.supports_action(brew_reuse))
 
+    @unittest.skipUnless(os.name == "posix", "Linux uv installation requires POSIX executable modes")
     def test_uv_install_verifies_checksum_extracts_and_cleans_staging(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

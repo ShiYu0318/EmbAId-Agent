@@ -7,6 +7,7 @@ This module does not prompt, mutate process state, or execute commands.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import os
 import re
@@ -414,6 +415,37 @@ def _safe_update_mode(snapshot: _Snapshot) -> int:
     if snapshot.identity is None:
         return 0o600
     return snapshot.identity[4] & 0o600
+
+
+def _is_reparse_or_symlink(info: os.stat_result) -> bool:
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if os.name == "nt":
+        attrs = getattr(info, "st_file_attributes", 0)
+        if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            return True
+    return False
+
+
+def _decode_env_bytes(raw: bytes) -> str:
+    """Decode UTF-8 dotenv bytes, stripping an optional UTF-8 BOM."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw[3:].decode("utf-8")
+    return raw.decode("utf-8")
+
+
+def _windows_move_if_absent(source: str, destination: Path) -> None:
+    """Atomically move ``source`` to ``destination`` on Windows only if absent."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.MoveFileExW.argtypes = [
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+    ]
+    kernel32.MoveFileExW.restype = ctypes.c_int
+    if not kernel32.MoveFileExW(source, os.fspath(destination), 0):
+        error = ctypes.get_last_error()
+        raise ctypes.WinError(error)
 
 
 class ConfigurationManager:
@@ -1111,10 +1143,13 @@ class ConfigurationManager:
                 return ConfigurationWriteResult(False, "config.interpolation_conflict")
             parent = snapshot.path.parent
             fd, temp_name = tempfile.mkstemp(prefix=".env.setup-", dir=parent)
-            if not hasattr(os, "fchmod"):
+            if os.name == "posix":
+                if not hasattr(os, "fchmod"):
+                    return ConfigurationWriteResult(False, "config.platform_unsupported")
+                mode = 0o600 if not snapshot.exists else _safe_update_mode(snapshot)
+                os.fchmod(fd, mode)
+            elif os.name != "nt":
                 return ConfigurationWriteResult(False, "config.platform_unsupported")
-            mode = 0o600 if not snapshot.exists else _safe_update_mode(snapshot)
-            os.fchmod(fd, mode)
             with os.fdopen(fd, "wb") as stream:
                 fd = None
                 stream.write(candidate)
@@ -1122,7 +1157,7 @@ class ConfigurationManager:
                 os.fsync(stream.fileno())
             try:
                 candidate_values = _parse_and_validate(
-                    candidate.decode("utf-8"), self._environ
+                    _decode_env_bytes(candidate), self._environ
                 )
             except (UnicodeError, ValueError):
                 return ConfigurationWriteResult(
@@ -1137,6 +1172,9 @@ class ConfigurationManager:
             try:
                 if snapshot.exists:
                     os.replace(temp_name, snapshot.path)
+                    temp_name = None
+                elif os.name == "nt":
+                    _windows_move_if_absent(temp_name, snapshot.path)
                     temp_name = None
                 else:
                     # link() is an atomic create-if-absent operation on the same
@@ -1157,7 +1195,9 @@ class ConfigurationManager:
                 if written_snapshot is None or not written_snapshot.exists:
                     raise OSError("written configuration is not a safe file")
                 values = _api_effective_values(
-                    parse_env_text(written_snapshot.raw.decode("utf-8"), self._environ)
+                    parse_env_text(
+                        _decode_env_bytes(written_snapshot.raw), self._environ
+                    )
                 )
                 facts, state = _safe_facts_and_state(values, True)
             except (OSError, UnicodeError, ValueError):
@@ -1196,9 +1236,13 @@ class ConfigurationManager:
             if not self._repository_identity_matches():
                 return None
             api_dir_info = api_dir.lstat()
+            apps_dir_info = api_dir.parent.lstat()
             if (
                 any(item.is_symlink() for item in (api_dir, api_dir.parent))
+                or _is_reparse_or_symlink(api_dir_info)
+                or _is_reparse_or_symlink(apps_dir_info)
                 or not stat.S_ISDIR(api_dir_info.st_mode)
+                or not stat.S_ISDIR(apps_dir_info.st_mode)
                 or (
                     hasattr(os, "geteuid")
                     and api_dir_info.st_uid != os.geteuid()
@@ -1216,6 +1260,7 @@ class ConfigurationManager:
             )
         if (
             not stat.S_ISREG(info.st_mode)
+            or _is_reparse_or_symlink(info)
             or info.st_nlink != 1
             or (hasattr(os, "geteuid") and info.st_uid != os.geteuid())
         ):
@@ -1240,7 +1285,7 @@ class ConfigurationManager:
         after = path.lstat()
         if after.st_nlink != 1 or _parse_identity(info) != _parse_identity(after):
             raise OSError("configuration changed while being inspected")
-        text = raw.decode("utf-8")
+        text = _decode_env_bytes(raw)
         records = _dotenv_records(text)
         if any(record[0] in _CONFIG_KEYS and "${" in record[3] for record in records):
             raise ValueError("managed setting interpolation is not safe to expose")
@@ -1277,6 +1322,7 @@ class ConfigurationManager:
                 info = directory.lstat()
             if (
                 not stat.S_ISDIR(info.st_mode)
+                or _is_reparse_or_symlink(info)
                 or (os.name == "posix" and stat.S_IMODE(info.st_mode) != 0o700)
                 or (hasattr(os, "geteuid") and info.st_uid != os.geteuid())
             ):
@@ -1306,6 +1352,7 @@ class ConfigurationManager:
                 if (
                     not stat.S_ISDIR(directory_info.st_mode)
                     or directory.is_symlink()
+                    or _is_reparse_or_symlink(directory_info)
                     or (
                         os.name == "posix"
                         and stat.S_IMODE(directory_info.st_mode) != 0o700
@@ -1315,8 +1362,9 @@ class ConfigurationManager:
             info = receipt.path.lstat()
             if (
                 not stat.S_ISREG(info.st_mode)
+                or _is_reparse_or_symlink(info)
                 or info.st_nlink != 1
-                or stat.S_IMODE(info.st_mode) != 0o600
+                or (os.name == "posix" and stat.S_IMODE(info.st_mode) != 0o600)
                 or _parse_identity(info) != receipt.backup_identity
             ):
                 return False
@@ -1361,7 +1409,7 @@ def _profile_configuration_sources(
         "OLLAMA_BASE_URL",
     }
     try:
-        file_values = parse_env_text(raw.decode("utf-8"), {})
+        file_values = parse_env_text(_decode_env_bytes(raw), {})
     except (UnicodeError, ValueError):
         return ("unknown",)
     environment_keys = {key.upper() for key in environment}
@@ -1592,7 +1640,9 @@ def _find_closing_quote(value: str, quote: str) -> int | None:
 
 
 def _apply_known_fields(raw: bytes, updates: Mapping[str, str]) -> bytes:
-    text = raw.decode("utf-8") if raw else ""
+    has_bom = raw.startswith(b"\xef\xbb\xbf")
+    text = _decode_env_bytes(raw) if raw else ""
+    newline = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines(keepends=True)
     records = _dotenv_records(text)
     pattern = re.compile(
@@ -1616,17 +1666,18 @@ def _apply_known_fields(raw: bytes, updates: Mapping[str, str]) -> bytes:
     for key, value in updates.items():
         if key not in seen:
             if lines and not lines[-1].endswith(("\n", "\r")):
-                lines[-1] += "\n"
-            lines.append(f"{key}={_quote(value)}\n")
-    return "".join(lines).encode("utf-8")
+                lines[-1] += newline
+            lines.append(f"{key}={_quote(value)}{newline}")
+    encoded = "".join(lines).encode("utf-8")
+    return (b"\xef\xbb\xbf" + encoded) if has_bom else encoded
 
 
 def _unmanaged_values_unchanged(
     original: bytes, candidate: bytes, environ: Mapping[str, str]
 ) -> bool:
     try:
-        before = parse_env_text(original.decode("utf-8"), environ)
-        after = parse_env_text(candidate.decode("utf-8"), environ)
+        before = parse_env_text(_decode_env_bytes(original), environ)
+        after = parse_env_text(_decode_env_bytes(candidate), environ)
     except (UnicodeError, ValueError):
         return False
     keys = (before.keys() | after.keys()) - set(_CONFIG_KEYS)

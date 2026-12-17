@@ -330,6 +330,8 @@ class ConfigurationManagerTests(unittest.TestCase):
             real_os = os
 
             class NoFchmod:
+                name = "posix"
+
                 def __getattr__(self, name):
                     if name == "fchmod":
                         raise AttributeError(name)

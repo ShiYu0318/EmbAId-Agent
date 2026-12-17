@@ -64,6 +64,8 @@ def parse_env_text(
 ) -> dict[str, str]:
     """Parse dotenv text with the Doctor's supported semantics and env precedence."""
     process_env = os.environ if process_env is None else process_env
+    if text.startswith("\ufeff"):
+        text = text[1:]
     lines = text.splitlines()
     if not text:
         file_values: dict[str, str] = {}
@@ -162,7 +164,7 @@ def _tool(
         if executable
         else command
     )
-    options = {"timeout": 3}
+    options = {"timeout": 6 if os.name == "nt" else 3}
     if cwd is not None:
         options["cwd"] = cwd
     if environment is not None:
@@ -458,15 +460,19 @@ try:
     )
     home = pathlib.Path(home_value)
     norm = lambda path: os.path.normcase(os.path.abspath(os.fspath(path)))
+    def is_within(path, parent):
+        try:
+            return os.path.commonpath((norm(path), norm(parent))) == norm(parent)
+        except ValueError:
+            # On Windows, paths on different drives have no common path and
+            # cannot be descendants of one another.
+            return False
     reported = pathlib.Path(sys.executable)
     resolved_venv = venv.resolve(strict=True)
     reported_prefix = pathlib.Path(sys.prefix).resolve(strict=True)
     base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
     reported_identity_path = reported.parent.resolve(strict=True) / reported.name
-    within = (
-        os.path.commonpath((norm(reported_identity_path), norm(resolved_venv)))
-        == norm(resolved_venv)
-    )
+    within = is_within(reported_identity_path, resolved_venv)
     # Python 3.13 applies venv prefixes in site initialization; with -S the
     # prefix intentionally remains the base prefix. In that isolated mode,
     # the selected executable's verified in-venv entry is the prefix evidence.
@@ -496,12 +502,10 @@ try:
         reported_matches
         and within
         and prefix_matches
-        and os.path.commonpath((norm(base_prefix), norm(resolved_venv)))
-        != norm(resolved_venv)
+        and not is_within(base_prefix, resolved_venv)
         and base is not None
         and base.is_file()
-        and os.path.commonpath((norm(base_resolved), norm(resolved_venv)))
-        != norm(resolved_venv)
+        and not is_within(base_resolved, resolved_venv)
         and home.is_dir()
         and (
             os.path.samefile(home, base.parent) or framework_home_matches
@@ -517,7 +521,7 @@ _API_VENV_IDENTITY_CODE = _API_VENV_IDENTITY_CODE.replace(
 )
 
 _BASE_PYTHON_IDENTITY_CODE = """
-import os, pathlib, platform, sys
+import os, pathlib, platform, sys, sysconfig
 expected = pathlib.Path(sys.argv[1]).resolve(strict=True)
 reported = pathlib.Path(sys.executable).resolve(strict=True)
 prefix = pathlib.Path(sys.prefix).resolve(strict=True)
@@ -541,6 +545,11 @@ is_supported_arch = (
         and platform.architecture()[0] == "64bit"
     )
     if sys.platform == "linux"
+    else (
+        sysconfig.get_platform().lower() == "win-amd64"
+        and platform.architecture()[0] == "64bit"
+    )
+    if sys.platform == "win32"
     else True
 )
 valid = (
@@ -858,7 +867,7 @@ def _frontend_dependencies(
         ]
     )
     command = [str(node_path) if node_path else "node", "-e", script, payload]
-    options = {"timeout": 5, "cwd": root}
+    options = {"timeout": 10 if os.name == "nt" else 5, "cwd": root}
     if environment is not None:
         options["env"] = environment
     result = run_command(command, **options)
@@ -1180,7 +1189,9 @@ def _configuration_value_sources(
 ) -> tuple[str, ...]:
     """Classify effective values without returning any configuration values."""
     try:
-        dotenv_text = env_path.read_text(encoding="utf-8") if env_path.is_file() else ""
+        dotenv_text = (
+            env_path.read_text(encoding="utf-8-sig") if env_path.is_file() else ""
+        )
         dotenv_keys = set(parse_env_text(dotenv_text, {}))
     except (OSError, UnicodeError, ValueError):
         return ("unknown",)
@@ -1439,8 +1450,22 @@ def run_diagnostics(
     py_min_match = re.search(r'requires-python\s*=\s*">=([0-9.]+)"', pyproject)
     python_min = py_min_match.group(1) if py_min_match else None
     operating_system = platform_info.get("operating_system")
+    selected_pnpm = selected_tools.get("pnpm")
+    pnpm_needs_node = local_pnpm_selected
+    if (
+        not pnpm_needs_node
+        and selected_pnpm is not None
+        and selected_pnpm.suffix.casefold() in {".js", ".cjs", ".mjs"}
+    ):
+        try:
+            from setup_cli.installation.context import is_pnpm_javascript_entrypoint
+
+            if is_pnpm_javascript_entrypoint(selected_pnpm):
+                pnpm_needs_node = True
+        except (OSError, ValueError):
+            local_pnpm_error = True
     pnpm_node = selected_tools.get("node")
-    if pnpm_node is None and local_pnpm_selected:
+    if pnpm_node is None and pnpm_needs_node:
         path_value = (
             next(
                 (value for key, value in environment.items() if key.lower() == "path"),
@@ -1457,7 +1482,7 @@ def run_diagnostics(
         try:
             from setup_cli.installation.context import is_pnpm_javascript_entrypoint
 
-            if not is_pnpm_javascript_entrypoint(selected_tools.get("pnpm")):
+            if not is_pnpm_javascript_entrypoint(selected_pnpm):
                 local_pnpm_error = True
         except (OSError, ValueError):
             local_pnpm_error = True
@@ -1480,8 +1505,8 @@ def run_diagnostics(
             exact=True,
             cwd=root,
             environment=environment,
-            executable=selected_tools.get("pnpm"),
-            node_executable=pnpm_node if local_pnpm_selected else None,
+            executable=selected_pnpm,
+            node_executable=pnpm_node if pnpm_needs_node else None,
         )
     )
     homebrew_check = (

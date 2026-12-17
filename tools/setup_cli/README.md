@@ -25,7 +25,7 @@ profile requires an adapter under `setup_cli/platforms/` and an update to
 
 Environment Doctor and Setup Wizard have distinct support scopes:
 - **Environment Doctor** supports macOS Apple Silicon, native Windows 10/11 (64-bit x64), and native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64).
-- **Bootstrap & Setup Wizard** support **macOS Apple Silicon** (`MacOSInstallerAdapter`) and **native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64, non-WSL)** (`LinuxInstallerAdapter`), selected through `setup_cli.installation.factory.default_installer_adapter`. Windows remains Doctor-only and is blocked by the Planner, Executor, and `UnsupportedInstallerAdapter`.
+- **Bootstrap & Setup Wizard** support **macOS Apple Silicon** (`MacOSInstallerAdapter`), **native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64, non-WSL)** (`LinuxInstallerAdapter`), and **native Windows 10/11 (64-bit x64, non-WSL)** (`WindowsInstallerAdapter`), selected through `setup_cli.installation.factory.default_installer_adapter`. Other platforms—including WSL, Windows Server, Windows on ARM (`arm64`), 32-bit Windows/Python, unsupported Linux distributions/architectures, and macOS Intel—are blocked by the Planner, Executor, and `UnsupportedInstallerAdapter`.
 
 On Windows and Linux, `tool.homebrew` is preserved as part of the 17 stable diagnostic check IDs and
 is reported as `SKIPPED` (`required: false`) rather than `WARNING`, so it does not affect the exit
@@ -480,9 +480,17 @@ unsupported.
 Run the interactive Wizard from the prepared CLI environment:
 
 ```sh
+# macOS / Linux
 tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard
 tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard --lang zh-TW --mode custom
 tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard --mode quick --dry-run
+```
+
+```powershell
+# Windows (PowerShell)
+tools\setup_cli\.venv\Scripts\python.exe -X utf8 -B -m setup_cli.wizard
+tools\setup_cli\.venv\Scripts\python.exe -X utf8 -B -m setup_cli.wizard --lang zh-TW --mode custom
+tools\setup_cli\.venv\Scripts\python.exe -X utf8 -B -m setup_cli.wizard --mode quick --dry-run
 ```
 
 The CLI also accepts `--lang en`, `--mode quick|custom`, `--verbose`, `--root PATH`, and `--help`.
@@ -573,24 +581,98 @@ Widget build verification while isolating all Linux-specific behavior:
 GPU driver installation, permanent `systemd` service setup, WSL, containers, ARM64 Linux, and
 other Linux distributions are outside the initial Linux Setup Wizard scope.
 
+### Windows installer adapter
+
+`setup_cli.installation.windows.WindowsInstallerAdapter` implements `InstallerAdapter` for native
+Windows 10 / Windows 11 (`AMD64` / `x86_64`, 64-bit Python, excluding WSL, Windows Server, and
+Windows on ARM), matching the Windows Environment Doctor profile. It reuses the shared
+`ExecutionContext`, Planner, Executor, `ConfigurationManager`, `OllamaHTTPClient`, npm-isolated
+`pnpm` installer, dependency sync, and Widget build verification while isolating Windows-specific
+behavior:
+
+- **No Homebrew, no UAC elevation, no `winget` dependency**: `tool.homebrew` is skipped
+  (`homebrew.skip`), `homebrew.*` actions are rejected, and Setup never invokes UAC elevation,
+  system installers, registry edits, or global `PATH` changes. Environments without `winget` work
+  without modification.
+- **Repository-local, user-owned runtimes under `.setup/`**:
+  - `uv`: reuses compatible `PATH` or `.setup/bootstrap-uv/uv.exe` / `.setup/runtimes/uv/uv.exe`;
+    when missing, downloads the pinned official Astral `uv-x86_64-pc-windows-msvc.zip` release over
+    HTTPS (`curl.exe -q` with curlrc disabled), verifies SHA-256 and safe ZIP member paths (rejecting
+    traversal, drive letters, reserved device names, symlinks, duplicates, and zip bombs), and
+    publishes into `.setup/runtimes/uv/`.
+  - `api_python`: reuses `apps/api/.venv/Scripts/python.exe` or a compatible 64-bit Python >= 3.13
+    (skipping Microsoft Store App Execution Alias stubs and supporting the Windows Python Launcher
+    `py`); when missing or incompatible, installs a managed CPython into `.setup/python/` via
+    verified `uv python install`. `api.sync` validates `apps/api/.venv` (`Scripts\python.exe` and
+    `Lib\site-packages`), handles cross-drive repository/base-Python paths, and rejects NTFS
+    reparse points/symlinks and mixed POSIX (`bin/`) + Windows (`Scripts/`) venv layouts.
+  - `node`: reuses compatible `PATH` or `.setup/runtimes/node/node.exe`; when missing, downloads the
+    pinned official Node.js Windows x64 `.zip` release matching `.nvmrc` (`22` or `20`), verifies
+    SHA-256 and archive structure, and publishes into `.setup/runtimes/node/`.
+  - `pnpm`: resolves npm's JavaScript entrypoint (`node_modules/npm/bin/npm-cli.js`) under the
+    selected Node.js prefix and installs the exact `packageManager` pin into `.setup/runtimes/pnpm/`
+    with isolated temporary npm configs. Reuse resolves `.cjs` entrypoints, `.cmd` wrappers pointing
+    to sibling JS files, or standalone `pnpm.exe` after exact-version verification.
+  - `ollama`: reuses `PATH` or `.setup/runtimes/ollama/ollama.exe`; when missing, downloads the
+    pinned official `ollama-windows-amd64.zip` release, verifies SHA-256 and archive members, and
+    publishes into `.setup/runtimes/ollama/`.
+- **Windows process, Job Object, and Ollama lifecycle**: `InstallationCommandRunner` runs fixed
+  argument vectors with `shell=False`, `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`, bounded 64 KiB
+  threaded pipe readers, `PYTHONUTF8=1`, and a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)
+  so timeouts and cancellations clean up child process trees without POSIX PTYs or signals. Existing
+  healthy Ollama services (desktop app or user-started `ollama serve`) are reused and never stopped.
+  Temporary `ollama serve` ownership is confirmed via Win32 `iphlpapi.GetExtendedTcpTable`
+  (`TCP_TABLE_OWNER_PID_LISTENER` for IPv4 and IPv6, rejecting `0.0.0.0` and `::` wildcards), and
+  cleanup stops only the registered owned process/Job Object.
+- **Windows configuration handling**: `ConfigurationManager` preserves CRLF (`\r\n`) line endings
+  and optional UTF-8 BOM, rejects NTFS reparse points/symlinks, creates new `.env` files atomically
+  without overwriting concurrent files via Win32 `MoveFileExW` (create-if-absent), uses atomic
+  same-directory replace for existing files, and guards POSIX `chmod`/mode checks instead of
+  conflating POSIX mode bits with Windows ACLs.
+
+WSL, Windows Server, Windows on ARM (`arm64`), 32-bit Windows/Python, `winget`/MSI installers,
+permanent Windows Services, Docker, and GPU driver installation are outside the initial Windows
+Setup Wizard scope.
+
 ### Bootstrap entry point (Phase 2.8)
 
-The script is anchored to its own location, so it may be invoked by absolute path from any
-working directory. From the repository root on macOS Apple Silicon or supported Linux:
+The scripts are anchored to their own locations, so they may be invoked by absolute path from any
+working directory.
+
+On **macOS Apple Silicon** or supported **Linux**:
 
 ```sh
 bash tools/setup_cli/setup.sh --lang en --mode quick
 bash tools/setup_cli/setup.sh --lang zh-TW --mode custom --dry-run
 ```
 
-The script locates the repository from its own path and supports the Wizard language, mode,
+On **native Windows 10 / Windows 11 (64-bit x64)** (Windows PowerShell 5.1+ or PowerShell 7+):
+
+```powershell
+# Process-scoped Execution Policy only; does not change system or user policy
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup_cli\setup.ps1 --lang en --mode quick
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup_cli\setup.ps1 --lang zh-TW --mode custom --dry-run
+
+# Or with PowerShell 7+
+pwsh -NoProfile -File tools\setup_cli\setup.ps1 --lang en --mode quick --dry-run
+```
+
+`setup.ps1` does not require Bash, WSL, Git Bash, `winget`, or administrator elevation, and never
+alters system Execution Policy. It is stored as UTF-8 with BOM for Windows PowerShell 5.1
+compatibility, passes `-X utf8` to isolated Python invocations for reliable English and Traditional
+Chinese terminal output, supports repository paths containing spaces, non-ASCII characters, or
+non-system drives, discovers Python via `PATH` and Windows Python Launcher (`py`) while skipping
+Microsoft Store App Execution Alias stubs, rejects mixed POSIX/Windows `tools/setup_cli/.venv`
+directories without deleting them, and downloads only the pinned SHA-256-verified
+`uv-x86_64-pc-windows-msvc.zip` into `.setup/bootstrap-uv/` when `uv` is confirmed missing.
+
+`setup.sh` locates the repository from its own path and supports the Wizard language, mode,
 dry-run, verbose and help options. It supports **macOS Apple Silicon** and **native Debian 12/13 or
 Ubuntu 22.04/24.04 LTS (64-bit x86_64, excluding WSL)**. Platform-specific `stat` (BSD `-f` vs GNU
 `-c`), SHA-256 (`shasum` vs `sha256sum`), `tar`, PATH fallbacks, Apple CLT shim probing, and
 architecture checks are isolated by detected platform family. Help and dry-run are read-only; if
 the CLI is unprepared, dry-run prints the required preparation and exits 2 without downloading
 tools, creating `.setup` or a venv, or syncing dependencies.
-
 Bootstrap reuses verified uv and Python. If uv is confirmed missing, it offers only the pinned
 Astral release for the current platform (`uv-aarch64-apple-darwin.tar.gz` on macOS ARM64 or
 `uv-x86_64-unknown-linux-gnu.tar.gz` on Linux x86_64) and checks its SHA-256 before storing it in
@@ -709,6 +791,18 @@ start the API, Dashboard, or a permanent Ollama service. Installation Ready is n
 Keep detailed issue-by-issue review notes in a separate acceptance record rather than treating this
 README as the development issue ledger.
 
+On native Windows 11 (`10.0.26200`, `amd64`, Python 3.14.7, repository on drive `E:` with base
+Python on drive `C:`), `setup.ps1` passed PowerShell AST syntax and UTF-8 BOM checks, `--help`
+returned exit code 0, and both English and Traditional Chinese Quick dry-runs returned exit code 2
+with read-only diagnostics (`11 PASS, 3 WARNING, 0 FAIL, 3 SKIPPED, 0 ERROR`) and a valid
+Windows/amd64 plan (`homebrew.skip`, reuse of existing tools/dependencies/configuration, and
+guarded Ollama steps). All 34 Windows unit and PowerShell bootstrap integration tests passed
+(`test_installation_windows.py` and `test_bootstrap_windows.py`) with zero regressions across the
+rest of the `setup_cli` suite. A full one-pass clean-machine Windows install over live external
+network downloads and live non-sandboxed Ollama model pulling, as well as Windows CI symlink-based
+tests (which require `SeCreateSymbolicLinkPrivilege` on non-elevated Windows accounts), remain to be
+confirmed on a clean Windows 10/11 machine and GitHub Actions `windows-latest`.
+
 ## 繁體中文
 
 ### 支援範圍與執行方式
@@ -732,7 +826,7 @@ Windows on ARM（`arm64`）——皆會被辨識為不在支援範圍內。需�
 
 Environment Doctor 與 Setup Wizard 的支援範圍明確區分：
 - **Environment Doctor** 支援 macOS Apple Silicon、原生 Windows 10/11（64 位元 x64）與原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64）。
-- **Bootstrap 與 Setup Wizard** 支援 **macOS Apple Silicon**（`MacOSInstallerAdapter`）與 **原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64，排除 WSL）**（`LinuxInstallerAdapter`），透過 `setup_cli.installation.factory.default_installer_adapter` 依平台選擇。Windows 目前僅支援 Doctor，Planner、Executor 與 `UnsupportedInstallerAdapter` 會安全阻擋安裝操作。
+- **Bootstrap 與 Setup Wizard** 支援 **macOS Apple Silicon**（`MacOSInstallerAdapter`）、**原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64，排除 WSL）**（`LinuxInstallerAdapter`）與 **原生 Windows 10/11（64 位元 x64，排除 WSL）**（`WindowsInstallerAdapter`），透過 `setup_cli.installation.factory.default_installer_adapter` 依平台選擇。其餘平台——包含 WSL、Windows Server、Windows on ARM（`arm64`）、32 位元 Windows/Python、未支援的 Linux 發行版或架構與 macOS Intel——會由 Planner、Executor 與 `UnsupportedInstallerAdapter` 安全阻擋。
 
 在 Windows 與 Linux 上，`tool.homebrew` 會保留在既有的 17 個穩定 Check ID 中，並回報為
 `SKIPPED`（`required: false`）而非 `WARNING`，不影響 Exit Code。
@@ -1044,9 +1138,17 @@ Homebrew Bootstrap 尚未支援。
 請使用已準備好的 CLI 環境啟動互動精靈：
 
 ```sh
+# macOS / Linux
 tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard
 tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard --lang zh-TW --mode custom
 tools/setup_cli/.venv/bin/python -B -m setup_cli.wizard --mode quick --dry-run
+```
+
+```powershell
+# Windows (PowerShell)
+tools\setup_cli\.venv\Scripts\python.exe -X utf8 -B -m setup_cli.wizard
+tools\setup_cli\.venv\Scripts\python.exe -X utf8 -B -m setup_cli.wizard --lang zh-TW --mode custom
+tools\setup_cli\.venv\Scripts\python.exe -X utf8 -B -m setup_cli.wizard --mode quick --dry-run
 ```
 
 CLI 也接受 `--lang en`、`--mode quick|custom`、`--verbose`、`--root PATH` 與 `--help`。
@@ -1112,23 +1214,87 @@ Environment Doctor 範圍一致。它沿用共用 `ExecutionContext`、Planner�
 GPU 驅動安裝、永久 `systemd` 服務管理、WSL、容器、ARM64 Linux 及其他發行版本不列為首版 Linux
 Setup Wizard 支援範圍。
 
+### Windows 安裝 Adapter
+
+`setup_cli.installation.windows.WindowsInstallerAdapter` 實作 `InstallerAdapter`，正式支援原生
+Windows 10 / Windows 11（`AMD64` / `x86_64`、64 位元 Python，排除 WSL、Windows Server 與
+Windows on ARM），與 Windows Environment Doctor 支援範圍一致。它沿用共用 `ExecutionContext`、
+Planner、Executor、`ConfigurationManager`、`OllamaHTTPClient`、隔離 npm 設定的 `pnpm` 安裝、
+依賴同步與 Widget 建置驗證，並將 Windows 專屬邏輯隔離如下：
+
+- **不使用 Homebrew、不提升權限（UAC）、不依賴 `winget`**：`tool.homebrew` 會略過
+  （`homebrew.skip`），Adapter 會拒絕 `homebrew.*` 操作，且全程不要求系統管理員權限、不修改登錄檔
+  或全域 `PATH`，亦不假設環境具備 `winget`。
+- **Repository 本機、使用者擁有的 `.setup/` runtime**：
+  - `uv`：優先重用相容 `PATH` 或 `.setup/bootstrap-uv/uv.exe`／`.setup/runtimes/uv/uv.exe`；
+    缺少時以 HTTPS（`curl.exe -q` 停用 curlrc）下載固定版本 Astral
+    `uv-x86_64-pc-windows-msvc.zip`，驗證 SHA-256 與 ZIP 成員安全性（拒絕路徑穿越、磁碟機代號、
+    Windows 保留裝置名稱、符號連結、重複項目與 ZIP 炸彈）後發布至 `.setup/runtimes/uv/`。
+  - `api_python`：優先重用 `apps/api/.venv/Scripts/python.exe` 或相容的 64 位元 Python >= 3.13
+    （自動略過未安裝的 Microsoft Store App Execution Alias 佔位檔，並支援 Windows Python Launcher
+    `py`）；缺少或不相容時，透過已驗證的 `uv python install` 安裝受管 CPython 至 `.setup/python/`。
+    `api.sync` 驗證 `apps/api/.venv`（`Scripts\python.exe` 與 `Lib\site-packages`），安全處理
+    跨磁碟機路徑，並拒絕 NTFS reparse point／符號連結以及混用 POSIX（`bin/`）與 Windows（`Scripts/`）
+    結構的殘留虛擬環境。
+  - `node`：優先重用相容 `PATH` 或 `.setup/runtimes/node/node.exe`；缺少時下載符合 `.nvmrc`
+    （`22` 或 `20`）的固定官方 Node.js Windows x64 `.zip`，驗證 SHA-256 與壓縮檔結構後發布至
+    `.setup/runtimes/node/`。
+  - `pnpm`：在所選 Node.js prefix 下解析 npm JavaScript 入口（`node_modules/npm/bin/npm-cli.js`），
+    並以隔離暫存 npm 設定檔安裝精確 `packageManager` 版本至 `.setup/runtimes/pnpm/`。重用既有
+    pnpm 時支援 `.cjs` 入口、對應相鄰 JS 檔的 `.cmd` 包裝器與獨立 `pnpm.exe`（皆經精確版本驗證）。
+  - `ollama`：優先重用 `PATH` 或 `.setup/runtimes/ollama/ollama.exe`；缺少時下載固定官方
+    `ollama-windows-amd64.zip`，驗證 SHA-256 與壓縮檔內容後發布至 `.setup/runtimes/ollama/`。
+- **Windows 子程序、Job Object 與 Ollama 生命週期**：`InstallationCommandRunner` 使用固定參數與
+  `shell=False`、`CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`、有界 64 KiB 執行緒管線讀取、
+  `PYTHONUTF8=1` 與 Win32 Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`），在逾時或取消時
+  清理整個子程序樹，不依賴 POSIX PTY 或 UNIX signal。既有正常運作的 Ollama 服務（桌面應用程式或
+  使用者自行啟動的 `ollama serve`）會直接重用，絕不認領或停止。需要啟動暫時 `ollama serve` 時，
+  透過 Win32 `iphlpapi.GetExtendedTcpTable`（`TCP_TABLE_OWNER_PID_LISTENER`，涵蓋 IPv4 與 IPv6，
+  拒絕 `0.0.0.0` 與 `::` 萬用監聽）確認監聽所有權，清理時僅終止本次登記的程序與 Job Object。
+- **Windows 設定檔處理**：`ConfigurationManager` 保留 CRLF（`\r\n`）換行與選用的 UTF-8 BOM，
+  拒絕 NTFS reparse point／符號連結，新檔透過 Win32 `MoveFileExW`（不覆蓋既有檔案）原子建立，
+  既有檔案使用同目錄暫存檔原子替換，並以 `os.name == "posix"` 區隔 POSIX `chmod` 檢查，不將
+  POSIX 權限位元錯誤等同於 Windows ACL。
+
+WSL、Windows Server、Windows on ARM（`arm64`）、32 位元 Windows/Python、`winget`／MSI 安裝程式、
+永久 Windows Service、Docker 與 GPU 驅動安裝不列為首版 Windows Setup Wizard 支援範圍。
+
 ### Bootstrap 入口（Phase 2.8）
 
-腳本以自身位置定位 Repository，因此可從任意工作目錄使用絕對路徑啟動。在 macOS Apple Silicon
-或支援的 Linux 發行版本上，從 Repository 根目錄執行的範例如下：
+腳本以自身位置定位 Repository，因此可從任意工作目錄使用絕對路徑啟動。
+
+在 **macOS Apple Silicon** 或支援的 **Linux** 上：
 
 ```sh
 bash tools/setup_cli/setup.sh --lang en --mode quick
 bash tools/setup_cli/setup.sh --lang zh-TW --mode custom --dry-run
 ```
 
-腳本依自身位置定位 Repository，接受 Wizard 的語言、模式、dry-run、verbose 與 help 選項，支援
+在 **原生 Windows 10 / Windows 11（64 位元 x64）** 上（Windows PowerShell 5.1+ 或 PowerShell 7+）：
+
+```powershell
+# 僅套用本次程序的 Execution Policy，不修改系統或使用者原則
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup_cli\setup.ps1 --lang en --mode quick
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\setup_cli\setup.ps1 --lang zh-TW --mode custom --dry-run
+
+# 或使用 PowerShell 7+
+pwsh -NoProfile -File tools\setup_cli\setup.ps1 --lang en --mode quick --dry-run
+```
+
+`setup.ps1` 不需要 Bash、WSL、Git Bash、`winget` 或系統管理員權限，也不會修改系統 PowerShell
+Execution Policy。檔案採 UTF-8 with BOM 儲存以相容 Windows PowerShell 5.1，並對隔離模式 Python
+呼叫加上 `-X utf8` 確保英文與繁體中文終端輸出正常；完整支援含空白、非 ASCII 字元與跨磁碟機的專案
+路徑；透過 `PATH` 與 Windows Python Launcher（`py`）搜尋 Python 並避開 Microsoft Store App
+Execution Alias 佔位檔；偵測到混用 POSIX／Windows 結構的 `tools/setup_cli/.venv` 時會安全拒絕而
+不刪除；只有在確認缺少 `uv` 時才提供固定版本、經 SHA-256 驗證的 `uv-x86_64-pc-windows-msvc.zip`
+下載至 `.setup/bootstrap-uv/`。
+
+`setup.sh` 依自身位置定位 Repository，接受 Wizard 的語言、模式、dry-run、verbose 與 help 選項，支援
 **macOS Apple Silicon** 與 **原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64，排除
 WSL）**。平台專屬的 `stat`（BSD `-f` 與 GNU `-c`）、SHA-256（`shasum` 與 `sha256sum`）、`tar`、
 PATH 回退、Apple CLT shim 探測與架構驗證皆依偵測平台分離。Help 與 dry-run 為唯讀；若 CLI 尚未
 準備好，dry-run 只顯示準備計畫並以 exit code 2 結束，不下載工具、不建立 `.setup` 或虛擬環境，
 也不同步依賴。
-
 Bootstrap 會重用已驗證的 uv 與 Python。只有確認 uv 缺少時，才提供對應平台的固定 Astral 發行版
 （macOS ARM64 為 `uv-aarch64-apple-darwin.tar.gz`，Linux x86_64 為
 `uv-x86_64-unknown-linux-gnu.tar.gz`），並在放入 `.setup/bootstrap-uv/` 前驗證 SHA-256。若找不到
@@ -1204,3 +1370,12 @@ R15 保留既有 identity 證據限制。唯讀 `npm config get` 不等同完整
 
 Phase 2 準備安裝並驗證必要產物與設定，不會啟動 API、Dashboard 或永久 Ollama 服務。Installation Ready 不代表 Runtime Ready。
 逐項問題審查紀錄應另存為驗收文件，不將 README 當成內部開發問題台帳。
+
+在原生 Windows 11（`10.0.26200`、`amd64`、Python 3.14.7，專案位於 `E:` 槽而系統 Python 位於 `C:` 槽）
+實機檢查中，`setup.ps1` 通過 PowerShell AST 語法與 UTF-8 BOM 檢查，`--help` 回傳 exit code 0，
+英文與繁體中文 Quick dry-run 皆回傳 exit code 2，唯讀診斷為 `11 PASS, 3 WARNING, 0 FAIL, 3 SKIPPED, 0 ERROR`，
+並正確產生 `Windows/amd64` 計畫（含 `homebrew.skip`、重用既有工具／依賴／設定與受保護的 Ollama 流程）。
+新增的 34 項 Windows 單元測試與 PowerShell Bootstrap 測試（`test_installation_windows.py` 與
+`test_bootstrap_windows.py`）全數通過，其餘 `setup_cli` 測試無回歸。全新乾淨 Windows 10/11 機器上的
+實際外部網路下載與非沙盒 Ollama 模型拉取一次完成驗收，以及需 `SeCreateSymbolicLinkPrivilege` 的符號連結
+回歸測試，仍待於乾淨 Windows 實機與 GitHub Actions `windows-latest` CI 確認。

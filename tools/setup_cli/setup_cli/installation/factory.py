@@ -8,6 +8,7 @@ from setup_cli.installation.context import ExecutionContext
 from setup_cli.installation.interfaces import InstallerAdapter
 from setup_cli.installation.linux import LinuxInstallerAdapter
 from setup_cli.installation.macos import MacOSInstallerAdapter
+from setup_cli.installation.windows import WindowsInstallerAdapter
 from setup_cli.installation.models import (
     ActionResult,
     ActionStatus,
@@ -65,12 +66,16 @@ def default_installer_adapter(
         return MacOSInstallerAdapter(planning_result=planning_result, **kwargs)
     if target.startswith("linux/"):
         return LinuxInstallerAdapter(planning_result=planning_result, **kwargs)
+    if target.startswith("windows/"):
+        return WindowsInstallerAdapter(planning_result=planning_result, **kwargs)
     if not target:
         current = platform.system()
         if current == "Darwin":
             return MacOSInstallerAdapter(planning_result=planning_result, **kwargs)
         if current == "Linux":
             return LinuxInstallerAdapter(planning_result=planning_result, **kwargs)
+        if current == "Windows":
+            return WindowsInstallerAdapter(planning_result=planning_result, **kwargs)
     return UnsupportedInstallerAdapter()
 
 

@@ -12,6 +12,7 @@ from setup_cli.installation.factory import (
 )
 from setup_cli.installation.interfaces import InstallerAdapter
 from setup_cli.installation.linux import LinuxInstallerAdapter
+from setup_cli.installation.windows import WindowsInstallerAdapter
 from setup_cli.installation.models import (
     ActionCondition,
     ActionResult,
@@ -70,6 +71,7 @@ __all__ = [
     "ProgressEvent",
     "SetupMode",
     "UnsupportedInstallerAdapter",
+    "WindowsInstallerAdapter",
     "WizardExitCode",
     "default_installer_adapter",
     "execute_installation",

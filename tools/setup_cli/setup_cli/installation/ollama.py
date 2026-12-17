@@ -580,6 +580,7 @@ class OwnedOllamaProcess:
     endpoint: str
     pgid: int
     registered: bool = False
+    job_handle: Any = None
 
     def mark_registered(self, registered: bool = True) -> None:
         """Record atomic transfer to the Executor's per-run ownership table."""
