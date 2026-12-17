@@ -354,7 +354,7 @@ const en: LocaleMessages = {
     verifiedAt: "Verified {date}",
     neverVerified: "Never verified",
     deleteDocument: "Delete document",
-    deleteDocumentConfirm: "Delete this document? This cannot be undone.",
+    deleteDocumentConfirm: "Delete \"{title}\"? This cannot be undone.",
     onlyStale: "Stale only",
     tagName: "Tag name",
     tagNamePlaceholder: "e.g. Pricing, Refund policy",

@@ -351,7 +351,7 @@ const zhTW = {
     verifiedAt: "驗證於 {date}",
     neverVerified: "尚未驗證",
     deleteDocument: "刪除文件",
-    deleteDocumentConfirm: "確定要刪除這份文件嗎？此動作無法復原。",
+    deleteDocumentConfirm: "確定要刪除「{title}」嗎？此動作無法復原。",
     onlyStale: "只看過期",
     tagName: "標籤名稱",
     tagNamePlaceholder: "例如：定價、退款政策",
