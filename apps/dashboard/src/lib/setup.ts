@@ -87,6 +87,12 @@ export function withTemplate(config: WidgetConfig, template: ProjectTemplate): W
   };
 }
 
+// The template whose voice the widget still uses, so the picker can show it as chosen.
+export function templateInUse(config: WidgetConfig, templates: readonly ProjectTemplate[]): string | null {
+  const match = templates.find((t) => t.bot_name === config.bot_name && t.persona === config.persona);
+  return match?.key ?? null;
+}
+
 // The snippet points at this install's own API, which serves the widget at /widget.js.
 // NEXT_PUBLIC_WIDGET_URL overrides the script source, e.g. when the widget sits on a CDN.
 export function buildSnippet(projectId: string, key: string): string {

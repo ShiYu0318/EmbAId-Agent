@@ -15,7 +15,7 @@ import { useAuth } from "@/lib/auth/context";
 import { errorMessage, useAsyncData, useCopy } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { refreshLaunchStatus, type LaunchStatus } from "@/lib/launch";
-import { UPLOAD_ACCEPT, activeCrawl, buildSnippet, crawlOrigin, normalizeSiteUrl, setupHref, siteOrigin, withTemplate } from "@/lib/setup";
+import { UPLOAD_ACCEPT, activeCrawl, buildSnippet, crawlOrigin, normalizeSiteUrl, setupHref, siteOrigin, templateInUse, withTemplate } from "@/lib/setup";
 import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 import { ColorField } from "../widget/appearance-fields";
 import { CrawlProgress, DEFAULT_CRAWL_PAGES } from "../knowledge/crawl-progress";
@@ -169,7 +169,6 @@ export function TryStep({ projectId, status, sources }: { projectId: string; sta
   const loaded = useAsyncData(() => api.projects.getWidgetConfig(projectId), [projectId]);
   const templates = useAsyncData<ProjectTemplate[]>(() => api.projects.templates(), []);
   const [config, setConfig] = useState<WidgetConfig | null>(null);
-  const [picked, setPicked] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const saveTimer = useRef<number | null>(null);
   const origin = crawlOrigin(sources);
@@ -215,7 +214,6 @@ export function TryStep({ projectId, status, sources }: { projectId: string; sta
     if (!config) return;
     const next = withTemplate(config, template);
     setConfig(next);
-    setPicked(template.key);
     save(next, template.system_prompt);
   }
 
@@ -225,6 +223,15 @@ export function TryStep({ projectId, status, sources }: { projectId: string; sta
     setConfig(next);
     save(next);
   }
+
+  function repaint(value: string | null) {
+    if (!config) return;
+    const next = { ...config, panel_background: value };
+    setConfig(next);
+    save(next);
+  }
+
+  const picked = config ? templateInUse(config, templates.data ?? []) : null;
 
   return (
     <SplitPane id="setup-try" label={t("common.resizePanes")} initial={0.42}>
@@ -250,7 +257,17 @@ export function TryStep({ projectId, status, sources }: { projectId: string; sta
                   </button>
                 ))}
               </fieldset>
-              <ColorField label={t("widget.accentColor")} value={config.accent_color} onChange={recolor} t={t} />
+              <div className={styles.colors}>
+                <ColorField label={t("widget.accentColor")} value={config.accent_color} onChange={recolor} t={t} />
+                <ColorField
+                  label={t("widget.panelBackground")}
+                  value={config.panel_background}
+                  fallback="#ffffff"
+                  onChange={repaint}
+                  clearLabel={t("widget.followTheme")}
+                  t={t}
+                />
+              </div>
             </div>
           )}
           {error ? <InlineError>{error}</InlineError> : null}
