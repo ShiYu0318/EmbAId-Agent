@@ -96,6 +96,10 @@ const zhTW = {
     verifyInstall: "安裝驗證",
     toggleTheme: "切換深淺主題",
     toggleLanguage: "切換語言",
+    newProjectKeywords: "新增 建立 專案",
+    verifyInstallKeywords: "安裝 嵌入 上線 驗證 程式碼",
+    toggleThemeKeywords: "深色 淺色 暗色 亮色 外觀 主題 模式",
+    toggleLanguageKeywords: "語言 英文 中文 English",
   },
   actions: {
     title: "建議下一步",

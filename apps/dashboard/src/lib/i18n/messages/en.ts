@@ -98,6 +98,10 @@ const en: LocaleMessages = {
     verifyInstall: "Verify install",
     toggleTheme: "Toggle theme",
     toggleLanguage: "Switch language",
+    newProjectKeywords: "add create",
+    verifyInstallKeywords: "snippet script install",
+    toggleThemeKeywords: "dark light mode appearance",
+    toggleLanguageKeywords: "locale 中文",
   },
   actions: {
     title: "Next steps",
