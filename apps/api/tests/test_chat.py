@@ -472,6 +472,27 @@ async def test_clarifying_choices_arrive_as_quick_replies(
     assert found["done"]["flagged"] is False
 
 
+async def test_source_ids_the_model_echoes_are_not_shown_or_stored(
+    authed_client: AsyncClient, backend: FakeSearchBackend, stub_providers: FakeChatModel
+) -> None:
+    project_id, raw_key = await _project_with_key(authed_client)
+    await _seed_chunk(backend, authed_client, project_id)
+    stub_providers.reply = "根據退貨規定（S1），七天內可以退貨 [S1, S2]。"
+
+    response = await authed_client.post(
+        "/v1/chat",
+        json={"message": "可以退貨嗎？"},
+        headers={"X-API-Key": raw_key},
+    )
+    events = parse_sse(response.text)
+    shown = "".join(data["text"] for name, data in events if name == "token")
+    conversation_id = dict(events)["conversation"]["conversation_id"]
+    stored = await authed_client.get(f"/v1/conversations/{conversation_id}")
+
+    assert shown == "根據退貨規定，七天內可以退貨。"
+    assert stored.json()["messages"][-1]["content"] == shown
+
+
 async def test_chat_reports_pipeline_failure_as_error_event(
     authed_client: AsyncClient,
     backend: FakeSearchBackend,

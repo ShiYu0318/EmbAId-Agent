@@ -17,6 +17,7 @@ from ...db.models import Conversation, Message, Project
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
 from ...rag import pipeline
 from ...rag.follow_ups import suggest_follow_ups
+from ...rag.markers import SourceMarkerFilter
 from ...rag.options import OptionsFilter, clarification_text
 from ...rag.types import ChatTurn
 from ...search.factory import get_search_backend
@@ -255,12 +256,14 @@ async def chat(
 
         collected: list[str] = []
         choices = OptionsFilter()
+        markers = SourceMarkerFilter()
         async for token in pipeline.stream_answer(runtime, prepared):
-            visible = choices.feed(token)
+            visible = markers.feed(choices.feed(token))
             if visible:
                 collected.append(visible)
                 yield _frame("token", {"text": visible})
         tail, options = choices.finish()
+        tail = markers.feed(tail) + markers.finish()
         if tail:
             collected.append(tail)
             yield _frame("token", {"text": tail})
