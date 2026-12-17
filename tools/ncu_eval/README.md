@@ -37,3 +37,15 @@ assets, scripts and link destinations from the 12 positive pages. Two extra
 synthetic pages cover base-relative discovery with duplicate anchors and
 delayed same-origin JavaScript hydration. The latter sets `#ready` after
 loading the local schedule. Keep replay traffic on loopback.
+
+## Replay after PR 218
+
+The merged extractor removes CMS navigation inside main and retains footer contact details.
+Using the original 16 downloaded pages, the strict evidence check detects changes on
+ncu-teaching and cc-student. The former lost the institute names, while the latter
+retained the services but lost the section label. To replay all 24 questions with
+the original source-page labels, run build.py with --audit. Inspect evidence-drift.json
+before interpreting results. This mode measures retrieval of the designated URL even
+when extraction discarded part of the answer. With all 24 questions, FAISS RRF60
+scored 0.76711 nDCG@10 after the merge versus 0.84215 before it. The 56-second video
+records the earlier dataset and model.

@@ -44,7 +44,7 @@ def write_jsonl(path, records):
     )
 
 
-def export(output, sites, pages, gold):
+def export(output, sites, pages, gold, *, audit=False):
     docs, queries = [], []
     judgments = ["query-id\tcorpus-id\tscore\n"]
     for did, url in sites.items():
@@ -60,11 +60,14 @@ def export(output, sites, pages, gold):
             }
         )
     contents = {doc["_id"]: "".join(doc["text"].split()) for doc in docs}
+    evidence_drift = {}
     for did, row in gold.items():
         terms = ["".join(term.split()) for term in row["evidence"]]
         matches = {key for key, text in contents.items() if all(term in text for term in terms)}
         if not terms or not all(terms) or matches != {did}:
-            raise ValueError(f"Evidence changed: {did}. Review labels before evaluation.")
+            if not audit:
+                raise ValueError(f"Evidence changed: {did}. Review labels before evaluation.")
+            evidence_drift[did] = sorted(matches)
         for lang in ("zh", "en"):
             qid = f"{did}-{lang}"
             queries.append({"_id": qid, "text": row[lang], "metadata": {"language": lang}})
@@ -73,6 +76,8 @@ def export(output, sites, pages, gold):
     write_jsonl(output / "corpus.jsonl", docs)
     write_jsonl(output / "queries.jsonl", queries)
     (output / "qrels/test.tsv").write_text("".join(judgments), encoding="utf-8")
+    if audit:
+        (output / "evidence-drift.json").write_text(json.dumps(evidence_drift, indent=2))
     print(f"{len(docs)} documents, {len(queries)} queries at {output}")
 
 
@@ -80,12 +85,13 @@ async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path)
+    parser.add_argument("--audit", action="store_true", help="Keep all source labels and record missing or ambiguous evidence")
     args = parser.parse_args()
     root = Path(__file__).resolve().parent
     sites = json.loads((root / "sites.json").read_text(encoding="utf-8"))
     gold = json.loads((root / "questions.json").read_text(encoding="utf-8"))
     pages = await collect(sites.values(), args.cache or args.output / ".html-cache")
-    export(args.output, sites, pages, gold)
+    export(args.output, sites, pages, gold, audit=args.audit)
 
 
 if __name__ == "__main__":
