@@ -93,3 +93,24 @@ for structured in false true; do
     --negatives "$output/$structured.jsonl" > "$output/$structured-grade.json"
 done
 ```
+
+### NCU replay results
+
+The same 16 cached pages and per-origin repeated-menu filtering were used in
+both runs. All labeled evidence remained on its designated page. Structured
+output emitted 16 heading lines, 93 list markers and 57 table lines
+(including Markdown separators).
+
+| Metric | Plain text | Structured Markdown |
+|---|---:|---:|
+| Answerable prompts with top-ranked source match | 23/24 | 24/24 |
+| Complete fact match with designated URL | 15/24 | 16/24 |
+| Automatically detected abstentions on negative controls | 11/12 | 12/12 |
+| Median end-to-end query latency, including gate refusals | 2.962 s | 2.193 s |
+
+These are single runs on one small bilingual fixture. The timing includes
+generation and varies with model warm-up, answer length and machine load.
+The 12-page extraction replay preserved all 28 labeled spans in both
+modes. Its timing varied across runs, so a crawl speed improvement is
+unproven. Full fact matches use source-derived patterns and verify returned
+URLs. They do not establish entailment for every claim.
