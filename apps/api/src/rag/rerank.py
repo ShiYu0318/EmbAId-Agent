@@ -105,10 +105,9 @@ def _as_probabilities(raw_scores: list[float]) -> list[float]:
     return [_sigmoid(score) for score in raw_scores]
 
 
-# Hosted rerankers share one request shape: {model, query, documents, top_n} in, a list of
-# {index, relevance_score} out.
 HOSTED_RERANKERS: dict[str, tuple[str, str, str]] = {
     # provider: (endpoint, key setting, default model)
+    "voyage": ("https://api.voyageai.com/v1/rerank", "voyage_api_key", "rerank-2.5-lite"),
     "cohere": ("https://api.cohere.com/v2/rerank", "cohere_api_key", "rerank-v3.5"),
     "jina": ("https://api.jina.ai/v1/rerank", "jina_api_key", "jina-reranker-v2-base-multilingual"),
 }
@@ -128,7 +127,7 @@ async def _hosted_scores(provider: str, query: str, documents: list[str]) -> lis
         "model": settings.rerank_api_model or default_model,
         "query": query,
         "documents": documents,
-        "top_n": len(documents),
+        "top_k" if provider == "voyage" else "top_n": len(documents),
     }
     try:
         async with httpx.AsyncClient(timeout=15) as client:
@@ -136,16 +135,26 @@ async def _hosted_scores(provider: str, query: str, documents: list[str]) -> lis
                 endpoint, json=payload, headers={"Authorization": f"Bearer {key}"}
             )
             response.raise_for_status()
-            results = response.json()["results"]
-    except (httpx.HTTPError, KeyError, ValueError) as exc:
-        logger.warning("%s reranking failed (%s); keeping fused order", provider, exc)
+            results = response.json()["data" if provider == "voyage" else "results"]
+        # Partial responses would silently assign zero to passages and can cause a
+        # false abstention. Accept one finite score per original candidate or none.
+        if not isinstance(results, list) or len(results) != len(documents):
+            raise ValueError("incomplete ranking")
+        scores: dict[int, float] = {}
+        for item in results:
+            index = item["index"]
+            score = item["relevance_score"]
+            if type(index) is not int or not 0 <= index < len(documents) or index in scores:
+                raise ValueError("invalid document index")
+            if type(score) not in (int, float) or not 0 <= score <= 1:
+                raise ValueError("invalid relevance score")
+            scores[index] = score
+        return [scores[i] for i in range(len(documents))]
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+        logger.warning(
+            "%s reranking failed (%s); keeping fused order", provider, type(exc).__name__
+        )
         return None
-    scores = [0.0] * len(documents)
-    for item in results:
-        index = int(item["index"])
-        if 0 <= index < len(scores):
-            scores[index] = min(1.0, max(0.0, float(item["relevance_score"])))
-    return scores
 
 
 def _passage(chunk: RetrievedChunk) -> str:

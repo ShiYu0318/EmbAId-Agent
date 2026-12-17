@@ -2,9 +2,10 @@
 
 # EmbAId Agent
 
-**一段 `<script>`，把可客製化、可自架的 AI 助理嵌入網站。**
+**一段 `<script>`，把 AI 助理嵌入任何網站。它只根據你自己的內容回答、標出每個答案的出處，證據不足時就直說不知道。**
 
-透過單一 `<script>` 標籤，將 AI 代理嵌入任何網站。支援 RAG 技術、高度可客製化，並可自行託管。
+可自架、支援多語，而且從頭到尾都看得到內部運作：爬取網站或上傳文件、測試並調整助理的外觀，
+貼上一段程式碼，接著就能在你自己架設的後台裡看到每一個提問、檢索軌跡和沒答出來的知識缺口。
 
 [English](README.md) · **繁體中文**
 
@@ -14,10 +15,11 @@
 [![Node](https://img.shields.io/badge/Node-20%2B-black.svg)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-black.svg)](https://www.typescriptlang.org/)
 
-[官方網站](https://embaid-agent.vercel.app) · [快速開始](#快速開始) · [Agent 推理流程](#agent-推理流程)
+[官方網站](https://embaid-agent.vercel.app) · [快速開始](#快速開始) · [產品導覽](#產品導覽) · [運作原理](#系統架構)
 
-新加入專案請先閱讀 [CONTRIBUTING.zh-TW.md](CONTRIBUTING.zh-TW.md)，了解開發檢查、模組分工、commit 規範與 PR 流程。
-審查責任與維護方式見 [MAINTAINERS.md](MAINTAINERS.md)，安全問題的私下回報方式見 [SECURITY.md](SECURITY.md)。
+第一次接觸這個專案？請先讀 [CONTRIBUTING.zh-TW.md](CONTRIBUTING.zh-TW.md)，了解開發檢查、模組分工、
+commit 規範與 PR 流程；審查責任見 [MAINTAINERS.md](MAINTAINERS.md)，安全問題的私下回報方式見
+[SECURITY.md](SECURITY.md)，專案用語見 [GLOSSARY.md](GLOSSARY.md)。
 
 </div>
 
@@ -29,66 +31,92 @@
 
 ## 目錄
 
-- [概述](#概述)
+**認識它**
+
+- [一眼看懂](#一眼看懂)
 - [畫面截圖](#畫面截圖)
+- [產品導覽](#產品導覽)
+  - [訪客看到什麼](#訪客看到什麼)
+  - [網站管理者用什麼](#網站管理者用什麼)
+  - [開發者接什麼](#開發者接什麼)
 - [設計原則](#設計原則)
+
+**運作原理**
+
 - [系統架構](#系統架構)
 - [Agent 推理流程](#agent-推理流程)
+- [回答是怎麼產生的](#回答是怎麼產生的)
 - [RAG 管線詳解](#rag-管線詳解)
 - [知識匯入流程](#知識匯入流程)
-- [功能總覽](#功能總覽)
-- [研發路線：Agentic 檢索](#研發路線agentic-檢索)
-- [技術棧](#技術棧)
-- [專案結構](#專案結構)
+- [知識缺口循環](#知識缺口循環)
+- [訪客模式](#訪客模式)
+- [評估與研究](#評估與研究)
+- [發展路線](#發展路線)
+
+**跑起來**
+
 - [快速開始](#快速開始)
 - [建立你的第一個 Agent](#建立你的第一個-agent)
 - [設定](#設定)
-- [嵌入 Agent](#嵌入-agent)
-- [Chrome 擴充功能](#chrome-擴充功能)
 - [疑難排解](#疑難排解)
+
+**串接它**
+
+- [嵌入 Widget](#嵌入-widget)
+- [Chrome 擴充功能](#chrome-擴充功能)
 - [使用 SDK](#使用-sdk)
+- [MCP 與 WebMCP](#mcp-與-webmcp)
+
+**參考資料**
+
 - [API 參考](#api-參考)
+- [串流事件](#串流事件)
+- [錯誤代碼](#錯誤代碼)
+- [資料模型](#資料模型)
 - [安全模型](#安全模型)
 - [可觀測性](#可觀測性)
 - [部署](#部署)
+
+**關於專案**
+
+- [技術棧](#技術棧)
+- [專案結構](#專案結構)
 - [測試](#測試)
 - [參與貢獻](#參與貢獻)
 - [授權](#授權)
 
 ---
 
-## 概述
+## 一眼看懂
 
-EmbAId Agent 把你自己的內容變成一個住在你網站上的 AI Agent。把它指向你的檔案、網站或 Notion，
-它會把內容切塊、嵌入，寫進一個由你掌控的向量資料庫。訪客提問時，Agent 會依序處理：理解並改寫問題、
-執行混合檢索、重新排序證據、判斷證據是否足夠，然後才依據證據寫出回答，逐字串流並附上來源段落。
+EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Notion、Google Docs）變成一個住在你網站上的助理。
+訪客提問時，Agent 先依對話脈絡改寫問題，同時用向量檢索和關鍵字檢索搜尋你的內容，把候選段落融合、重新排序，
+只有在最好的證據超過信心門檻時才回答。回答逐字串流，並附上編號引用。證據太弱時，Agent 會用訪客的語言如實說明，
+這個問題則進入一個佇列，讓你起草、審閱並發布缺少的答案。
 
-每個新問題都依照預先定義、有上限的檢索流程取證。系統根據分數門檻決定生成回答或婉拒；開啟選用功能後，
-閒聊會略過檢索直接回覆，證據不足時則會換個查詢再檢索幾輪（輪數由程式限制）。
-模型自主選擇工具、追問澄清與判斷證據是否過期或衝突仍在規劃中，詳見[研發路線](#研發路線agentic-檢索)。
+| 你是 | 你得到 |
+| --- | --- |
+| **訪客**，在嵌入 EmbAId 的網站上 | 會顯示處理步驟、引用所用頁面、提供延伸問題，而且不知道時會承認的助理。裝了 Chrome 擴充功能，在任何公開網站上都能用同一個助理，不需要帳號。 |
+| **網站管理者** | 三步驟的快速設定、能看到每個段落的知識庫、即時預覽的客製化工作室、安裝驗證、對話紀錄、檢索軌跡、數據分析，以及把婉拒轉成新內容的知識缺口佇列。 |
+| **開發者** | 一套搭配 Server-Sent Events 的 HTTP API、有型別的 TypeScript SDK、有簽章的 Webhook、給本機 Agent 用的 MCP 伺服器、Widget 內建 WebMCP，而且檢索的每個階段都在可替換的介面後面。 |
+| **研究者** | 有上限、全程留下軌跡的 RAG 管線，以及可重現的評估工具：BEIR 消融實驗、爬蟲比較、中英雙語校園測試集、HyDE、圖譜重排序與證據批判實驗。 |
 
-系統會即時回報「搜尋知識庫」與「比對候選段落」等執行進度，這些是處理階段事件，不是模型的內部思考。
-營運者可以檢視檢索軌跡，低於門檻的問題則會進入知識缺口佇列。引用與門檻提供查核依據，但不保證回答正確。
+**這個 repo 包含什麼**
 
-**它做什麼**
+| 元件 | 說明 |
+| --- | --- |
+| [API](apps/api) | FastAPI 服務：驗證與多租戶、匯入工作、混合檢索、回答生成、數據分析、Webhook、訪客模式。唯一會寫入持久狀態的元件。 |
+| [後台](apps/dashboard) | 給網站管理者的 Next.js 後台：快速設定、知識庫、工作室、嵌入、對話、軌跡、缺口、分析、設定。中英雙語、淺色與深色主題。 |
+| [Widget](apps/widget) | 嵌入網頁的助理：Shadow DOM、零執行期依賴、即時推理步驟、引用、延伸問題、回饋、WebMCP。 |
+| [Chrome 擴充功能](apps/extension) | 在任何網站上，根據目前頁面和同站最多 20 個爬取頁面提供訪客模式回答。 |
+| [SDK](packages/sdk-js) | `@embaid/sdk-js`，支援串流對話與管理操作的型別化用戶端。 |
+| [MCP 伺服器](tools/embaid_mcp) | 讓受信任的本機 MCP host 檢視專案，並在使用者核准後新增筆記或啟動爬取。 |
+| [環境檢查與安裝精靈](tools/setup_cli) | 檢查電腦環境，並在 macOS Apple Silicon 與 Debian、Ubuntu 上安裝本機部署。 |
+| [評估工具](tools) | 可重現的檢索、爬蟲、切塊、提示壓縮與回答品質實驗。 |
+| [官網](apps/landing) | 靜態行銷網站，有 WebGL 首屏，並以真正的 Widget 當現場示範。 |
 
-1. **匯入**知識：上傳檔案、爬取網站、Sitemap、Notion、Google Docs。
-2. **建立索引**：遞迴切塊、可選的 Contextual Retrieval（由 LLM 為每段寫一句定位說明）、
-   Dense 向量加上 BM25 全文索引，存在你擁有的資料庫裡。
-3. **先推理再回答**：依對話脈絡改寫查詢、Dense 與 BM25 混合檢索、Reciprocal Rank Fusion、
-   可信度與時效加權、Cross-encoder 重排序，再通過信心門檻判斷，每一步都即時串流給訪客。
-4. **回答或婉拒**：證據成立時給出附引用的回答；證據不足時誠實說明文件沒有涵蓋，並記錄為知識缺口。
-5. **以嵌入式 Agent 上線**：一段 script、Shadow DOM 隔離、零執行期相依，名稱、人格、外觀與模型都可自訂。
-6. **回報成效**：檢索軌跡、與上期比較的數據分析、安裝驗證，以及依頻率排序的待補問題清單。
-
-**適合誰**
-
-- 想在自己的內容與基礎設施上，運行一個有品牌識別的 AI Agent，而不把資料交給第三方 SaaS 的團隊。
-- 想要一個每個階段都能檢查、串流、替換的 Agentic RAG 參考實作的開發者。
-- 需要客製的不只是顏色的人：人格、檢索行為、模型、儲存方式與門檻，每個專案都能各自設定。
-
-**不需要任何外部服務也能運行。** 預設使用 SQLite、FAISS 與內建工作執行器，一個指令就能啟動完整服務，
-不需要 Docker。
+**不需要任何外部服務。** 預設設定使用 SQLite、FAISS 和行程內的工作執行器，所以一個指令、不用 Docker
+就能啟動完整實例。搭配 Ollama 的話，連雲端模型都不需要。
 
 ---
 
@@ -96,12 +124,66 @@ EmbAId Agent 把你自己的內容變成一個住在你網站上的 AI Agent。�
 
 | | |
 | --- | --- |
-| ![官網首頁](.github/assets/screenshots/landing-hero.png) | ![官網開場區](.github/assets/screenshots/landing-intro.png) |
-| **官網首頁。** WebGL 粒子在十個形狀之間變形，講述產品從匯入到回答的流程。 | **一段 script。** 開場區附上嵌入程式碼與 RAG 管線的階段。 |
-| ![儀表板總覽](.github/assets/screenshots/dashboard-overview.png) | ![測試機器人與推理步驟](.github/assets/screenshots/dashboard-playground.png) |
-| **儀表板總覽。** 上線進度、建議下一步，以及附趨勢的關鍵指標。 | **測試機器人。** 在儀表板右下角上線前試答，並展開 Agent 的推理步驟。 |
-| ![嵌入設定與安裝驗證](.github/assets/screenshots/dashboard-embed.png) | ![證據不足時婉拒並記錄知識缺口的 Agent](.github/assets/screenshots/widget-demo.png) |
-| **嵌入設定。** 金鑰、允許網域、嵌入程式碼，以及自動安裝驗證。 | **在你的網站上。** Agent 顯示推理過程，依據你的文件回答並附上出處。 |
+| ![官網首屏](.github/assets/screenshots/landing-hero.png) | ![官網介紹區](.github/assets/screenshots/landing-intro.png) |
+| **官網。** WebGL 粒子場依序變換形狀，講述產品故事。 | **一段 script。** 嵌入程式碼與 RAG 管線的各個階段。 |
+| ![後台總覽](.github/assets/screenshots/dashboard-overview.png) | ![附推理步驟的測試機器人](.github/assets/screenshots/dashboard-playground.png) |
+| **總覽。** 依專案實際狀態建議的下一步，以及附期間比較的 KPI。 | **測試機器人。** 上線前在後台角落的機器人提問，展開每個推理步驟。 |
+| ![附安裝驗證的嵌入設定](.github/assets/screenshots/dashboard-embed.png) | ![Agent 婉拒沒有證據的問題並記錄知識缺口](.github/assets/screenshots/widget-demo.png) |
+| **嵌入。** 金鑰、允許的網站、嵌入程式碼，以及自動安裝驗證。 | **在你的網站上。** Agent 根據你的文件回答、附上引用，文件沒涵蓋的就婉拒。 |
+
+---
+
+## 產品導覽
+
+### 訪客看到什麼
+
+**嵌入網頁的助理。** 一段 script 就會在頁面加上啟動按鈕。面板在 Shadow DOM 裡渲染，所以宿主網站的 CSS
+碰不到它，它的 CSS 也不會外洩。
+
+- **即時推理步驟。** 伺服器執行的每個階段（理解、搜尋、重排序、撰寫或婉拒）都會顯示成一個步驟，轉圈圖示完成後變成勾勾，
+  回答開始後收合成「思考了 2.4 秒」。這些步驟是伺服器送來的事件，不是預錄的動畫。
+- **串流、附引用的回答。** 文字逐字輸出，遇到標點會稍微停頓，讀起來節奏自然。Markdown 直接渲染，編號引用可開啟來源頁面。
+- **誠實婉拒。** 低於信心門檻時，Agent 會用訪客的語言說明文件沒有涵蓋這個問題，並替網站管理者記錄缺口。
+  試圖推翻系統指示的要求同樣會被婉拒，但不會進入佇列，因此永遠不會變成待撰寫的內容。
+- **開場與延伸問題。** 開場問題由爬取的內容產生，每一題在提供前都先確認答得出來。回答後最多提供兩個延伸問題，引導下一步。
+- **狀態與回饋。** 在線、思考中、輸入中的狀態、已讀標示、每則回答都能按讚或倒讚，網路中斷時可以重試。
+- **語言。** 回覆跟隨最新一個問題的語言（可辨識中文、英文、日文），否則沿用對話或專案的語言設定。
+
+**Chrome 擴充功能。** 在已經嵌入 EmbAId 的網站上，工具列圖示會顯示 ✓，點開就是該網站自己的助理。
+在其他網站上，它會以[訪客模式](#訪客模式)開啟同一個 Widget：立刻根據你正在讀的頁面回答，同時瀏覽器在背景讀取該網站最多
+20 個公開頁面。內容不會存進任何專案，私有索引閒置一小時後就刪除。
+
+### 網站管理者用什麼
+
+後台依照實際工作順序編排：先設定、再檢查回答、然後持續改進。
+
+| 區域 | 在這裡做什麼 |
+| --- | --- |
+| **快速設定** | 三個步驟，依專案實際狀態自動打勾：*加入內容*（網址或檔案）、*試用並調整風格*（角色、顏色、一個測試問題）、*上線*（複製嵌入程式碼）。順序不限，三步都完成會播放一段小小的慶祝動畫。 |
+| **專案** | 每個專案一張卡片，顯示模型、對話數與婉拒率。範本（客服、銷售、技術文件、內部知識）會預先填好提示詞、招呼語和開場問題。 |
+| **總覽** | 依缺口、待審草稿、婉拒率、過期文件與金鑰安全計算出建議的下一步；KPI 附迷你趨勢圖。 |
+| **知識庫** | 來源以資料夾呈現，裡面是爬到的頁面。每份文件顯示狀態、類型、段落數與 token 數；點開可看擷取出的文字和段落。可以啟用或停用文件的檢索、加標籤、重新命名、重新索引來源，刪除前會先確認。 |
+| **客製化工作室** | 名稱、頭像、招呼語、角色、配色、啟動按鈕、版面和開場問題，以真正的 Widget 即時預覽。根據你網站產生的開場問題，一鍵就能採用。 |
+| **嵌入** | 可公開金鑰、允許使用各金鑰的網站、嵌入程式碼，以及安裝驗證：第一個來自真實網站的對話出現時就會變綠。 |
+| **對話** | 每段對話的頻道（Widget、後台、API）、回答、信心分數與回饋；可匯出 CSV。 |
+| **檢索軌跡** | 任何一則回答的改寫後查詢、各後端的命中結果與排名分數、融合與可信度加權、重排序分數、實際使用的段落（以頁面標題加摘錄標示）、信心分數與門檻的比較、使用的模型，以及各階段耗時。 |
+| **知識缺口** | 依被問次數排序的未回答問題。根據相關段落起草答案，補上標示 *[待補]* 的地方，核准後直接索引回知識庫。詳見[知識缺口循環](#知識缺口循環)。 |
+| **數據分析** | 對話與訊息數、每日回答與婉拒、相對門檻的信心分布、頻道、滿意度、token 用量與過期文件，可看 7、30 或 90 天並附期間比較，每張圖表都有資料表檢視。 |
+| **設定** | 每個專案的名稱、語言、對話與嵌入模型、回答行為、檢索調校和 Webhook；帳號資料、密碼、組織、主題與語言；刪除專案前需要輸入專案名稱的危險區域。 |
+
+整個後台都有：⌘K 指令面板可搜尋頁面、動作和專案（中英文關鍵字都行）、淺色與深色主題、可收合側邊欄，
+而且每個控制項都有給螢幕閱讀器的名稱。
+
+### 開發者接什麼
+
+| 串接方式 | 用途 |
+| --- | --- |
+| [Widget 嵌入程式碼](#嵌入-widget) | 把助理放到任何你能控制的頁面。 |
+| [REST 與 SSE API](#api-參考) | 從自己的後端或 App 提問，並串流接收回答事件。 |
+| [TypeScript SDK](#使用-sdk) | 同上，但事件有型別，還能用私密金鑰呼叫所有管理操作。 |
+| [Webhook](#可觀測性) | 以 HMAC 簽章的推送，回應 `document.indexed`、`knowledge_gap.created` 等事件。 |
+| [MCP 伺服器](#mcp-與-webmcp) | 讓本機 Agent 讀取專案文件，並在核准後新增筆記或爬取網站。 |
+| [WebMCP](#mcp-與-webmcp) | 讓瀏覽器 Agent 開啟 Widget，放入一個可編輯的問題，由訪客自己送出。 |
 
 ---
 
@@ -109,57 +191,64 @@ EmbAId Agent 把你自己的內容變成一個住在你網站上的 AI Agent。�
 
 | 原則 | 實際上代表什麼 |
 | --- | --- |
-| **全面可客製** | 名稱、頭像、問候語、人格、主色、起始問題、System Prompt、聊天與嵌入模型、檢索門檻，每個專案各自設定，在儀表板修改後不必重新部署。 |
-| **資料與基礎設施都是你的** | 文件、向量與對話都存在你營運的儲存空間。除了你選擇的模型供應商，沒有資料會離開你的部署，而那個供應商也可以是本地的 Ollama。 |
-| **每個元件都能替換** | 搜尋後端、聊天模型、嵌入模型與重排序器都藏在精簡的介面後面。從 SQLite+FAISS 換成 Postgres+pgvector 只要改一個環境變數。 |
-| **看得見的推理** | Agent 在第一個回答字元出現前，就會串流它執行的每個階段：理解、搜尋、重排序、組織回答或婉拒。訪客看到的步驟，和營運者在軌跡裡看到的完全一致。 |
-| **可追溯的回答** | 每則回答都由檢索到的段落組成，並產生一份 `RetrievalTrace`：改寫後的查詢、各後端命中與排名、融合分數、可信度加權、信心值與各階段耗時。 |
-| **寧可婉拒，不要亂猜** | 每個專案都有信心門檻判斷證據是否足夠。低於門檻時，Agent 不會生成回答，而是說明文件沒有涵蓋這個問題，並記錄為知識缺口。 |
-| **內容不是一律平等** | 段落帶可信度分數，文件帶驗證日期。過時與低可信的段落在檢索時會被降權。 |
-| **從第一天就支援多租戶** | 組織、專案、有範圍限制的 API 金鑰、每把金鑰的允許網域與速率限制，都是核心資料模型的一部分。 |
-| **Agent 是網站的客人** | 嵌入式 Agent 渲染在 Shadow DOM 裡且零執行期相依，樣式既不會外洩到宿主頁面，也不會被宿主樣式影響。 |
+| **寧可婉拒也不瞎猜** | 每個專案都有信心門檻，判斷證據夠不夠。低於門檻就不生成回答；訪客會聽到文件沒有涵蓋這個問題，缺口則被記錄下來。 |
+| **回答可以追溯** | 每則回答都由檢索到的段落組成，並存下一份 `RetrievalTrace`：改寫後的查詢、各後端命中、融合與可信度分數、重排序分數、信心分數和各階段耗時。 |
+| **推理過程看得到** | 伺服器執行的各個階段會在第一個字之前就串流給訪客，管理者在軌跡裡看到的也是同樣的階段。 |
+| **你的資料，你的基礎設施** | 文件、向量和對話都存在你自己運行的儲存裡。除了呼叫你選的模型供應商之外，沒有任何東西離開你的部署，而那個供應商也可以是本機的 Ollama。 |
+| **什麼都能換** | 搜尋後端、對話模型、嵌入模型和重排序器都在精簡的介面後面。從 SQLite+FAISS 換到 Postgres+pgvector 或 Qdrant，只要改一個設定。 |
+| **內容不是一律平等** | 段落帶有可信度分數，文件帶有驗證日期。過期和低可信度的段落在檢索時會被降權。 |
+| **從頭到尾都能客製** | 名稱、頭像、招呼語、角色、配色、開場問題、系統提示詞、模型和門檻都以專案為單位，修改不必重新部署。 |
+| **一開始就是多租戶** | 組織、專案、有範圍的金鑰、每把金鑰的來源白名單和速率限制，都是核心資料模型的一部分。 |
+| **Widget 是客人** | Shadow DOM、零執行期依賴：它不會把樣式漏進宿主頁面，也不會被宿主樣式影響。 |
+| **把失敗說清楚** | 錯誤帶有穩定的 `code`：被拒絕的網址、密碼錯誤、模型供應商拒絕金鑰或逾時。用戶端可以告訴使用者下一步怎麼做，而不是只顯示一般錯誤。 |
 
 ---
 
 ## 系統架構
 
-四個可部署的介面共用同一個 API。API 本身無狀態，所有持久化狀態都在關聯式資料庫、搜尋索引與物件儲存中。
+所有用戶端都只跟一個 API 溝通。API 本身無狀態，持久資料存在關聯式資料庫、搜尋索引和物件儲存裡，所以可以水平擴展。
 
 ```mermaid
 flowchart TB
     subgraph clients["用戶端"]
-        widget["嵌入式 Agent<br/>Shadow DOM、原生 TS"]
-        dash["管理儀表板<br/>Next.js 15 + React 19"]
-        sdk["TypeScript SDK<br/>或直接呼叫 HTTP"]
+        widget["嵌入式 Widget<br/>Shadow DOM、原生 TS"]
+        ext["Chrome 擴充功能<br/>訪客模式"]
+        dash["後台<br/>Next.js 16 + React 19"]
+        sdk["SDK、HTTP、Webhook"]
+        mcp["MCP 伺服器<br/>本機 Agent"]
     end
 
     subgraph api["FastAPI 服務"]
         mw["中介層<br/>CORS · 安全標頭 · 速率限制"]
-        auth["驗證層<br/>JWT 工作階段 · API 金鑰"]
-        routers["路由<br/>專案 · 內容 · 對話 · 分析"]
-        rag["Agent 推理迴圈<br/>理解 → 檢索 → 融合 → 重排序 → 門檻 → 組織回答<br/>各階段以 status 事件串流"]
-        jobs["匯入工作<br/>載入 → 切塊 → 補脈絡 → 嵌入"]
+        auth["驗證<br/>JWT 工作階段 · API 金鑰 · 訪客裝置權杖"]
+        routers["路由<br/>專案 · 內容 · 對話 · 訪客 · 洞察"]
+        rag["建在 RAG 管線上的 Agent 流程<br/>理解 → 檢索 → 融合 → 重排序 → 門檻 → 撰寫"]
+        jobs["匯入工作<br/>抓取 → 擷取 → 切塊 → 補上下文 → 嵌入 → 儲存"]
+        guestidx["訪客索引<br/>存在記憶體，依裝置與網站區分"]
     end
 
     subgraph stores["狀態"]
         rdb[("關聯式資料庫<br/>SQLite 或 Postgres")]
-        idx[("搜尋索引<br/>FAISS+FTS5 或 pgvector+tsvector")]
-        obj[("物件儲存<br/>本機檔案或 S3/MinIO")]
-        queue[("工作佇列<br/>Redis（arq）或內建執行器")]
+        idx[("搜尋索引<br/>FAISS+FTS5 · sqlite-vec · pgvector · Qdrant")]
+        obj[("物件儲存<br/>檔案系統或 S3 相容")]
+        queue[("工作佇列<br/>Redis（arq）或行程內")]
     end
 
     subgraph providers["模型供應商"]
-        chat["聊天模型<br/>Anthropic · OpenAI · Ollama"]
-        embed["嵌入模型<br/>OpenAI · Ollama"]
-        rerank["Cross-encoder 重排序<br/>sentence-transformers"]
+        chat["對話<br/>Anthropic · OpenAI · Ollama · Gemini · Mistral ·<br/>OpenAI 相容 · Azure · Bedrock · Vertex"]
+        embed["嵌入<br/>OpenAI · Ollama · Gemini · 雲端"]
+        rerank["重排序<br/>本機 cross-encoder · Cohere · Jina · Voyage"]
     end
 
-    widget -->|"發佈用金鑰"| mw
-    sdk -->|"私密金鑰"| mw
+    widget -->|"可公開金鑰"| mw
+    ext -->|"裝置權杖"| mw
+    sdk -->|"私密或可公開金鑰"| mw
     dash -->|"JWT"| mw
+    mcp -->|"使用者存取權杖"| mw
     mw --> auth --> routers
     routers --> rag
     routers --> jobs
+    routers --> guestidx
     rag --> rdb
     rag --> idx
     rag --> chat
@@ -174,18 +263,20 @@ flowchart TB
 
 | 元件 | 職責 |
 | --- | --- |
-| **API**（`apps/api`） | 唯一會寫入持久化狀態的元件，負責驗證、多租戶、匯入排程、檢索與回答生成。 |
-| **儀表板**（`apps/dashboard`） | 營運主控台：上線檢查清單、知識庫、含推理步驟的浮動測試機器人、客製化工作室、含安裝驗證的嵌入設定、對話紀錄、數據分析、知識缺口與 ⌘K 指令面板。以 JWT 呼叫 API。 |
-| **Widget**（`apps/widget`） | 訪客在你網站上看到的嵌入式 Agent：狀態提示、即時推理步驟、有節奏的串流與引用標籤。啟動時以發佈用金鑰向 API 讀取設定。 |
-| **SDK**（`packages/sdk-js`） | 同時涵蓋對話與管理介面的型別化用戶端，附串流輔助工具。 |
-| **官網**（`apps/landing`） | 靜態行銷網站，包含 WebGL 粒子首頁、腳本化的推理示範，並嵌入真正的 Widget 作為現場示範。 |
+| **API**（`apps/api`） | 唯一寫入持久狀態的元件。負責驗證、多租戶、匯入、檢索、回答、分析、Webhook 和訪客模式，並在 `/widget.js` 提供建置好的 Widget。 |
+| **後台**（`apps/dashboard`） | 網站管理者的主控台，以 JWT 呼叫 API。 |
+| **Widget**（`apps/widget`） | 嵌入網頁的助理。啟動時用可公開金鑰向 API 讀取設定，所以改外觀不必重新部署。 |
+| **Chrome 擴充功能**（`apps/extension`） | 開啟網站自己的 EmbAId 助理；在其他網站則以訪客模式開啟 Widget。 |
+| **SDK**（`packages/sdk-js`） | 對話與管理介面的型別化用戶端。 |
+| **MCP 伺服器**（`tools/embaid_mcp`） | stdio 橋接器，把專案工具提供給本機的 MCP host。 |
+| **官網**（`apps/landing`） | 靜態行銷網站，以真正的 Widget 當現場示範。 |
 
 ---
 
 ## Agent 推理流程
 
-回答不是一次單純的模型呼叫。API 會在檢索管線上執行一個 Agent 推理迴圈，並把每個進入的階段，透過之後
-用來傳送回答的同一條 SSE 串流回報出去：
+回答不是單次的模型呼叫。API 在檢索管線上執行一個有上限的 Agent 流程，並透過之後也用來傳送回答的同一條 SSE
+串流回報每個階段：
 
 ```mermaid
 sequenceDiagram
@@ -193,23 +284,23 @@ sequenceDiagram
     participant V as 訪客（Widget）
     participant A as EmbAId Agent API
     participant S as 搜尋索引
-    participant M as 聊天模型
-    V->>A: POST /v1/chat「可以退回信用卡嗎？」
+    participant M as 對話模型
+    V->>A: POST /v1/chat 「可以退回信用卡嗎？」
     A-->>V: status: understand
     A->>M: 依最近幾輪對話改寫問題
-    A-->>V: status: search（query =「退款方式 信用卡」）
-    A->>S: Dense kNN ∥ BM25
+    A-->>V: status: search（query = 「信用卡 退款方式」）
+    A->>S: 向量 kNN ∥ BM25
     A-->>V: status: rerank（candidates = 18）
-    A->>A: RRF 融合 · 可信度與時效加權 · Cross-encoder
-    alt 證據通過信心門檻
-        A-->>V: status: compose（sources = 2, confidence = 0.91）
-        A->>M: 附編號段落的 grounded prompt
+    A->>A: RRF 融合 · 可信度與時效加權 · cross-encoder
+    alt 證據超過信心門檻
+        A-->>V: status: compose（sources = 2，confidence = 0.91）
+        A->>M: 附編號段落的依據式提示詞
         M-->>A: tokens
         A-->>V: token … token
-        A-->>V: citations · trace · done（answered = true）
-    else 證據不足
-        A-->>V: status: abstain（confidence 0.31，低於門檻 0.55）
-        A-->>V: 誠實婉拒 · done（answered = false）
+        A-->>V: citations · follow-ups · trace · done(answered = true)
+    else 證據太弱
+        A-->>V: status: abstain（confidence 0.21，低於門檻 0.35）
+        A-->>V: 誠實婉拒 · done(answered = false)
         A->>A: 記錄知識缺口
     end
 ```
@@ -217,166 +308,179 @@ sequenceDiagram
 | 階段 | 何時送出 | 附帶欄位 |
 | --- | --- | --- |
 | `understand` | Agent 開始處理問題 | — |
-| `direct` | 已開啟路由且訊息是閒聊，Agent 不檢索直接回覆 | `intent` |
-| `search` | 改寫後的查詢送入混合檢索 | `query`、`round`（僅重試輪） |
-| `rerank` | 融合後的候選段落正在重新排序 | `candidates`、`round`（僅重試輪） |
-| `retry` | 已開啟自適應檢索、證據低於門檻且還有剩餘輪數，Agent 用重新改寫的查詢再搜尋一次 | `round`、`confidence`、`threshold` |
+| `direct` | 開啟路由且訊息是閒聊；Agent 不檢索直接回覆 | `intent` |
+| `search` | 改寫後的查詢送進混合檢索 | `query`、`round`（只在重試輪次） |
+| `rerank` | 融合後的候選正在重新排序 | `candidates`、`round`（只在重試輪次） |
+| `retry` | 開啟自適應檢索、證據低於門檻，且還有剩餘輪次 | `round`、`confidence`、`threshold` |
 | `compose` | 證據通過門檻，正在撰寫回答 | `sources`、`confidence` |
-| `abstain` | 證據未通過門檻 | `confidence`、`threshold` |
+| `abstain` | 證據沒有通過門檻 | `confidence`、`threshold` |
 
-Widget 會把這些事件轉成即時的「思考中」面板：每個階段以一個步驟呈現，轉圈的圖示會在完成後變成勾勾；
-回答開始時面板會收合成「已思考 2.4 秒」，訪客也可以再展開。因為步驟來自伺服器，而不是預錄的動畫，
-訪客看到的就是 Agent 實際做的事。儀表板內建的測試機器人也會顯示相同的步驟。
+Widget 把這些事件變成即時的推理面板，後台的測試機器人也顯示同樣的階段。因為事件來自伺服器，訪客看到的就是
+Agent 實際做的事。
 
-**閒聊路由（選用）。** 設定 `QUERY_ROUTING_ENABLED=true` 後，打招呼、道謝、道別與簡短的感嘆會略過檢索：
-`understand` 之後接著 `direct`，模型只依人設寫一兩句回覆，不附來源，`done` 回報 `confidence: null`，
-也不會記錄成知識缺口。英文、中文與日文的固定詞句規則（打招呼、道謝、道別，以及「wow」「哈哈」等常見感嘆）
-免費判斷；規則認不出的短訊息，會再請模型做一次很小的檢查（`QUERY_ROUTING_MODEL_CHECK`）。所有不確定的
-情況，包括較長的訊息、含有提問、數字或連結的訊息、回答檢索型回覆中提問（例如澄清問題）的訊息，以及模型錯誤或
-逾時，都照常檢索。Trace 會在 `route` 與 `route_method` 記錄這個決定。
+**閒聊路由（選用）。** 設定 `QUERY_ROUTING_ENABLED=true` 後，問候、道謝、道別和簡短回應會略過檢索：`understand`
+之後接著 `direct`，模型只根據角色設定寫一兩句回覆，不附來源，`done` 回報 `confidence: null`，也不會記為缺口。
+英文、中文、日文的片語規則可以免費判斷；規則認不出的短訊息會再做一次小型模型檢查（`QUERY_ROUTING_MODEL_CHECK`）。
+任何不確定的情況（較長的訊息、問句、含數字或連結、回覆澄清問題、模型錯誤）都照常檢索。軌跡會在 `route` 和
+`route_method` 記錄判斷結果。
 
-**自適應檢索（選用）。** 設定 `ADAPTIVE_RETRIEVAL_ENABLED=true` 後，最佳段落低於信心門檻的問題不會立刻被婉拒，
-而是再多一輪：聊天模型寫出一個不同的搜尋查詢（認為沒有更好的查詢時回覆 `NONE`），Agent 再檢索一次，把新的候選段落
-與先前的合併，再分別以「訪客的問題」與「改寫後的查詢」替候選池評分。段落對訪客問題的分數只算一次並重複使用，所以每一輪只把新的候選段落
-對訪客問題重排序，也只把仍與問題相關的段落對改寫查詢重排序。段落只有在對訪客問題的分數仍達門檻一半以上時，
-才能採用它對改寫查詢的分數（用來救回措辭不佳的問題），因此偏題的查詢無法把不相關的段落帶過門檻。是否再跑一輪由程式決定，不由模型決定：
-只有在證據仍低於門檻、且已跑的輪數少於 `MAX_RETRIEVAL_ROUNDS`（預設 2，最多 3，包含第一輪）時才會繼續。第一輪
-就通過門檻的問題不會多花成本；最後一輪仍低於門檻的問題會被婉拒，並只記錄一次知識缺口。每個額外的輪次都會串流
-`retry`、`search` 與 `rerank` 階段，Trace 也會在 `rounds` 列出每一輪。
+**自適應檢索（選用）。** 設定 `ADAPTIVE_RETRIEVAL_ENABLED=true` 後，最佳段落低於門檻的問題會再檢索一輪，而不是立刻婉拒。
+對話模型寫出一個不同的搜尋查詢（覺得沒有查詢能幫上忙時回 `NONE`），Agent 再檢索一次，把新候選和先前的合併，
+並同時對訪客原本的問題和新查詢評分。段落只有在對原問題仍至少拿到門檻一半的分數時，才能用新查詢的分數計算，
+所以偏離主題的查詢無法把不相關的段落帶過門檻。對原問題的分數只算一次並重複使用。要不要再跑一輪由程式決定，
+不是模型：只有證據仍低於門檻、而且已跑輪數少於 `MAX_RETRIEVAL_ROUNDS`（預設 2，最多 3）時才會繼續。
+每個額外輪次都會串流 `retry`、`search` 和 `rerank`，軌跡在 `rounds` 列出每一輪。
 
-推理迴圈刻意保持有界：一次改寫、一輪檢索（開啟自適應檢索時為有上限的幾輪）、一次決策。開放式的多輪思考與工具調用在
-[研發路線](#研發路線agentic-檢索)上；事件協定已經為此設計好，用戶端會渲染任何送達的階段。
+這個流程刻意設了上限：一次改寫、一輪檢索（或有上限的幾輪）、一次判斷。開放式的工具使用列在[發展路線](#發展路線)；
+事件協定已經為此預留了空間，因為用戶端會渲染收到的任何階段。
 
-### 串流回應格式
+---
 
-`POST /v1/chat` 會回傳 Server-Sent Events：
+## 回答是怎麼產生的
 
-| 事件 | 內容 | 送出時機 |
-| --- | --- | --- |
-| `conversation` | `{ conversation_id, message_id }` | 立即送出一次 |
-| `status` | `{ stage, ...detail }`，見上表 | 每個階段一次，在第一個 token 之前 |
-| `token` | `{ text }` | 生成期間持續送出 |
-| `citations` | `{ items: [...] }` | 檢索後送出一次 |
-| `trace` | 完整的 `RetrievalTrace` | 結束前送出一次 |
-| `done` | `{ answered, confidence, flagged }` | 回答完成時，最後送出一次 |
-| `error` | `{ code, message }` | 回答無法完成時取代 `done`，最後送出一次 |
+一次 `POST /v1/chat` 請求會跑完這條管線。選用階段由設定開關，每個階段都會計時並記錄在軌跡裡。
+
+```mermaid
+flowchart TD
+    q["收到的問題<br/>+ 對話紀錄"] --> rewrite["查詢改寫<br/>依最近對話補足<br/>代名詞與省略"]
+
+    rewrite --> fan{{"平行檢索"}}
+    fan --> vec["向量檢索<br/>嵌入 kNN"]
+    fan --> lex["關鍵字檢索<br/>BM25 + jieba + OpenCC"]
+
+    vec --> fuse["Reciprocal Rank Fusion<br/>正規化後，每個清單都排第一<br/>的段落得 1.0"]
+    lex --> fuse
+
+    fuse --> weight["可信度與時效加權<br/>final = rrf × w"]
+    weight --> rr["Cross-encoder 重排序<br/>查詢補上網站名稱"]
+    rr --> topk["取前 K 個，丟掉弱段落"]
+
+    topk --> gate{"最高分 ≥<br/>confidence_threshold？"}
+    gate -->|"否"| refuse["用訪客的語言婉拒<br/>記錄知識缺口，除非訊息<br/>試圖推翻系統指示<br/>answered = false"]
+    gate -->|"是"| prompt["依據式提示詞<br/>編號段落 + 角色設定<br/>+ 引用規則"]
+
+    prompt --> stream["透過 SSE 串流 token"]
+    stream --> emit["引用、延伸問題、軌跡、done"]
+    emit --> store["儲存訊息、用量與軌跡"]
+```
+
+**為什麼要融合，而不只用向量。** 向量檢索擅長換句話說，卻不擅長產品代碼、錯誤訊息、專有名詞這類精確字串；
+關鍵字檢索剛好相反。Reciprocal Rank Fusion 依排名而不是分數合併兩者，所以兩個後端的分數不需要可比較。
+除以 `n_lists / (k + 1)` 讓結果容易解讀：在每個清單都排第一的段落剛好得 `1.0`，這也讓同一個信心門檻在不同專案間有意義。
+
+**為什麼在門檻前加權。** 半年沒人驗證過的文件，不該和剛審閱過的文件用同一個標準過關，所以可信度加權在門檻讀取分數之前套用。
+開啟重排序時，門檻改看重排序器的分數；見[已知限制](#6-cross-encoder-重排序)。
+
+**為什麼重排序查詢要補上網站名稱。** 訪客常問「你們的電話是幾號？」或「貴校校長是誰？」，卻不會提到網站名稱。
+Cross-encoder 拿這個問題去比對標題是「聯絡我們 – 國立中央大學」的頁面，無法知道「貴校」指的就是那所大學。
+當多數頁面標題都有同一個網站名稱時，遇到問「你們」、「你的」、「本校」或「貴校」的問題，重排序查詢就會補上它。
+在國立中央大學網站的端對端測試中，這讓這類問題從婉拒變成有信心、附引用的回答。
 
 ---
 
 ## RAG 管線詳解
 
-這一節依序說明管線的每個階段，以及程式中實際使用的預設值。
-
 ### 1. 匯入與切塊
 
-| 步驟 | 做什麼 | 備註 |
+| 步驟 | 做了什麼 | 備註 |
 | --- | --- | --- |
-| 載入 | 解析 PDF、DOCX、Markdown 與純文字；網頁會去除導覽列、頁首與頁尾只保留正文；文字以 UTF-8、Big5 或 GB18030 解碼 | 單檔 25 MB |
-| 遞迴切塊 | 以能放得下的最大自然邊界切分：段落、換行、中英文句讀，最後才是詞，因此很少把一句話切成兩半 | 相鄰段落保留重疊 |
-| Contextual Retrieval | 可選。由聊天模型為每段寫一句「這段在文件中講什麼」的定位說明，與段落一起嵌入，但不會顯示在引用中 | 限制並行數量 |
-| 嵌入 | 段落分批轉成 Dense 向量 | 分批處理 |
-| 建立索引 | 向量寫入 FAISS（正規化後做內積，`IndexFlatIP`）或 pgvector（cosine）；文字寫入 SQLite FTS5（BM25）或 Postgres `tsvector`（`ts_rank`） | — |
+| 載入 | 解析 PDF、DOCX、Markdown 和純文字；網頁縮減成可讀內容；文字以 UTF-8、Big5 或 GB18030 解碼 | 每個檔案 25 MB |
+| 切塊 | `CHUNK_STRATEGY=auto` 會把有 Markdown 標題的文件依章節切開，保留章節路徑當上下文；其他文字則遞迴地在放得下的最大自然邊界切開（標題、段落、行、中英文句末標點，最後是字詞） | 800 字元，重疊 120 |
+| Contextual Retrieval | 對話模型為每個段落寫一句話，說明它在文件中的位置；這句話和段落一起嵌入，但不會出現在引用裡 | 預設開啟，並發數有上限 |
+| 嵌入 | 段落分批嵌入 | — |
+| 建立索引 | 向量存進 FAISS（正規化向量的內積）、sqlite-vec、pgvector 或 Qdrant；文字存進 SQLite FTS5（BM25）、Postgres `tsvector` 或 Qdrant 的關鍵字索引 | — |
 
-重疊確保跨越邊界的資訊至少完整出現在其中一段。中英混排有特別處理：中文標點（`。！？；：、，`）是切分
-邊界；全文檢索以 jieba 斷詞，並用 OpenCC 統一簡繁體，所以「退貨」與「退货」能互相匹配。
+有重疊，跨越邊界的事實至少會完整出現在一個段落裡。中英混雜的內容有特別處理：中文標點（`。！？；`）視為句子邊界，
+關鍵字檢索用 jieba 斷詞、用 OpenCC 統一繁簡，所以「退貨」和「退货」都能匹配。
 
 ### 2. 理解問題
 
-當提問指涉前文，例如「那信用卡呢？」，Agent 會依最近幾輪對話補齊代名詞與省略的部分。
-可以單獨理解的問題會直接進入檢索。原始問題與實際用於檢索的查詢都會保留在軌跡中。
-最新提問明確使用中文、英文或日文時，預設以該語言回覆。API 可指定回覆語言，難以判斷時則沿用對話或專案設定。
+問題提到前面的對話時（「那刷卡呢？」），Agent 會依最近的對話紀錄把它改寫成獨立的查詢。本身就完整的問題直接進入檢索。
+軌跡會記錄原始問題和實際使用的查詢。
 
 ### 3. 混合檢索
 
-Dense 與全文檢索**同時並行**，各自最多取回 `RETRIEVAL_CANDIDATES`（30）筆：
+向量檢索和關鍵字檢索**平行**執行，各自最多回傳 `RETRIEVAL_CANDIDATES` 筆（預設 30）。查詢還在嵌入時，關鍵字檢索就已經開始。
 
-- **Dense 檢索**找出用不同說法表達同一件事的段落（「退款期限」↔「退貨時間」）。
-- **全文檢索（BM25）**找出 Dense 模型容易模糊掉的精確字詞：產品型號、錯誤訊息、條款編號、專有名詞。
+- **向量檢索**找出用不同字詞表達同一件事的段落（「退款期限」↔「退貨期間」）。
+- **關鍵字檢索（BM25）**找出向量模型容易模糊掉的精確字串：產品代碼、錯誤訊息、條款編號、人名。
 
 ### 4. Reciprocal Rank Fusion
 
-兩份結果依「排名」而不是「分數」合併，因此兩者不相容的分數尺度永遠不會直接比較：
-
 ```
-rrf(d) = Σ（每份清單）1 / (k + rank(d))      k 為平滑常數
-正規化 = rrf(d) / (清單數 / (k + 1))
+rrf(d) = Σ over lists  1 / (k + rank(d))      k = 60
+normalized = rrf(d) / (n_lists / (k + 1))
 ```
-
-正規化讓融合分數容易解讀：在每份清單都排第一的段落，分數剛好是 `1.0`。也因此單一的信心門檻，在不同專案
-之間代表相同的意義。
 
 ### 5. 可信度與時效加權
 
 ```
 w = base + (1 − base) · trust_score       （段落層級，0–1）
-w = w · stale_penalty   若文件已過期（超過 staleness_days 未驗證）
-score = 正規化 rrf · w
+w = w · stale_penalty   若文件超過 staleness_days（預設 180）未驗證
+score = rrf_normalized · w
 ```
-
-加權發生在信心門檻**之前**，所以在融合路徑上，來源的可信度與新舊會直接影響 Agent 要不要回答，而不只是
-影響排序。
 
 ### 6. Cross-encoder 重排序
 
-可選。融合後的候選段落會交給 Cross-encoder（預設為多語言模型，可用 `RERANK_MODEL` 更換）重新評分。它會把問題與
-段落放在一起閱讀，而不是比較兩個各自獨立的向量，所以更精準但也更慢，因此只用在融合後的候選清單上，而不是
-整個索引。原始分數經 sigmoid 壓到 0–1 後成為段落分數，取前 `RETRIEVAL_TOP_K`（6）段進入下一步。若重排序器
-沒有安裝或執行失敗，會保留融合後的順序；此時軌跡中的 `reranked_hits` 為空，也不會有 `rerank` 耗時。
+融合後的短名單由 cross-encoder 重新評分，它會把查詢和每個段落放在一起讀（預設 `BAAI/bge-reranker-v2-m3`，
+也可以用 Cohere、Jina 或 Voyage 的託管重排序器）。原始分數壓縮到 0–1 後成為段落分數；前 `RETRIEVAL_TOP_K` 個段落
+（預設 6）進入下一步，若 `RERANK_MIN_SCORE` 大於 0，弱段落不會進入提示詞和引用。重排序器沒有安裝或執行失敗時，
+保留融合後的順序，軌跡裡也不會有重排序耗時。
 
-> **已知限制。** 啟用重排序時，Cross-encoder 的分數會取代加權後的分數，所以可信度與時效加權只影響候選清單，
-> 不影響最後的門檻判斷。保留兩種分數並有意識地合併，是[研發路線](#研發路線agentic-檢索)中證據判斷的一部分。
+> **已知限制。** 執行重排序時，cross-encoder 分數會取代經過可信度與時效加權的分數，所以這些乘數會影響短名單，
+> 卻不影響最後的門檻。刻意結合兩者是[發展路線](#發展路線)的一部分。
 
 ### 7. 信心門檻
 
 ```
-confidence = 前 K 段中的最高分
-confidence ≥ 專案的 confidence_threshold → 回答
-否則 → 婉拒
+confidence = max(score over the top-K passages)
+answer   if confidence ≥ project.confidence_threshold     （預設 0.35）
+abstain  otherwise
 ```
 
-婉拒是正式的結果之一：Agent 會串流一個 `abstain` 階段，用訪客的語言說明文件沒有涵蓋這個問題，把訊息標記為
-`answered = false`，並把問題正規化、去重後記錄為知識缺口，同時累計出現次數。
+婉拒是正式的結果之一：Agent 串流 `abstain`，用訪客的語言回覆文件沒有涵蓋這個問題，把訊息標為 `answered = false`，
+並記錄一筆經過正規化、去重、附出現次數的知識缺口。
 
-### 8. 依據證據生成回答
+### 8. 依據式生成
 
-Prompt 包含人格與 System Prompt、編號的段落，以及「只能依據這些段落作答並以編號引用」的指示。Token 透過
-SSE 串流，引用會對應回文件標題與網址。完成後，訊息與其軌跡會被保存。
-
-**知識缺口變成內容待辦。** 未通過門檻的問題會正規化並記錄出現次數，在儀表板依實際需求排序。模型可以草擬
-回答給人審核，核准後的回答會直接寫回知識庫並建立索引。這個佇列會明確告訴你下一份該寫的文件是什麼。
+提示詞包含角色設定與系統提示詞、編號段落，以及只能根據這些段落回答並以編號引用的指示。重複的來源資訊會換成簡短的參照
+（`CONTEXT_COMPRESSION_ENABLED`，預設開啟）以節省 token。Token 透過 SSE 串流；引用對應到文件標題和網址；最多建議兩個延伸問題。
+接著儲存訊息、所有模型呼叫的 token 用量和軌跡。
 
 ---
 
 ## 知識匯入流程
 
-匯入是非同步的。API 在工作排入佇列後立即回應，儀表板會輪詢文件狀態，所以大量爬取不會卡住任何請求。
+匯入是非同步的：工作一排進佇列 API 就回應，後台會追蹤每個來源的進度，所以大型爬取不會卡住任何請求。
 
 ```mermaid
 flowchart LR
     subgraph sources["來源"]
         up["上傳檔案<br/>PDF · DOCX · Markdown · 純文字"]
-        crawl["網站爬取<br/>同網域 BFS"]
+        crawl["網站爬取<br/>同源 BFS"]
         sm["Sitemap"]
         conn["Notion · Google Docs"]
     end
 
-    subgraph expand["探索"]
-        robots["遵守 robots.txt<br/>限速抓取"]
-        readable["移除導覽列、頁首、頁尾<br/>擷取正文"]
+    subgraph expand["探索與擷取"]
+        robots["robots.txt · 轉址檢查<br/>限速抓取"]
+        readable["可讀內容<br/>移除跨頁重複的選單<br/>保留頁尾聯絡資訊"]
         play["Playwright 備援<br/>靜態 HTML 太少時"]
+        scr["Scrapling 選擇器<br/>依主機設定，選用"]
     end
 
     subgraph process["處理"]
         parse["解析與解碼<br/>utf-8 · big5 · gb18030"]
-        chunkit["遞迴切塊<br/>相鄰段落重疊"]
-        ctx["Contextual Retrieval<br/><i>可選</i><br/>LLM 為每段寫定位句"]
+        ocr["掃描 PDF 的 OCR<br/><i>選用</i>"]
+        chunkit["依章節或<br/>遞迴切塊"]
+        ctx["每個段落的<br/>定位說明"]
         emb["分批嵌入"]
     end
 
-    subgraph out["寫入"]
-        docrow["文件資料列<br/>摘要 · token 數 · 狀態"]
+    subgraph out["儲存"]
+        docrow["文件資料列<br/>雜湊 · token · 狀態"]
         chunks["段落資料列<br/>+ 可信度分數"]
-        index[("向量 + 全文索引")]
+        index[("向量 + 關鍵字索引")]
         hook["webhook: document.indexed"]
     end
 
@@ -385,317 +489,249 @@ flowchart LR
     sm --> readable
     conn --> parse
     readable -.->|"內容太少"| play -.-> parse
+    robots -.->|"有設定的主機"| scr -.-> parse
+    parse -.-> ocr -.-> chunkit
     parse --> chunkit --> ctx --> emb
     emb --> docrow --> chunks --> index --> hook
 ```
 
-**爬取行為。** 爬蟲只停留在指定的網域、遵守 `robots.txt`、在請求之間加入延遲，並在達到頁數上限時停止。這是成本與雜訊控制，因為每一頁都要花一次嵌入。靜態 HTML 擷取不到足夠文字的頁面，在安裝 Playwright
-擴充後會改用無頭瀏覽器渲染。
+**爬取。** 爬蟲只停留在給定的來源網域，遵守 `robots.txt`，每一次轉址都依位址政策檢查，請求之間有延遲，
+並在頁數上限停止（預設 25，可依來源調整）。Sitemap（包含巢狀 sitemap）會預先填入佇列。安裝 `crawl` extra 後，
+靜態 HTML 擷取到的文字太少的頁面會改用無頭瀏覽器渲染。對於列在 `CRAWL_CONTENT_SELECTORS` 的主機，
+`scrapling` extra 只會擷取你指定的內容。
 
-**刪除會連帶清除。** 移除一個匯入來源，會一併移除它產生的文件與向量，一次爬取可以一個動作完整撤銷。
+**擷取可讀內容，不是版面外框。** 導覽列、頁首、頁尾和側欄會被移除，但用一般 `div` 做的頁尾裡的聯絡資訊會保留。
+放在主要內容裡的 CMS 選單、麵包屑和下拉選單，會依 class 名稱和連結密度辨識；只有跨頁重複出現的區塊才會被丟掉，
+所以只出現在單一頁面的清單（例如某個學院的系所列表）會留下來。
 
----
+**進度看得到。** 每個來源都會回報目前步驟（抓取、解析、OCR、嵌入、儲存），失敗時說明是哪一步、為什麼失敗。
+租約權杖確保每份文件只由一個 worker 處理，逾時的工作會被回收。網站上消失的頁面，只有在探索和索引都完整結束後才會刪除，
+所以爬到一半的結果永遠不會刪掉好的內容。
 
-## 功能總覽
-
-### 匯入與索引
-
-- 上傳 PDF、DOCX、Markdown、純文字，單檔 25 MB，依內容類型與副檔名雙重判斷格式
-- 選用的 OCR：以能讀圖的模型辨識掃描版 PDF，最多 4 頁並行，並有頁數上限
-- 同網域 BFS 網站爬取，遵守 `robots.txt`，擷取正文，可選無頭瀏覽器處理 JavaScript 渲染的頁面
-- Sitemap 展開，支援巢狀 Sitemap
-- Notion 與 Google Docs 連接器
-- 針對中英混排調校的遞迴切塊
-- 可選的 Contextual Retrieval
-- 以 Redis 與 arq 執行背景工作，未設定佇列時改用內建執行器
-- 匯入分步驟追蹤（擷取、解析、OCR、嵌入、儲存），失敗時顯示是哪一步與原因
-- 以 lease token 確保同一份文件只有一個 worker 處理，逾時的工作會自動恢復
-- 以 Alembic 版本化管理資料庫結構，API 與 worker 啟動時自動升級
-- 可重新索引單一來源或整個專案
-- 刪除時連帶清除文件、段落與向量
-
-### 檢索與回答
-
-- 回答前以 `status` 事件串流即時推理步驟
-- 逐字 SSE 串流，回答立即開始出現
-- 對話記憶：追問會先依最近幾輪對話改寫再檢索
-- Dense 與 BM25 混合檢索，並行執行
-- 正規化的 Reciprocal Rank Fusion
-- 可選的 Cross-encoder 重排序，以及最低分數門檻（`RERANK_MIN_SCORE`）過濾弱段落
-- 選用的查詢路由：閒聊不檢索直接回覆，規則判斷不了時模型檢查與檢索同時進行
-- 選用的自適應檢索：證據不足時改寫查詢再檢索，最多 3 輪，每輪只重排序新的候選段落
-- 在信心門檻前套用可信度加權與過期懲罰
-- 引用對應回文件標題與網址
-- 每個專案各自的信心門檻，以訪客語言婉拒
-- 中文感知的文字處理（jieba 斷詞、OpenCC 簡繁正規化）
-
-### 多租戶平台
-
-- 組織、使用者與專案
-- 三種權限與前綴各不相同的 API 金鑰
-- 每把金鑰的允許來源（網站網域或原生 App ID）與速率限制
-- 每個專案各自的模型供應商、門檻、過期天數與 System Prompt
-- 用來快速建立專案提示詞與 Widget 設定的人格範本
-- 文件層級的啟用與停用，停用後不參與檢索
-- 標籤、篩選與各標籤統計
-
-### 營運
-
-- 由實際專案狀態計算的六步上線檢查清單，附「下一步」捷徑
-- 安裝驗證：嵌入設定頁會等待第一則來自真實網站的對話並確認上線（從儀表板發起的對話會另外標記，不列入計算）
-- 總覽頁的「建議下一步」，依知識缺口、待核准草稿、婉拒率、過期文件與金鑰安全推導
-- ⌘K 指令面板，快速前往頁面、執行動作與切換專案
-- 每則訊息保存檢索軌跡，可在儀表板檢視，包含各階段耗時、每一輪的檢索結果與使用的模型
-- 每則訊息記錄 token 用量（含路由、改寫查詢等回答前的模型呼叫）、回答模型與耗時
-- 附「與上期比較」的數據分析：對話與訊息量、每日已回答與婉拒、對照專案門檻的信心分布、對話來源、滿意度、
-  過期文件、Token 用量，每張圖都能切換成資料表
-- 知識缺口佇列，含出現次數、LLM 草擬回答，以及一鍵寫回知識庫
-- 訊息層級的讚與倒讚回饋
-- 對話瀏覽與匯出
-- 附 HMAC 簽章、傳送紀錄、重試與測試觸發的對外 Webhook
-- 可選的 Sentry 錯誤追蹤
-
-### 嵌入式 Agent
-
-- 一段 `<script>`，以 data 屬性設定
-- 狀態提示（線上、思考中、輸入中）、已讀提示，以及即時推理面板
-- 有節奏的逐字呈現，遇到標點會稍作停頓，讀起來更自然
-- 引用標籤、回饋按鈕，以及網路錯誤時的重試
-- Shadow DOM 隔離，零執行期相依
-- 以發佈用金鑰向 API 讀取設定，修改外觀不必重新部署
-- 可自訂主色、淺色／深色／跟隨系統的外觀、顯示角落、頭像、問候語、人格與起始問題
-- 串流回答，附行內引用與 Markdown 渲染
-- 淺色、深色與自動主題；多語系介面
-
-### 其他用戶端與工具
-
-- Chrome 擴充功能：不用登入就能對任何網站提問；網站本身有 EmbAId 助理時直接打開它
-- 環境診斷工具（`tools/setup_cli`）：檢查 macOS Apple Silicon 與 Windows 10／11 的本機部署環境；
-  引導式安裝精靈目前支援 macOS
+**刪除會連帶處理。** 移除來源會一併移除它產生的文件和向量，一次爬取一個動作就能復原。
 
 ---
 
-## 研發路線：Agentic 檢索
+## 知識缺口循環
 
-目前的 Agent 走的是固定且有界的路徑。已上線的第一步是選用的查詢路由與自適應檢索：Agent 會略過閒聊的檢索，
-並在證據不足時換個查詢再試，輪數由程式限制。下一階段正在研究中，**尚未上線**，目標是讓檢索更具自主性，
-並能判斷證據本身：
+婉拒是修正的起點，不是死路。
 
-- **自主調用工具（Tool Use）。** Agent 自行判斷要再搜尋一次、閱讀整份文件，還是向訪客反問以釐清條件。
-  先從唯讀工具與轉介草稿開始，再開放會改變外部狀態的操作。
-- **多輪思考與自主規劃。** 把問題拆成子問題、進行多輪檢索，並在回答前自我檢查。輪數、成本與時間上限都由
-  模型之外的程式控制，每一步都留在軌跡中。
-- **文件衝突與資訊過期下的補查與拒答決策。** 相關不等於正確：一段文字可能符合問題，卻描述了已被取代的政策、
-  不同的產品版本，或不適用於這位訪客的條件。Agent 將能分辨「版本不同」「適用對象不同」與「真正矛盾」，
-  再決定要**回答、補查更多證據，或婉拒**，而不是預設最新的來源一定是對的。
-- **知識同步與存取層級。** 排程同步、版本歷史與增量更新；匿名訪客只能檢索公開內容。
-
----
-
-## 技術棧
-
-| 面向 | 選擇 |
-| --- | --- |
-| API | FastAPI、Uvicorn、SSE 串流、自動產生的 Swagger 與 ReDoc |
-| 模型串接 | LangChain 供應商整合 |
-| 聊天模型 | Anthropic、OpenAI、Ollama，每個專案可選 |
-| 嵌入模型 | OpenAI 或 Ollama，每個專案可選 |
-| 重排序 | `sentence-transformers` Cross-encoder（可選 `rerank` 擴充） |
-| 向量檢索 | 本機用 FAISS，Postgres 上用 pgvector |
-| 全文檢索 | 本機用 SQLite FTS5，部署時用 Postgres `tsvector` |
-| 關聯式資料庫 | SQLAlchemy 2 async，搭配 SQLite 或 Postgres |
-| 中文處理 | jieba 斷詞、OpenCC 正規化 |
-| 驗證 | argon2 密碼雜湊、PyJWT access 與 refresh token、Google OAuth |
-| 佇列 | Redis 上的 arq，附內建備援 |
-| 物件儲存 | S3 或 MinIO，備援為本機檔案系統 |
-| 爬取 | httpx 與 BeautifulSoup，可選 Playwright（`crawl` 擴充） |
-| 儀表板 | Next.js 15、React 19、TypeScript、CSS 自訂屬性 |
-| Widget | 原生 TypeScript、esbuild、Shadow DOM、零執行期相依 |
-| 官網 | 靜態 HTML、原生 WebGL 粒子、無框架 |
-| SDK | TypeScript、tsup（ESM + CJS + 型別），零執行期相依 |
-| 工具鏈 | uv（Python）、pnpm workspaces、ruff、mypy、ESLint、Vitest、pytest |
-| CI/CD | GitHub Actions、Docker Compose |
-
----
-
-## 專案結構
-
-```
-EmbAId-Agent/
-├── apps/
-│   ├── api/                     FastAPI 後端，uv 指令請在此目錄執行
-│   │   ├── src/
-│   │   │   ├── main.py          App 工廠、中介層、路由註冊
-│   │   │   ├── config.py        以環境變數為基礎的設定
-│   │   │   ├── db/              SQLAlchemy 模型、async session、Alembic migrations、ID 工具
-│   │   │   ├── search/          後端介面 + sqlite_faiss、postgres、factory
-│   │   │   ├── rag/             pipeline、router、retriever、rerank、rewrite、prompt、usage
-│   │   │   ├── ingestion/       loaders、web crawl、connectors、chunking、contextual、ocr、jobs
-│   │   │   ├── providers/       聊天與嵌入模型供應商註冊
-│   │   │   ├── security/        argon2、JWT、API 金鑰雜湊、HMAC 簽章
-│   │   │   ├── api/             routers/、services/、deps、errors、middleware
-│   │   │   └── tasks/           arq 佇列與 worker
-│   │   └── tests/               以假物件替代搜尋、嵌入與聊天的離線測試
-│   ├── dashboard/               Next.js 管理主控台
-│   ├── widget/                  嵌入式 Agent（Shadow DOM）+ 示範頁
-│   ├── extension/               Chrome 擴充功能（任何網站的訪客問答）
-│   └── landing/                 靜態官網，含 WebGL 粒子首頁與現場示範
-├── packages/
-│   └── sdk-js/                  @embaid/sdk-js 官方 TypeScript 用戶端
-├── tools/
-│   └── setup_cli/               環境診斷工具與安裝精靈
-├── docker/                      docker-compose.yml 與 Dockerfile
-└── .github/                     CI 工作流程與 README 截圖
+```mermaid
+flowchart LR
+    ask["訪客提問"] --> gate{"證據超過<br/>門檻？"}
+    gate -->|"是"| answer["附引用的回答"]
+    gate -->|"否"| gap["知識缺口<br/>正規化、計數"]
+    gap --> draft["起草答案<br/>只用相關段落"]
+    draft --> fill["管理者補上每個<br/>【待補充】空格"]
+    fill --> approve["核准"]
+    approve --> kb["索引進<br/>知識庫"]
+    kb --> ask
 ```
 
-`apps/api` 是以 uv 管理的獨立 Python 專案；dashboard、widget 與 SDK 組成 pnpm workspace。
-Landing page 有獨立的 Node 建置腳本，貢獻與維護指南則放在 repository 根目錄。
+1. **收集。** 低於門檻的問題會正規化並去重，附上出現次數，所以佇列依真實需求排序。試圖推翻 Agent 指示的要求會被婉拒，但不會進入佇列。
+2. **起草。** 對話模型用專案的語言起草答案，只使用重排序器認為和問題相關的段落。沒有相關段落時，草稿是一份留空的範本而不是瞎猜，
+   也不會呼叫模型。段落沒寫到的事實會標成「【待補充】」（英文為 *[To fill in]*）。
+3. **核准。** 還有任何空格時無法核准，已經解決的缺口也不能再起草或發布。核准的答案會變成一份文件並立即索引，下一位訪客就能得到附引用的回答。
+4. **略過**不該回答的缺口，它會離開佇列。
+
+---
+
+## 訪客模式
+
+訪客模式讓 Chrome 擴充功能能在沒有嵌入 EmbAId 的網站上運作。它根據訪客正在讀的內容回答，什麼都不留。
+
+- **匿名裝置權杖。** 第一次使用時，擴充功能向 `POST /v1/guest/device` 取得一個有簽章的權杖。不需要帳號、沒有個人資料；
+  每個位址每天能取得的新權杖數量有限制。
+- **先看目前頁面。** `POST /v1/guest/chat` 收到問題和目前頁面的可讀文字，立刻根據最相關的段落回答。
+- **網站其他頁面，由訪客的瀏覽器讀取。** 擴充功能在背景讀取同一網站最多 20 個頁面，每秒一頁，遵守 `robots.txt`、`noindex`
+  和 `nofollow`，不送 cookie，再用 `PUT /v1/guest/pages` 上傳文字。
+- **私有且暫時。** 文字只存在該裝置與該網站專屬的記憶體索引裡，永遠不會寫進專案、對話或資料庫，閒置一小時後刪除
+  （`GUEST_INDEX_IDLE_SECONDS`），也可以用 `DELETE /v1/guest/pages` 主動刪除。
+- **有上限。** 預設每個裝置每小時 30 個問題、每個位址每天 200 個。訪客回答使用 `GUEST_CHAT_PROVIDER` 和 `GUEST_CHAT_MODEL`，
+  沒設定時沿用伺服器預設值；`GUEST_ENABLED=false` 會關閉整個模式。
+- **說明失敗原因。** 模型無法回答時，串流的 `error` 事件會帶一個[錯誤代碼](#錯誤代碼)，例如 `model_timeout` 或
+  `provider_auth_failed`，擴充功能會告訴訪客這代表什麼。供應商的錯誤訊息可能引用到頁面內容，因此永遠不會出現在回應或日誌裡。
+
+---
+
+## 評估與研究
+
+預設流程中的每個檢索選擇都經過量測。[`tools/`](tools) 底下的工具保留了逐題資料和重跑的指令。
+
+| 實驗 | 量測什麼 | 結果 |
+| --- | --- | --- |
+| [檢索消融實驗](tools/retrieval_eval/README.md) | 在完整的 BEIR SciFact、NFCorpus 測試集與校園測試集上比較向量、關鍵字與 RRF，附 bootstrap 信賴區間；比較各搜尋後端 | 混合 RRF（k = 60）勝過只用向量：nDCG@10 在 SciFact 為 0.713 對 0.703、NFCorpus 0.352 對 0.347、校園測試集 0.842 對 0.759。 |
+| [校園測試集](tools/ncu_eval/README.md) | 針對國立中央大學網頁的 24 題中英雙語問題，附來源標註、事實要點和無法回答的負例 | 抓到一次擷取退化（nDCG@10 0.842 → 0.767），因此改成只丟掉跨頁重複的選單。 |
+| [爬蟲比較](tools/crawler_comparison/README.md) | 在重播的校園頁面上比較 Scrapling、Crawlee 和 Crawl4AI | 三者都保留了 28/28 個標註片段；Scrapling 冷啟動批次最短，因此選來做依主機的擷取。 |
+| [切塊](tools/chunk_eval/README.md) | 依章節切塊與遞迴切塊 | 有標題的文件自動使用依章節切塊。 |
+| [上下文壓縮](tools/context_eval/README.md) | 可還原的來源參照能省下多少提示詞 token | 預設開啟。 |
+| [HyDE](tools/hyde_eval/README.md) | 假設文件式查詢擴充 | 未採用：每題中位數約多 805 ms，整體沒有提升。 |
+| [圖譜重排序](tools/graph_eval/README.md) | 針對需要兩個來源的問題，比較詞彙圖與主機圖擴散 | 保留為實驗功能；得失大致抵銷。 |
+| [證據批判](tools/critic_eval/README.md) | 用本機批判模型比對回答與檢索到的頁面 | 保留為實驗功能；漏掉了部分沒有依據的回答。 |
+| [供應商轉接器](tools/provider_eval/README.md) | 對話、嵌入與重排序轉接器 | 對話與嵌入模型分開挑選的建議。 |
+| [校園示範](tools/ncu_demo/README.md) | 重播經過來源檢查的回答和一次婉拒 | 簡報用的錄製導覽。 |
+
+結果是在固定資料上的本機量測。更換嵌入模型或搜尋後端時，請規劃重新索引。
+
+---
+
+## 發展路線
+
+目前已上線：有上限的閒聊路由，以及由程式限制輪數的自適應檢索。研究中、**尚未上線**的有：
+
+- **工具使用。** Agent 自己決定要不要再搜尋、讀完整份文件，或向訪客提出澄清問題；先從唯讀工具開始，再考慮會改變外部狀態的工具。
+- **多輪推理。** 把問題拆成子問題，回答前檢查自己的草稿；輪數、成本和時間由模型以外的程式限制，每一步都記在軌跡裡。
+- **衝突與過時的證據。** 分辨不同版本、不同對象和真正的矛盾，再決定回答、繼續檢索或婉拒，而不是假設最新的來源一定對。
+- **自動補上缺口。** 新內容索引後重新檢查未解決的缺口，解決現在答得出來的，並合併幾乎重複的問題。
+- **知識同步與存取層級。** 定期同步來源並保留版本紀錄，匿名訪客只檢索公開內容。
 
 ---
 
 ## 快速開始
 
-EmbAId Agent 有三種執行方式。不論哪一種，文件、向量和對話紀錄都只會存在你自己掌控的機器上。
+每一種方式都把文件、向量和對話留在你掌控的機器上。
 
-| 方式 | 需要準備 | 適合情境 |
+| 方式 | 需要 | 適合 |
 | --- | --- | --- |
-| **A. 本機加 Ollama** | Python、Node、[Ollama](https://ollama.com) | 想免費試用，或資料完全不能離開這台電腦。 |
-| **B. 本機加雲端模型** | Python、Node、Anthropic 和（或）OpenAI 的 API 金鑰 | 想要最好的回答品質，可以接受依用量付費給模型供應商。 |
-| **C. Docker** | 有 Compose 的 Docker | 想要接近正式環境的架構：Postgres、Redis 和獨立的 worker。 |
+| **引導式安裝** | macOS Apple Silicon，或 Debian 12/13、Ubuntu 22.04/24.04（x86_64） | 想讓腳本檢查電腦、補裝缺少的工具並寫好設定。 |
+| **A. 本機 + Ollama** | Python、Node、[Ollama](https://ollama.com) | 想免費使用，或資料絕對不能離開這台電腦。 |
+| **B. 本機 + 雲端模型** | Python、Node、模型供應商金鑰 | 想要最好的回答品質，可以接受依用量付費。 |
+| **C. Docker** | Docker 與 Compose | 想要正式環境的架構：Postgres、Redis 和獨立 worker。 |
 
-A 和 B 不需要資料庫伺服器、Redis 或 Docker。預設使用 SQLite、FAISS，背景工作直接在 API 裡執行。
+A 和 B 不需要資料庫伺服器、Redis 或 Docker：預設就是 SQLite、FAISS 和行程內的工作執行器。
 
-### 前置需求
+### 引導式安裝
+
+[安裝精靈](tools/setup_cli/README.md)會在需要時下載固定版本、驗證過 checksum 的 `uv` 和 Python 3.13，安裝相依套件、
+產生設定檔，也可以幫你設定 Ollama。`--dry-run` 只顯示計畫，不做任何變更。
+
+```bash
+bash tools/setup_cli/setup.sh --lang zh-TW --mode quick   # 或 --mode custom、--dry-run
+```
+
+**環境檢查（Environment Doctor）**是唯讀的，也能在 Windows 10/11 上執行。它會做 17 項檢查（工具版本、API 的虛擬環境與相依套件、
+`apps/api/.env`、Ollama 等），以中文或英文、純文字或 JSON 回報：
+
+```bash
+uv run --project tools/setup_cli --no-sync python -B -m setup_cli.doctor --lang zh-TW
+```
+
+### A 到 C 的前置需求
 
 | 工具 | 版本 | 安裝方式 |
 | --- | --- | --- |
-| Python | 3.13 | 第一次執行 `uv sync` 時，`uv` 會自動下載 |
+| Python | 3.13 | 第一次 `uv sync` 時由 `uv` 下載 |
 | [uv](https://github.com/astral-sh/uv) | 最新版 | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
 | Node.js | 20 以上 | [nodejs.org](https://nodejs.org) 或 `nvm install 20` |
-| pnpm | 10 | `corepack enable`（repo 已鎖定確切版本） |
-| Ollama | 最新版 | 只有方式 A 需要：[ollama.com/download](https://ollama.com/download) |
-| Docker | 含 Compose v2 | 只有方式 C 需要 |
+| pnpm | 10 | `corepack enable`（repo 已固定版本） |
+| Ollama | 最新版 | 僅 A：[ollama.com/download](https://ollama.com/download) |
+| Docker | 含 Compose v2 | 僅 C |
 
-### 方式 A、B：在本機執行
+### A 與 B：在本機執行
 
-**1. 下載專案並安裝依賴。**
+**1. 複製並安裝。**
 
 ```bash
 git clone https://github.com/ShiYu0318/EmbAId-Agent.git
 cd EmbAId-Agent
-pnpm install                              # 儀表板、widget 與 SDK
-(cd apps/api && uv sync --extra dev)      # API 與它的依賴
+pnpm install                              # 後台、Widget 與 SDK
+(cd apps/api && uv sync --extra dev)      # API 與其相依套件
 pnpm --filter @embaid/widget build        # API 會以 /widget.js 提供這個檔案
 ```
 
-**2. 建立 API 設定檔。** 最快的方式是用設定精靈：它會產生 `JWT_SECRET`、問你要用哪種模型、自動填好對應的
-設定、請你輸入需要的金鑰，還會告訴你該下載哪些 Ollama 模型：
+**2. 設定 API。** API 自己的精靈會產生 `JWT_SECRET`、詢問要用哪些模型、填好對應設定、要求需要的金鑰，並告訴你要拉哪些 Ollama 模型：
 
 ```bash
 cd apps/api
-uv run python -m src.setup                    # 或加上 --preset ollama | anthropic | openai | gemini | groq | openrouter | deepseek
+uv run python -m src.setup      # 或 --preset ollama | anthropic | openai | gemini | groq | openrouter | deepseek
 ```
 
-想手動設定的話，複製範本 `cp .env.example .env`。每一行都有註解，必填的只有兩項：
+想手動設定的話，複製範本（`cp .env.example .env`）。每一行都有註解；必填的只有兩件事：
 
-- `JWT_SECRET`：貼上 `openssl rand -hex 32` 產生的字串。
-- 模型。**方式 A** 先下載兩個模型，再把預設值改成 Ollama：
+- `JWT_SECRET`：`openssl rand -hex 32` 的輸出。
+- 模型。**方式 A** 拉兩個模型，並把預設值指向 Ollama：
 
   ```bash
-  ollama pull llama3              # 對話模型
-  ollama pull nomic-embed-text    # 向量模型
+  ollama pull qwen3.5:4b          # 對話模型
+  ollama pull nomic-embed-text    # 嵌入模型
   ```
 
   ```bash
   DEFAULT_CHAT_PROVIDER=ollama
-  DEFAULT_CHAT_MODEL=llama3
+  DEFAULT_CHAT_MODEL=qwen3.5:4b
   DEFAULT_EMBEDDING_PROVIDER=ollama
   DEFAULT_EMBEDDING_MODEL=nomic-embed-text
   EMBEDDING_DIMENSIONS=768
   ```
 
-  **方式 B** 維持預設值，填入 `ANTHROPIC_API_KEY`（對話）和 `OPENAI_API_KEY`（向量）。也可以混著用，
-  例如向量用 Ollama、對話用雲端模型。
+  **方式 B** 保留預設值（對話用 Anthropic `claude-sonnet-5-5`，嵌入用 OpenAI `text-embedding-3-small`），填入
+  `ANTHROPIC_API_KEY` 和 `OPENAI_API_KEY`，或選擇任何[其他供應商](#模型)。也可以混搭，例如 Ollama 嵌入搭配雲端對話模型。
 
-這些是**新專案**的預設值。專案會沿用建立當下的模型設定，之後可以在儀表板的「設定」頁修改。
+這些是**新**專案的預設值；既有專案會保留原本的模型，直到你在**設定**裡修改。
 
-**一個指令同時啟動。** 在 repo 根目錄執行：
+**3. 在 repo 根目錄用一個指令啟動全部服務：**
 
 ```bash
 pnpm dev
 ```
 
-它會在同一個終端機裡同時執行第 3、4 步，每行輸出前面標上 `[api]` 或 `[dashboard]`。按 Ctrl+C，或其中一個服務
-結束時，兩個服務都會停止。想分開在兩個終端機啟動的話，照第 3、4 步操作即可。
-
-**3. 啟動 API**（第一個終端機）：
+這會在同一個終端機啟動 API 和後台，每一行前面標上 `[api]` 或 `[dashboard]`，按 Ctrl+C 或任一個結束時兩個一起停止。要分開執行的話：
 
 ```bash
-cd apps/api
-uv run uvicorn src.main:app --reload
+cd apps/api && uv run uvicorn src.main:app --reload      # API 在 :8000
+pnpm --filter @embaid/dashboard dev                      # 後台在 :3000，從 repo 根目錄執行
 ```
 
-打開 `http://localhost:8000/health` 確認狀態，它只會回 `{"status": "ok"}`。哪些模型供應商已經設定好，以及
-啟動幾秒後 `EMBEDDING_DIMENSIONS` 和向量模型實際輸出的維度是否一致，請看儀表板的「設定」頁；登入後也可以從
-`GET /v1/system/status` 取得同一份報告。非正式環境的互動式 API 文件在 `/docs`。
+`http://localhost:8000/health` 只回 `{"status": "ok"}`。非正式環境下，互動式 API 文件在 `/docs`。後台的**設定**頁會顯示哪些模型供應商已設定，
+以及 `EMBEDDING_DIMENSIONS` 是否和嵌入模型實際回傳的維度一致。
 
-**4. 啟動儀表板**（第二個終端機，在 repo 根目錄）：
+打開 `http://localhost:3000`，建立帳號後接著看[建立你的第一個 Agent](#建立你的第一個-agent)。
+要讓後台連到別的 API，在 `apps/dashboard/.env.local` 設定 `NEXT_PUBLIC_API_URL`。
+
+**API 的選用 extra：**
 
 ```bash
-pnpm --filter @embaid/dashboard dev
+uv sync --extra dev --extra rerank        # 本機 cross-encoder 重排序（第一次使用時下載模型）
+uv sync --extra dev --extra crawl         # 大量使用 JavaScript 的網站改用無頭瀏覽器
+uv run playwright install chromium        #   加入 crawl extra 後執行一次
+uv sync --extra dev --extra scrapling     # 依主機設定內容選擇器（CRAWL_CONTENT_SELECTORS）
+uv sync --extra dev --extra ocr           # 掃描版 PDF（設定 OCR_ENABLED=true）
+uv sync --extra dev --extra sqlite-vec    # sqlite-vec 搜尋後端
+uv sync --extra dev --extra qdrant        # Qdrant 搜尋後端
 ```
 
-打開 `http://localhost:3000` 註冊帳號，接著照著[建立你的第一個 Agent](#建立你的第一個-agent)操作。儀表板預設連到
-`http://localhost:8000`；要改成其他位址，把 `apps/dashboard/.env.example` 複製成 `apps/dashboard/.env.local`，
-再設定 `NEXT_PUBLIC_API_URL`。
-
-**API 的選用功能：**
+### C：Docker
 
 ```bash
-uv sync --extra dev --extra rerank    # Cross-encoder 重排序（第一次使用時會下載模型）
-uv sync --extra dev --extra crawl     # 爬取大量使用 JavaScript 的網站時，用無頭瀏覽器補抓
-uv sync --extra dev --extra ocr       # 把掃描版 PDF 頁面轉成圖片供 OCR 使用（需設定 OCR_ENABLED=true）
-uv run playwright install chromium    # 加了 crawl 之後執行一次
-```
-
-### 方式 C：Docker
-
-```bash
-cp apps/api/.env.example apps/api/.env    # 照步驟 2 設定 JWT_SECRET 和模型
+cp apps/api/.env.example apps/api/.env    # 依步驟 2 設定 JWT_SECRET 與模型
 docker compose -f docker/docker-compose.yml up --build
 ```
 
-這會啟動 API（`:8000`）、儀表板（`:3000`）、背景 worker、含 pgvector 的 Postgres，以及 Redis。Compose 會自行覆寫
-儲存相關設定：資料和搜尋用 Postgres，工作佇列用 Redis，上傳的檔案存在共用的 volume。API 的映像檔會一併打包並提供
-widget。
+這會啟動 `:8000` 的 API、`:3000` 的後台、背景 worker、含 pgvector 的 Postgres 和 Redis。儲存由 Compose 自行設定：
+資料與搜尋用 Postgres，工作與速率限制用 Redis，上傳檔案放在共用 volume。API 映像檔會建置並提供 Widget。
 
-- **Ollama：** 容器透過 `host.docker.internal` 連到你電腦上的 Ollama。想把 Ollama 也放進 Docker，加上
-  `--profile ollama`，設定 `OLLAMA_BASE_URL=http://ollama:11434`，再用
-  `docker compose -f docker/docker-compose.yml exec ollama ollama pull llama3` 把模型下載進去。
-- **port 被佔用：** 用 `API_PORT`、`DASHBOARD_PORT`、`POSTGRES_PORT`、`REDIS_PORT` 改掉，例如
-  `POSTGRES_PORT=5433 docker compose -f docker/docker-compose.yml up --build`。
-- **對外開放的範圍：** Postgres、Redis、Qdrant 與 Ollama 只發佈在 `127.0.0.1`，因為它們使用預設密碼或沒有驗證。
-  只有 API 與儀表板監聽所有網路介面。
-- **從舊版升級：** 容器現在以非特權使用者（uid 10001）執行。舊版建立的資料 volume 屬於 root，請執行一次
-  `docker compose -f docker/docker-compose.yml run --rm --user root api chown -R app:app /app/data` 交出擁有權。
+- **Ollama：** 容器透過 `host.docker.internal` 連到你電腦上的 Ollama。要改在 Docker 裡跑，加上 `--profile ollama`，
+  設定 `OLLAMA_BASE_URL=http://ollama:11434`，再用 `docker compose -f docker/docker-compose.yml exec ollama ollama pull qwen3.5:4b` 拉模型。
 - **用 Qdrant 取代 pgvector：**
   `SEARCH_BACKEND=qdrant UV_EXTRAS="--extra qdrant" docker compose -f docker/docker-compose.yml --profile qdrant up --build`。
-- **選用套件：** 用 `UV_EXTRAS` 裝進 API 的映像檔，例如
-  `UV_EXTRAS="--extra bedrock --extra rerank" docker compose -f docker/docker-compose.yml up --build`。
-- **不是在 localhost 使用：** 儀表板在建置時就會把 API 位址寫進去，所以要用 API 的公開網址建置：
-  `PUBLIC_API_URL=https://api.example.com docker compose ... up --build`。
+- **映像檔加裝 extra：** `UV_EXTRAS="--extra bedrock --extra rerank" docker compose -f docker/docker-compose.yml up --build`。
+- **連接埠被占用：** 用 `API_PORT`、`DASHBOARD_PORT`、`POSTGRES_PORT` 或 `REDIS_PORT` 改掉。
+- **網路暴露範圍：** Postgres、Redis、Qdrant 和 Ollama 只發布在 `127.0.0.1`，只有 API 和後台監聽所有介面。
+- **不在 localhost 上：** 後台編譯時會寫死 API 位址；請用
+  `PUBLIC_API_URL=https://api.example.com docker compose ... up --build` 建置。
+- **升級舊的安裝：** 容器以 uid 10001 執行。用
+  `docker compose -f docker/docker-compose.yml run --rm --user root api chown -R app:app /app/data` 一次把 root 擁有的資料 volume 移交過去。
 
-### 其他 workspace
+### 其他工作區
 
 ```bash
-pnpm -r build                          # widget、SDK 與儀表板
+pnpm -r build                          # Widget、SDK 與後台
 pnpm -r test                           # 所有 JavaScript 測試
-open apps/widget/demo.html             # widget 隔離示範（需先建置 widget）
-cd apps/landing && pnpm serve          # 官網與實際嵌入的 widget，在 :4180
+open apps/widget/demo.html             # Widget 隔離示範（需先建置 Widget）
+cd apps/landing && pnpm serve          # 附即時 Widget 的官網，在 :4180
 ```
 
-建置公開版官網時，若沒有公開架設的儀表板，可以把登入按鈕隱藏、讓「開始建立 Agent」按鈕導向安裝說明；或者兩者
-都指向你架設好的儀表板：
+公開的官網若沒有託管後台，可以隱藏登入、把註冊指向安裝說明；或者兩者都指向你的主控台：
 
 ```bash
 LANDING_DASHBOARD_URL="" node apps/landing/build.mjs
@@ -706,26 +742,20 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 
 ## 建立你的第一個 Agent
 
-從空白的資料庫，到 Agent 在網站上回答問題。儀表板的上線進度條會依專案的實際狀態，一步步幫你打勾。
+從空資料庫到一個在網站上回答問題的 Agent。新專案會先開啟**快速設定**，依專案實際狀態逐步打勾。
 
-1. **註冊帳號並建立專案。** 在 `http://localhost:3000` 註冊，接著建立專案。人設範本（客服、技術文件、內部知識）
-   會幫你填好系統提示、問候語和建議問題，之後都可以修改。
-2. **加入知識。** 在「知識庫」拖入 PDF、Word、Markdown 或純文字檔，或是加入網站，讓爬蟲在你允許的網域內沿著
-   連結抓取。每份文件都會顯示狀態，索引完成後會從「處理中」變成「就緒」。點開文件可以檢查抽出的文字和切塊，
-   不該公開的內容可以停用。
-3. **調整 Agent。** 在「客製化工作室」設定名稱、頭像、問候語、人設、主題色和建議問題。右邊的預覽就是真正的
-   widget，你看到的就是訪客看到的。點預覽裡的建議問題，可以看到範例回答的樣子。
-4. **部署。** 在「嵌入設定」建立一把可公開金鑰，並列出允許使用它的網站。你會拿到要貼上的程式碼，儀表板右下角的
-   測試機器人也會解鎖，不用離開儀表板就能試用部署後的 Agent。
-5. **測試回答。** 點開右下角的測試機器人提問，展開推理步驟，就能看到檢索到哪些內容、信心多高、引用了哪些來源。
-   「檢索軌跡」可以看任何一則回答的完整細節。
-6. **放到你的網站上。** 把程式碼貼在 `</body>` 前面。嵌入設定頁會等待第一則來自真實網站的對話，收到後就會
-   變成綠色；從儀表板發出的對話會另外標記，不會被當成網站已經接上。
-7. **持續改善。** Agent 答不出來的問題會集中到「知識缺口」，依訪客詢問的次數排序。草擬答案、核准之後，
-   就會直接寫回知識庫。
+1. **建立帳號和專案。** 在 `http://localhost:3000` 註冊（有設定時也能用 Google 登入）並建立專案。角色範本會填好提示詞、招呼語和開場問題。
+2. **加入內容。** 貼上網址開始爬取，或拖進 PDF、Word、Markdown、純文字檔。這一步會逐頁顯示爬取進度，第一批文件完成索引時就打勾。
+   在**知識庫**可以打開任何文件，檢查擷取出的文字和段落，並停用不該公開的內容。
+3. **試用並調整風格。** 選一個角色和顏色，旁邊真正的 Widget 會立刻更新。問一個問題就完成這一步。
+   根據你的內容產生、且每題都確認答得出來的開場問題，會出現在**客製化工作室**。
+4. **上線。** 複製已經填好可公開金鑰的嵌入程式碼，貼到網站的 `</body>` 之前，並把你的網站加進金鑰允許的網站清單。
+5. **確認安裝。** 嵌入頁會等待第一個來自真實網站的對話，收到時就變綠；後台和沙盒金鑰的對話不算數。
+6. **檢查回答。** 打開任何一則回答的**檢索軌跡**，看看檢索到什麼、來自哪些頁面、Agent 有多少信心、每個階段花了多久。
+7. **持續改進。** Agent 答不出來的問題會依需求排序，集中在**知識缺口**。起草、補完、核准：下一位訪客就能得到附引用的回答。
 
-> **沒有網站也能先試嵌入：** 把程式碼存成 `index.html`，在那個資料夾執行 `python3 -m http.server 8080`，
-> 再打開 `http://localhost:8080`。如果金鑰有設定允許網域，要把 `http://localhost:8080` 加進去。
+> **沒有網站也能試嵌入：** 把嵌入程式碼存成 `index.html`，在該資料夾執行 `python3 -m http.server 8080`，再開啟
+> `http://localhost:8080`。如果金鑰有設定允許的來源，記得加上 `http://localhost:8080`。
 
 ---
 
@@ -733,26 +763,26 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 
 | 位置 | 設定什麼 | 何時讀取 |
 | --- | --- | --- |
-| `apps/api/.env` | API 和 worker：儲存、模型、檢索、登入 | 啟動時 |
-| `apps/dashboard/.env.local` | 儀表板：要連到哪個 API | `next build` 或 `next dev` 時（會編譯進程式） |
-| `docker/docker-compose.yml` | Docker 版的覆寫設定：Postgres、Redis、port | `docker compose up` 時 |
-| 儀表板 →「設定」 | 每個專案的模型、信心門檻、語言 | 立即生效 |
+| `apps/api/.env` | API 與 worker：儲存、模型、檢索、驗證、訪客模式 | 啟動時 |
+| `apps/dashboard/.env.local` | 後台：要連哪個 API | `next build` / `next dev` 時（編譯進去） |
+| `docker/docker-compose.yml` | Docker 環境的覆寫值 | `docker compose up` 時 |
+| 後台 → **設定** | 每個專案的模型、回答行為、檢索調校、語言、Webhook | 立即生效 |
+| 後台 → **客製化工作室** | 每個專案的 Widget 外觀和開場問題 | Widget 下次載入時 |
 
-`apps/api/.env` 裡的每一項設定，也可以用同名的環境變數傳入。`apps/api/.env.example` 對每一項都有說明。
+`apps/api/.env` 的每個設定也都能用同名環境變數傳入；`apps/api/.env.example` 有逐項說明。沒列出的設定都是選用的，未設定時就略過。
 
 ### 模型
 
 | 設定 | 選項 | 說明 |
 | --- | --- | --- |
-| `DEFAULT_CHAT_PROVIDER` | `anthropic`、`openai`、`ollama`、[OpenAI 相容服務](#openai-相容服務)或[企業雲](#企業雲) | 負責寫出回答。 |
-| `DEFAULT_CHAT_MODEL` | 該供應商的任一模型名稱 | 例如 `claude-sonnet-5`（預設）、`claude-sonnet-5-5`（較新的 Sonnet，同價位）、`llama3` |
-| `DEFAULT_EMBEDDING_PROVIDER` | `openai`、`ollama`、`gemini`、`openai_compatible`、`azure_openai`、`bedrock`、`vertex` | 把文字轉成搜尋用的向量。 |
-| `DEFAULT_EMBEDDING_MODEL` | 該供應商的任一向量模型 | 見下表 |
-| `EMBEDDING_DIMENSIONS` | 數字 | 必須和向量模型完全一致。 |
+| `DEFAULT_CHAT_PROVIDER` | `anthropic`、`openai`、`ollama`、[OpenAI 相容服務](#openai-相容服務)或[企業雲端](#企業雲端) | 負責撰寫回答。 |
+| `DEFAULT_CHAT_MODEL` | 該供應商的任何模型 | 預設 `claude-sonnet-5-5`；Ollama 用 `qwen3.5:4b` |
+| `DEFAULT_EMBEDDING_PROVIDER` | `openai`、`ollama`、`gemini`、`openai_compatible`、`azure_openai`、`bedrock`、`vertex` | 把文字轉成向量。 |
+| `DEFAULT_EMBEDDING_MODEL` | 該供應商的任何嵌入模型 | 預設 `text-embedding-3-small` |
+| `EMBEDDING_DIMENSIONS` | 數字 | 必須和嵌入模型完全一致（預設 1536）。 |
 | `ANTHROPIC_API_KEY`、`OPENAI_API_KEY` | 你的金鑰 | 只會送給該供應商。 |
-| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama 的位址。 |
-
-常見的向量模型與維度：
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama 監聽的位址。 |
+| `OLLAMA_REASONING`、`OLLAMA_TEMPERATURE` | | `qwen3.5:4b` 預設關閉推理、溫度 0；其他 Ollama 模型維持它們自己的設定。 |
 
 | 供應商 | 模型 | `EMBEDDING_DIMENSIONS` |
 | --- | --- | --- |
@@ -765,109 +795,131 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 
 #### OpenAI 相容服務
 
-很多服務都在自己的網址提供 OpenAI 格式的 API。填好金鑰後，把供應商名稱設為 `DEFAULT_CHAT_PROVIDER`
-（或在儀表板的「設定」為個別專案選擇）就能使用。
+設定金鑰後，把供應商名稱填進 `DEFAULT_CHAT_PROVIDER`，或在各專案中選擇。
 
-| 供應商 | 金鑰設定 | 對話 | 向量 | 範例模型 |
+| 供應商 | 金鑰設定 | 對話 | 嵌入 | 範例模型 |
 | --- | --- | --- | --- | --- |
-| `openrouter` | `OPENROUTER_API_KEY` | 可 | 否 | `anthropic/claude-sonnet-5`（一把金鑰就能用上百種模型） |
-| `groq` | `GROQ_API_KEY` | 可 | 否 | `llama-3.3-70b-versatile`（速度很快） |
-| `gemini` | `GEMINI_API_KEY` | 可 | 可 | `gemini-3.8-flash`、`gemini-embedding-001` |
-| `deepseek` | `DEEPSEEK_API_KEY` | 可 | 否 | `deepseek-flash` |
-| `openai_compatible` | `OPENAI_COMPATIBLE_BASE_URL`，`OPENAI_COMPATIBLE_API_KEY` 可不填 | 可 | 可 | 你的伺服器上的模型：vLLM、LM Studio、Together、Mistral、API 閘道 |
+| `openrouter` | `OPENROUTER_API_KEY` | 支援 | 不支援 | `anthropic/claude-sonnet-5` |
+| `groq` | `GROQ_API_KEY` | 支援 | 不支援 | `llama-3.3-70b-versatile` |
+| `gemini` | `GEMINI_API_KEY` | 支援 | 支援 | `gemini-3.8-flash`、`gemini-embedding-001` |
+| `mistral` | `MISTRAL_API_KEY` | 支援 | 不支援 | `mistral-small-latest` |
+| `deepseek` | `DEEPSEEK_API_KEY` | 支援 | 不支援 | `deepseek-flash` |
+| `openai_compatible` | `OPENAI_COMPATIBLE_BASE_URL`，選用 `OPENAI_COMPATIBLE_API_KEY` | 支援 | 支援 | 你的伺服器跑的任何模型：vLLM、LM Studio、Together、閘道 |
 
-模型名稱經常更新，請以各家的模型清單為準。缺少金鑰的供應商，在儀表板會標示「未設定」。
+模型名稱經常變動，請以各供應商的清單為準。後台會把沒有金鑰的供應商標成*未設定*。
 
-#### 企業雲
+#### 企業雲端
 
-| 供應商 | 設定 | 對話 | 向量 | 安裝 |
+| 供應商 | 設定 | 對話 | 嵌入 | 安裝 |
 | --- | --- | --- | --- | --- |
-| `azure_openai` | `AZURE_OPENAI_ENDPOINT`、`AZURE_OPENAI_API_KEY`，`AZURE_OPENAI_API_VERSION` 可不填 | 可 | 可 | 已內建 |
-| `bedrock` | `AWS_REGION`；憑證走 AWS 標準機制（環境變數、`~/.aws`、IAM 角色） | 可 | 可 | `uv sync --extra bedrock` |
-| `vertex` | `GOOGLE_CLOUD_PROJECT`，`GOOGLE_CLOUD_LOCATION` 可不填；憑證來自 `gcloud auth application-default login` 或服務帳號 | 可 | 可 | `uv sync --extra vertex` |
+| `azure_openai` | `AZURE_OPENAI_ENDPOINT`、`AZURE_OPENAI_API_KEY`，選用 `AZURE_OPENAI_API_VERSION` | 支援 | 支援 | 內建 |
+| `bedrock` | `AWS_REGION`；憑證來自標準 AWS 憑證鏈 | 支援 | 支援 | `uv sync --extra bedrock` |
+| `vertex` | `GOOGLE_CLOUD_PROJECT`，選用 `GOOGLE_CLOUD_LOCATION`；application-default 憑證 | 支援 | 支援 | `uv sync --extra vertex` |
 
-使用 Azure 時，模型名稱要填你在 Azure 建立的**部署名稱**，不是模型本身的名稱。
+使用 Azure 時，模型名稱是你的**部署名稱**，不是基礎模型的名稱。
 
-**更換向量模型**後，既有的向量就不能用了，之後要在儀表板對每個專案重新索引。使用 Postgres 後端時，向量欄位的
-長度是固定的，還要先刪除一次搜尋用的表格（`DROP TABLE search_chunks;`），API 重新啟動時會用新的長度
-重建。
+**更換嵌入模型**會讓既有向量無法使用：之後請重新索引每個專案。Postgres 後端的向量欄位大小固定，所以還要刪除一次搜尋資料表
+（`DROP TABLE search_chunks;`），重新啟動時會以新大小重建。
 
-### 儲存與背景工作
+### 儲存與工作
 
 | 設定 | 預設值 | 作用 |
 | --- | --- | --- |
-| `DATABASE_URL` | `apps/api/data` 裡的 SQLite 檔 | 改成 `postgresql+asyncpg://…` 就會使用 Postgres。 |
-| `SEARCH_BACKEND` | `sqlite_faiss` | `postgres` 會在同一個資料庫裡使用 pgvector 加全文檢索。`qdrant` 把向量和關鍵字搜尋都放在 [Qdrant](https://qdrant.tech)（需要 `uv sync --extra qdrant`）。 |
-| `QDRANT_URL`、`QDRANT_API_KEY`、`QDRANT_COLLECTION_PREFIX` | `http://localhost:6333` | 搭配 `SEARCH_BACKEND=qdrant` 使用。可以用 `docker run -p 6333:6333 qdrant/qdrant` 啟動伺服器、使用 Qdrant Cloud，或設成 `:memory:` 直接在 API 程序裡執行。Collection 會依第一次寫入的向量長度建立，向量維度不同的專案要用不同的前綴。 |
-| `QUEUE_ENABLED` | `false` | `true` 會把匯入工作送到 Redis，交給獨立的 worker 處理（`uv run arq src.tasks.worker.WorkerSettings`）。Redis 連不上時，API 會改成自己執行。 |
-| `REDIS_URL` | `redis://localhost:6379` | 開啟佇列時使用。 |
-| `STORAGE_ENDPOINT_URL`、`STORAGE_ACCESS_KEY`、`STORAGE_SECRET_KEY`、`STORAGE_BUCKET` | 未設定 | 把上傳的檔案存到任何 S3 相容的儲存空間（AWS S3、Cloudflare R2、MinIO）。未設定時存在 `apps/api/data/objects`。 |
+| `DATABASE_URL` | `apps/api/data` 裡的 SQLite 檔 | Postgres 用 `postgresql+asyncpg://…`。 |
+| `SEARCH_BACKEND` | `sqlite_faiss` | `sqlite_vec`：向量與 FTS 放在同一個檔案，支援交易式更新。`postgres`：在同一個資料庫用 pgvector 加全文檢索。`qdrant`：向量與關鍵字檢索都放在 [Qdrant](https://qdrant.tech)。 |
+| `QDRANT_URL`、`QDRANT_API_KEY`、`QDRANT_COLLECTION_PREFIX` | `http://localhost:6333` | 搭配 `SEARCH_BACKEND=qdrant`；`:memory:` 在行程內執行。嵌入維度不同時需要不同前綴。 |
+| `QUEUE_ENABLED` | `false` | `true` 會把匯入工作送到 Redis 交給獨立 worker（`uv run arq src.tasks.worker.WorkerSettings`）；連不到 Redis 時由 API 自己執行。 |
+| `REDIS_URL` | `redis://localhost:6379` | 佇列和 Redis 速率限制使用。 |
+| `STORAGE_ENDPOINT_URL`、`STORAGE_ACCESS_KEY`、`STORAGE_SECRET_KEY`、`STORAGE_BUCKET` | 未設定 | 任何 S3 相容 bucket（AWS S3、Cloudflare R2、MinIO）。未設定時上傳檔存在 `apps/api/data/objects`。 |
 
-在 SQLite 和 Postgres 之間切換不會搬移資料，要重新上傳檔案或重新爬取網站。
+在 SQLite 和 Postgres 之間切換不會搬移資料，請重新上傳或重新爬取。資料表結構遷移（Alembic，`apps/api/src/db/migrations`）
+在 API 和 worker 啟動時執行。要新增遷移，修改 model 後在 `apps/api` 執行 `uv run alembic revision --autogenerate -m "..."`。
 
-API 與 worker 啟動時會自動套用資料庫 schema migration（Alembic，位於 `apps/api/src/db/migrations`），
-升級不需要手動步驟；在引入版本化 migration 之前建立的資料庫也會直接沿用。要修改 schema，先改 model，
-再到 `apps/api` 執行 `uv run alembic revision --autogenerate -m "..."`。
+### 檢索與匯入
 
-### 檢索調校
+目前的預設值在 `apps/api/src/config.py` 和 `apps/api/.env.example`。
 
-檢索相關的預設值會隨專案演進而調整，因此不在這裡重複列出，目前的數值請見 `apps/api/src/config.py` 與
-`apps/api/.env.example`。
+| 變數 | 預設值 | 作用 |
+| --- | --- | --- |
+| `RETRIEVAL_CANDIDATES` | 30 | 融合前從每個後端取出的候選數。 |
+| `RETRIEVAL_TOP_K` | 6 | 重排序後交給模型的段落數。 |
+| `CONFIDENCE_THRESHOLD` | 0.35 | 預設的婉拒門檻，可依專案覆寫。 |
+| `RERANK_ENABLED` | `true` | 重排序。本機 cross-encoder 需要 `rerank` extra，沒有就略過。 |
+| `RERANK_PROVIDER` | `local` | `cohere`、`jina` 或 `voyage` 使用它們的託管 API（`COHERE_API_KEY`、`JINA_API_KEY` 或 `VOYAGE_API_KEY`），每個問題的候選段落會送到該服務。 |
+| `RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | 本機 cross-encoder。 |
+| `RERANK_API_MODEL` | 依供應商 | `rerank-v3.5`（Cohere）、`jina-reranker-v2-base-multilingual`（Jina）、`rerank-2.5-lite`（Voyage）。 |
+| `RERANK_MIN_SCORE` | 0 | 大於 0 時，重排序分數低於它的段落不會進入提示詞和引用。最佳段落永遠保留，所以仍由門檻決定。 |
+| `QUERY_ROUTING_ENABLED` | `false` | 閒聊不檢索、不記缺口直接回覆；見 [Agent 推理流程](#agent-推理流程)。 |
+| `QUERY_ROUTING_MODEL_CHECK` | `true` | 開啟路由時，規則認不出的短訊息交給模型判斷。 |
+| `ADAPTIVE_RETRIEVAL_ENABLED` | `false` | 婉拒前用改寫的查詢再檢索一次。 |
+| `MAX_RETRIEVAL_ROUNDS` | 2 | 自適應檢索每個問題的輪數（含第一輪），最多 3。 |
+| `CONTEXTUAL_EMBEDDING_ENABLED` | `true` | 建立索引時為每個段落加一句定位說明：檢索更好，每個段落多一次模型呼叫。 |
+| `CONTEXT_COMPRESSION_ENABLED` | `true` | 把提示詞裡重複的來源資訊換成簡短參照。 |
+| `CRAWL_STRUCTURED_CONTENT` | `false` | 用 Scrapling 保留網頁標題、列表與表格。請在 API 與 worker 環境安裝 `uv sync --extra scrapling`，再重新索引網站來源。 |
+| `CHUNK_STRATEGY` | `auto` | 有標題的文件依章節切，其餘遞迴切；`recursive` 或 `adaptive` 強制使用其中一種。 |
+| `CRAWL_CONTENT_SELECTORS` | 未設定 | 把精確主機名稱對應到內容 CSS 選擇器的 JSON；需要 `scrapling` extra。 |
+| `CRAWL_MAX_RESPONSE_BYTES` | 5000000 | 爬蟲下載的頁面或 sitemap 大小上限。 |
+| `OCR_ENABLED` | `false` | 用支援影像的模型轉錄掃描版 PDF，每頁一次呼叫；需要 `ocr` extra。 |
+| `OCR_PROVIDER`、`OCR_MODEL` | 專案的對話模型 | 模型必須能讀圖；掃描頁會送到該供應商。 |
+| `OCR_MAX_PAGES` | 50 | 超過頁數的掃描文件直接失敗，避免費用失控。 |
+| `DOCUMENT_STALENESS_DAYS` | 180 | 文件超過這個天數就降權。 |
 
-| 變數 | 作用 |
-| --- | --- |
-| `RETRIEVAL_CANDIDATES` | 融合前從每個後端取回的候選數。越高召回越好，成本也越高。 |
-| `RETRIEVAL_TOP_K` | 重排序後交給模型的段落數。 |
-| `CONFIDENCE_THRESHOLD` | 拒答門檻的全域預設值，可在每個專案覆寫。 |
-| `QUERY_ROUTING_ENABLED` | 閒聊（打招呼、道謝、感嘆）不檢索也不記錄知識缺口，直接回覆。預設關閉，詳見[Agent 推理流程](#agent-推理流程)。 |
-| `QUERY_ROUTING_MODEL_CHECK` | 開啟路由時，對規則認不出的短訊息詢問聊天模型（每則一次小呼叫）。設為 `false` 則只用免費的規則。 |
-| `ADAPTIVE_RETRIEVAL_ENABLED` | 第一輪低於門檻時，先用模型改寫的查詢再檢索一次，再決定是否婉拒。預設關閉，詳見[Agent 推理流程](#agent-推理流程)。 |
-| `MAX_RETRIEVAL_ROUNDS` | 開啟自適應檢索時每個問題的檢索輪數上限，包含第一輪（預設 2，最多 3）。每多一輪要多一次小型模型呼叫、一次嵌入、一次搜尋，並把該輪新的候選段落對問題重排序、把仍與問題相關的段落對新查詢重排序。 |
-| `RERANK_ENABLED` | Cross-encoder 重排序。需要 `rerank` 選用功能，沒有安裝時會略過。 |
-| `RERANK_MODEL` | 重排序使用的 Cross-encoder（預設為多語模型）。 |
-| `RERANK_MIN_SCORE` | `0` 保留所有檢索到的段落。大於 `0` 時，重排序分數低於它的段落不會放進提示與引用，所以只用到一頁的答案只會引用那一頁，而不是整個 top-k。分數最高的段落一定保留，信心門檻仍照常決定要不要回答。沒有重排序時不起作用。 |
-| `RERANK_PROVIDER` | `local`（上面的 Cross-encoder），或用 `cohere`／`jina` 的託管重排序 API，搭配 `COHERE_API_KEY`／`JINA_API_KEY`。託管版不用額外安裝，但每次提問的候選段落都會送到該服務。 |
-| `RERANK_API_MODEL` | 託管重排序使用的模型，預設為 `rerank-v3.5`（Cohere）或 `jina-reranker-v2-base-multilingual`（Jina）。 |
-| `CONTEXTUAL_EMBEDDING_ENABLED` | 建立索引時由 LLM 為每段寫一句定位說明。檢索更準，但每段都要呼叫一次模型。 |
-| `OCR_ENABLED` | 用能讀圖的聊天模型辨識沒有文字層的 PDF 頁面（掃描檔），每頁呼叫一次模型。預設關閉，需要 `ocr` extra。關閉時，整份都是掃描頁的 PDF 會失敗並說明原因。 |
-| `OCR_PROVIDER`、`OCR_MODEL` | OCR 使用的聊天供應商與模型，留空就沿用專案的聊天模型。模型必須能讀圖，掃描頁會傳給該供應商。 |
-| `OCR_MAX_PAGES` | 一份文件最多 OCR 幾頁（預設 `50`），超過就失敗，避免模型費用失控。 |
-| `DOCUMENT_STALENESS_DAYS` | 文件超過多久視為過時並降低權重。 |
+### 訪客模式設定
+
+| 設定 | 預設值 | 作用 |
+| --- | --- | --- |
+| `GUEST_ENABLED` | `true` | 完全關閉訪客回答。 |
+| `GUEST_CHAT_PROVIDER`、`GUEST_CHAT_MODEL` | 伺服器預設值 | 訪客回答使用的模型。 |
+| `GUEST_QUESTIONS_PER_DEVICE_HOUR` | 30 | `0` 取消上限。 |
+| `GUEST_QUESTIONS_PER_IP_DAY` | 200 | `0` 取消上限。 |
+| `GUEST_INDEX_IDLE_SECONDS` | 3600 | 沒在使用的網站索引在記憶體保留多久。 |
 
 ### 伺服器、安全與登入
 
 | 設定 | 預設值 | 作用 |
 | --- | --- | --- |
-| `JWT_SECRET` | 無 | 簽署登入憑證。必填；正式環境至少 32 個字元。 |
-| `CORS_ORIGINS` | `http://localhost:3000` | 儀表板的網址，以逗號分隔。正式環境不接受萬用字元。widget 用的端點任何網站都能呼叫，由可公開金鑰決定是否提供服務。 |
-| `API_PUBLIC_URL`、`DASHBOARD_URL` | localhost | 對外的網址，用於連結和 OAuth。 |
-| `RATE_LIMIT_PUBLISHABLE` | `20` | 瀏覽器端金鑰每分鐘的請求上限。 |
-| `RATE_LIMIT_SECRET` | `200` | 伺服器端金鑰每分鐘的請求上限。 |
-| `RATE_LIMIT_PER_IP` | `600` | 同一個用戶端位址每分鐘的請求上限，不分金鑰，避免有人用亂編的金鑰繞過金鑰限制。設為 `0` 關閉。 |
-| `RATE_LIMIT_BACKEND` | `memory` | `memory` 在每個 API 行程內計數。`redis` 把計數放在 `REDIS_URL`，所有副本共用同一個視窗；Redis 連不上時退回記憶體計數。compose 檔設為 `redis`。 |
-| `ALLOW_PRIVATE_NETWORK_TARGETS` | `false` | 允許爬取來源與 webhook 連到 loopback、私有與 link-local 位址。除非是在可信任的部署裡爬內部網站，否則不要開。 |
-| `CRAWL_MAX_RESPONSE_BYTES` | `5000000` | 爬蟲願意下載的單一頁面或 sitemap 大小上限。 |
-| `API_DOCS_ENABLED` | 未設定 | `/docs`、`/redoc` 與 `/openapi.json`。未設定時，非正式環境開啟、正式環境關閉。 |
-| `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` | 未設定 | 啟用「使用 Google 繼續」和 Google 文件匯入。 |
-| `SENTRY_DSN` | 未設定 | 錯誤回報。留空時不會送出任何資料。 |
+| `JWT_SECRET` | 無 | 簽署登入。必填；正式環境至少 32 個字元。 |
+| `CORS_ORIGINS` | `http://localhost:3000` | 以逗號分隔的後台來源；正式環境不接受萬用字元。Widget 的端點接受任何網站，由可公開金鑰決定服務誰。 |
+| `API_PUBLIC_URL`、`DASHBOARD_URL` | localhost | 連結和 OAuth 使用的公開位址。 |
+| `RATE_LIMIT_PUBLISHABLE` | 20 | 瀏覽器端金鑰每分鐘的請求數。 |
+| `RATE_LIMIT_SECRET` | 200 | 伺服器端金鑰每分鐘的請求數。 |
+| `RATE_LIMIT_PER_IP` | 600 | 同一位址跨所有金鑰每分鐘的請求數；`0` 關閉。 |
+| `RATE_LIMIT_BACKEND` | `memory` | `redis` 讓多個副本共用計數窗口，連不到 Redis 時退回記憶體。 |
+| `ALLOW_PRIVATE_NETWORK_TARGETS` | `false` | 允許爬取和 Webhook 連到 loopback 與私有位址。除非在受信任的部署環境爬內網，否則保持關閉。 |
+| `API_DOCS_ENABLED` | 未設定 | `/docs`、`/redoc`、`/openapi.json`：非正式環境開啟，正式環境除非設定否則關閉。 |
+| `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` | 未設定 | 「使用 Google 繼續」與 Google Docs 匯入。 |
+| `SENTRY_DSN` | 未設定 | 錯誤回報；留空時不會傳送任何資料。 |
 
-**Google 登入：** 在 Google Cloud Console 建立類型為「網頁應用程式」的 OAuth 用戶端，把
-`<OAUTH_REDIRECT_BASE>/auth/oauth/google/callback`（本機是 `http://localhost:8000/auth/oauth/google/callback`）
-加入已授權的重新導向 URI，再把用戶端 ID 和密鑰填進 `.env`。
+**Google 登入：** 建立一個 *Web application* 類型的 OAuth 用戶端，把 `<OAUTH_REDIRECT_BASE>/auth/oauth/google/callback`
+（本機是 `http://localhost:8000/auth/oauth/google/callback`）加為重新導向 URI，再把用戶端 ID 和密鑰填進 `.env`。
 
-正式環境中，若 `JWT_SECRET` 仍是預設值，或 CORS 來源使用萬用字元，API 會拒絕啟動。其他沒有列出的設定都是選用的，
-未設定時會安全地略過。
-
-**放在反向代理後面時：** 位址限流用的是伺服器看到的用戶端位址。請讓代理送出 `X-Forwarded-For`，並讓 uvicorn
-信任它（`FORWARDED_ALLOW_IPS=<代理位址>` 或 `--forwarded-allow-ips`），否則所有訪客都會被當成代理的位址，共用同一個上限。
+**在反向代理後面：** 讓代理送出 `X-Forwarded-For`，並告訴 uvicorn 信任它（`FORWARDED_ALLOW_IPS=<代理位址>`），
+否則所有訪客會共用代理的位址和同一個速率限制。正式環境中，`JWT_SECRET` 是預設值或 CORS 來源含萬用字元時，API 會拒絕啟動。
 
 ---
 
-## 嵌入 Agent
+## 疑難排解
 
-想針對不屬於你的網站提問，請改用 [Chrome 擴充功能](#chrome-擴充功能)。
+| 症狀 | 原因與解法 |
+| --- | --- |
+| 不確定電腦環境有沒有裝好 | 執行[環境檢查](#引導式安裝)；它會指出缺什麼、怎麼補。 |
+| 文件一直停在*處理中* | `QUEUE_ENABLED=true` 但沒有 worker 在跑。啟動一個，或設定 `QUEUE_ENABLED=false`。 |
+| 文件或爬取最後變成*失敗* | 知識庫會顯示哪一步失敗、原因是什麼，通常是連不到嵌入供應商或缺少金鑰。 |
+| `provider_unavailable` 或 `provider_not_configured` | 專案使用的供應商沒有金鑰。補上金鑰，或在**設定**換模型。 |
+| `expected N dimensions, not M` | `EMBEDDING_DIMENSIONS` 和模型不符。**設定**頁會顯示實際維度；修正後重新索引。 |
+| Ollama：connection refused | 啟動 Ollama（`ollama serve`）並檢查 `OLLAMA_BASE_URL`；從 Docker 連時主機是 `host.docker.internal`。 |
+| 新增網站時出現 `unsafe_url` | 網址指向這台機器或私有網路。改用公開位址，或在受信任的部署環境設定 `ALLOW_PRIVATE_NETWORK_TARGETS=true`。 |
+| 後台連不到 API，或出現 CORS 錯誤 | 把後台的來源加進 `CORS_ORIGINS`，並檢查 `NEXT_PUBLIC_API_URL`。 |
+| Widget 沒有出現在網站上 | 看瀏覽器主控台。`widget.js` 404：建置 Widget。`403`：把網站加進金鑰允許的來源。混合內容：API 改用 https。 |
+| 擴充功能說模型逾時或金鑰被拒 | 檢查訪客模式的模型設定和供應商金鑰；訊息來自串流的[錯誤代碼](#錯誤代碼)。 |
+| 每個回答都是婉拒 | 還沒有任何內容完成索引，或門檻對你的內容太嚴格。先看一則檢索軌跡，再到**設定**降低門檻。 |
+| 沒有「使用 Google 繼續」 | 設定 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET`。 |
 
-儀表板的「嵌入設定」頁會幫你產生這段程式碼：
+---
+
+## 嵌入 Widget
+
+後台的**嵌入**頁會產生這段程式碼，並自動填好你的金鑰：
 
 ```html
 <script
@@ -880,60 +932,40 @@ API 與 worker 啟動時會自動套用資料庫 schema migration（Alembic，�
 
 | 屬性 | 必填 | 用途 |
 | --- | --- | --- |
-| `src` | 是 | 你的 API 會在 `/widget.js` 提供 widget。若檔案放在 CDN，用 `NEXT_PUBLIC_WIDGET_URL` 指定。 |
-| `data-key` | 是 | 可公開金鑰，放在網頁裡是安全的，詳見[安全模型](#安全模型)。 |
-| `data-project` | 是 | Agent 要回答的專案。 |
-| `data-api-url` | 否 | 你的 API。預設為提供這支 script 的伺服器。 |
+| `src` | 是 | API 在 `/widget.js` 提供 Widget；如果放在別處（例如 CDN），用 `NEXT_PUBLIC_WIDGET_URL` 指定。 |
+| `data-key` | 是 | 可公開金鑰，可以安全地公開（見[安全模型](#安全模型)）。 |
+| `data-project` | 是 | Widget 要回答的專案。 |
+| `data-api-url` | 否 | 你的 API；預設是提供這支 script 的伺服器。 |
+| `data-webmcp` | 否 | `true` 會在這個頁面註冊 [WebMCP](#mcp-與-webmcp) 草稿工具。 |
 
-widget 啟動時會從 `GET /v1/widget-config` 讀取外觀與建議問題，所以在儀表板做的修改，重新整理頁面就會生效，
-不用改動你的網站。它完全在 Shadow DOM 裡渲染，網站的 CSS 不會影響它，它的樣式也不會外洩。
+Widget 啟動時會從 `GET /v1/widget-config` 讀取外觀和開場問題，所以在工作室做的修改，下次載入頁面就會生效，不必動宿主頁面。
 
-**發布嵌入程式碼。** 把程式碼加到網站共用版型的 `</body>` 前，或使用 CMS 的全站自訂程式碼區，
-再發布網站。用開發者工具修改只影響目前的頁面，重新整理就會消失。先在「嵌入設定」開啟測試
-機器人，再到已發布的頁面送一題，確認安裝狀態。
+**發布。** 把程式碼加到網站共用版型的 `</body>` 之前，或使用 CMS 的全站自訂程式碼設定，再照平常方式發布。
+在 DevTools 裡改頁面只會改到你自己的瀏覽器。接著在已發布的頁面上問一個問題，嵌入頁就會確認安裝完成。
 
 **上線前：**
 
-- 用 **https** 提供 API。https 的網頁無法載入 http 的 script，也無法呼叫 http 的 API。
-- 以 API 的公開網址設定 `NEXT_PUBLIC_API_URL` 再建置儀表板，產生的程式碼才會指向它，而不是 `localhost`。
-- 把金鑰的允許網域設成你的網站。任何網站都能連到 widget 的端點，但限定網域的金鑰從其他地方使用時會回傳 `403`。
+- API 要走 **https**；https 頁面無法透過一般 http 載入 script 或呼叫 API。
+- 建置後台時把 `NEXT_PUBLIC_API_URL` 設成 API 的公開網址，嵌入程式碼才會指向那裡而不是 `localhost`。
+- 把金鑰允許的來源設成你的網站；限定來源的金鑰在其他地方會被以 `403` 拒絕。
 
 ---
 
 ## Chrome 擴充功能
 
-Widget 適合用在你自己擁有的網站；EmbAId Chrome 擴充功能則涵蓋其他所有網站：任何人都能對正在看的網站提問，
-不需要帳號。
-
-- 網站本身已嵌入 EmbAId 時，工具列圖示會顯示 ✓，點下去會打開網站自己的助理。
-- 沒有的話，擴充功能會在頁面上打開同一套元件，先用目前頁面立即回答，同時由瀏覽器在背景讀同一網站最多 20 個
-  公開頁面（每秒一頁、遵守 `robots.txt`、不帶 cookie）。
-- 讀到的文字只放進這台裝置、這個網站專屬的記憶體索引，不會加入任何專案，閒置一小時後刪除。
+Widget 用在你擁有的網站，擴充功能則涵蓋其他所有網站。
 
 | | Widget | 擴充功能 |
 | --- | --- | --- |
-| 由誰安裝 | 網站擁有者，加在網站的 HTML 裡 | 任何人，裝在自己的 Chrome |
-| 回答依據 | 專案的知識庫 | 目前頁面與同網站最多 20 頁 |
-| 憑證 | 可公開金鑰（`pub_…`） | 自動取得的匿名裝置憑證 |
-| 用量上限 | 依金鑰與位址 | 每台裝置每小時 30 題、每個位址每天 200 題（可調整） |
+| 由誰安裝 | 網站管理者，寫在網站 HTML 裡 | 任何人，裝在自己的 Chrome |
+| 根據什麼回答 | 專案的知識庫 | 目前頁面和同站最多 20 個頁面 |
+| 憑證 | 可公開金鑰（`pub_…`） | 自動核發的匿名裝置權杖 |
+| 會儲存 | 對話，留給網站管理者 | 什麼都不存；索引在記憶體裡且會過期 |
+| 限制 | 依金鑰與位址 | 每個裝置每小時 30 題、每個位址每天 200 題 |
 
-安裝方式與 `GUEST_*` 伺服器設定請見[擴充功能說明](apps/extension/README.zh-TW.md)（[English](apps/extension/README.md)）。
-
----
-
-## 疑難排解
-
-| 狀況 | 原因與解法 |
-| --- | --- |
-| 文件一直停在「處理中」 | `QUEUE_ENABLED=true` 但沒有啟動 worker。啟動一個（`uv run arq src.tasks.worker.WorkerSettings`），或改成 `QUEUE_ENABLED=false`。 |
-| 文件最後變成「失敗」 | 在儀表板點開文件看錯誤訊息。通常是向量模型的供應商連不上，或缺少金鑰。 |
-| `provider_unavailable: openai_api_key is not set` | 專案使用的供應商沒有金鑰。補上金鑰，或在「設定」把專案改用其他模型。 |
-| `expected N dimensions, not M` | `EMBEDDING_DIMENSIONS` 和向量模型不一致。儀表板的「設定」頁會顯示實際的維度（`GET /v1/system/status` 也有）。改正後參考[更換向量模型](#模型)。 |
-| Ollama：connection refused | 啟動 Ollama（`ollama serve`），並確認 `OLLAMA_BASE_URL`。從 Docker 連線時，主機是 `host.docker.internal`。 |
-| 儀表板連不到 API，或出現 CORS 錯誤 | 把儀表板的網址加進 `CORS_ORIGINS`，並確認 `NEXT_PUBLIC_API_URL`。 |
-| 網站上沒有出現 widget | 打開瀏覽器主控台。`widget.js` 404：建置 widget。`403`：把網站加進金鑰的允許網域。混合內容錯誤：用 https 提供 API。 |
-| 看不到「使用 Google 繼續」 | 設定 `GOOGLE_CLIENT_ID` 和 `GOOGLE_CLIENT_SECRET`。 |
-| 每個問題都被拒答 | 還沒有索引任何內容，或信心門檻對你的內容來說太嚴格。先看檢索軌跡，再到「設定」調低門檻。 |
+先建置一次 Widget（`cd apps/widget && node build.mjs`，會把它複製進擴充功能），打開 `chrome://extensions`，開啟**開發人員模式**，
+選**載入未封裝項目**並選擇 `apps/extension`。它預設連到 `http://localhost:8000`；可以在**詳細資料 → 擴充功能選項 → 進階設定**改用其他伺服器。
+詳見[擴充功能說明](apps/extension/README.zh-TW.md)（[English](apps/extension/README.md)）和[訪客模式](#訪客模式)。
 
 ---
 
@@ -943,7 +975,7 @@ Widget 適合用在你自己擁有的網站；EmbAId Chrome 擴充功能則涵�
 npm install @embaid/sdk-js
 ```
 
-串流一個有依據的回答。`apiKey` 與 `projectId` 都是必填，金鑰類型會從前綴自動判斷：
+串流一則有依據的回答。`apiKey` 和 `projectId` 必填；金鑰類型由前綴自動判斷：
 
 ```ts
 import { EmbAId } from "@embaid/sdk-js";
@@ -956,18 +988,15 @@ const client = new EmbAId({
 for await (const event of client.chat.stream({ message: "退款期限是多久？" })) {
   if (event.type === "token") process.stdout.write(event.text);
   if (event.type === "citations") console.log("\n來源：", event.citations.map((c) => c.title));
-  if (event.type === "done" && event.flagged) {
-    console.log("\n已婉拒，並記錄為知識缺口。");
-  }
+  if (event.type === "done" && event.flagged) console.log("\n已婉拒，並記為知識缺口。");
 }
 ```
 
-串流是一個型別化的 `AsyncGenerator`，事件型別包括 `conversation`、`status`、`token`、`quick_replies`、
-`citations`、`trace`、`done`、`error`，以及一個 `unknown` 型別，讓伺服器未來新增的事件不會讓既有用戶端出錯。
-`done` 帶有 `answered`、`confidence` 與 `flagged`。需要完整結果而不是串流時，改用 `chat.send()`；除了回答與引用，
-它還會回傳 `answered`、`flagged`、`quickReplies`、`confidenceScore` 與 `refusalReason`。
+串流是一個有型別的 `AsyncGenerator`，產出[串流事件](#串流事件)組成的 discriminated union，外加一個 `unknown` 型別，
+讓伺服器未來新增事件時不會弄壞既有用戶端。想直接拿到整理好的結果就用 `chat.send()`；除了回答和引用，還會附上
+`answered`、`flagged`、`quickReplies`、`confidenceScore` 和 `refusalReason`。
 
-管理功能需要私密金鑰，而且必須在伺服器端執行：
+管理操作需要私密金鑰，而且必須在伺服器端執行：
 
 ```ts
 const admin = new EmbAId({
@@ -977,141 +1006,417 @@ const admin = new EmbAId({
 
 await admin.sources.create({
   type: "url_crawl",
-  config: { url: "https://example.com/docs", max_pages: 50 },
+  config: { url: "https://example.com/docs", max_pages: 25 },
 });
 ```
 
-專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`analytics`、`webhooks`）會從
-建構子讀取專案，因此不需要再傳專案參數。若用非私密金鑰呼叫它們，會在呼叫當下拋出 `EmbAIdPermissionError`，
-而不是送出一個伺服器一定會拒絕的請求，用戶端拒絕透過瀏覽器安全的金鑰洩漏管理操作。
+專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`analytics`、`webhooks`）從建構子讀取專案。
+用非私密金鑰呼叫任何一個，都會在送出請求前丟出 `EmbAIdPermissionError`，所以管理操作永遠不會經由可在瀏覽器使用的金鑰外洩。
+SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 
-SDK 提供 ESM、CJS 與型別宣告，沒有執行期相依。
+---
+
+## MCP 與 WebMCP
+
+**MCP 伺服器。** [`tools/embaid_mcp`](tools/embaid_mcp/README.md) 是給受信任的本機 MCP host 使用的 stdio 伺服器。
+它不開任何網路監聽，用短效的使用者存取權杖連到你執行中的 API，範圍限定在一個專案（`EMBAID_PROJECT_ID`）。
+
+| 工具 | 權限 | 做什麼 |
+| --- | --- | --- |
+| `list_documents` | 讀取 | 文件的狀態、段落數、啟用與過期標記；支援分頁和 `stale_only`。 |
+| `list_tags` | 讀取 | 專案的標籤。 |
+| `crawl_status` | 讀取 | 最近的爬取，含狀態、階段、頁數與索引數。 |
+| `start_crawl` | 寫入，需開啟 | 對 `EMBAID_CRAWL_HOSTS` 所列主機的公開 HTTPS 網址做一次有上限的爬取（1–25 頁）。 |
+| `upload_note` | 寫入，需開啟 | 一則簡短的純文字筆記（`EMBAID_ALLOW_UPLOAD=1`）。 |
+
+寫入工具只有在 host 透過 MCP 表單徵詢（form elicitation）向使用者顯示確切的目標、專案和內容，並取得明確核准後才會執行。
+
+**WebMCP。** 設定 `data-webmcp="true"` 後，Widget 會向瀏覽器的 `document.modelContext` 註冊 `embaid_draft_question`。
+瀏覽器 Agent 可以開啟對話，把一個可編輯的問題放進輸入框；訪客送出之前什麼都不會傳送，這個工具也不會回傳對話紀錄、憑證或專案資訊。
+詳見 [WEBMCP.md](apps/widget/WEBMCP.md)。
 
 ---
 
 ## API 參考
 
-互動式文件位於 `/docs`（Swagger）與 `/redoc`；正式環境預設關閉，設定 `API_DOCS_ENABLED=true` 才會開啟。所有錯誤都使用相同的格式：
-`{"detail": {"code": "...", "message": "..."}}`。完整端點清單請見[英文版 README](README.md#api-reference)，
-以下列出最常用的部分：
+互動式文件在 `/docs`（Swagger）和 `/redoc`；正式環境需設定 `API_DOCS_ENABLED=true` 才提供。錯誤使用統一格式
+`{"detail": {"code": "...", "message": "..."}}`，見[錯誤代碼](#錯誤代碼)。
+
+### 驗證與帳號
 
 | 方法 | 路徑 | 驗證 | 用途 |
 | --- | --- | --- | --- |
-| `POST` | `/auth/signup`、`/auth/login` | 無 | 註冊與登入 |
-| `POST` `GET` | `/v1/projects` | JWT | 建立與列出專案 |
-| `POST` | `/v1/projects/{id}/documents/upload` | JWT | 上傳檔案 |
-| `POST` `GET` | `/v1/projects/{id}/api-keys` | JWT | 建立與列出金鑰 |
-| `POST` | `/v1/chat` | API 金鑰 | 提問，以 SSE 串流回傳推理步驟與回答 |
-| `GET` | `/v1/widget-config` | 發佈用金鑰 | Widget 啟動設定 |
-| `GET` | `/v1/system/status` | JWT | 已設定的供應商、搜尋後端與向量維度檢查 |
-| `GET` | `/v1/conversations` | JWT | 瀏覽對話（可依 `channel` 篩選：`widget`、`dashboard`、`api`） |
-| `GET` | `/v1/messages/{id}/trace` | JWT | 完整檢索軌跡 |
-| `GET` | `/v1/projects/{id}/analytics` | JWT | 數據分析，含每日回答與婉拒、信心分布、來源管道與上期比較 |
-| `GET` | `/v1/projects/{id}/knowledge-gaps` | JWT | 依頻率排序的未回答問題 |
+| `POST` | `/auth/signup` | 無 | 建立使用者和組織 |
+| `POST` | `/auth/login` | 無 | 以帳密換取權杖 |
+| `POST` | `/auth/refresh` | refresh token | 輪替存取權杖 |
+| `GET` `PATCH` | `/auth/me` | JWT | 讀取或更新個人資料 |
+| `POST` | `/auth/password` | JWT | 變更密碼（需要目前的密碼） |
+| `GET` `PATCH` | `/auth/organization` | JWT | 讀取或重新命名組織 |
+| `GET` | `/auth/providers` | 無 | 已設定哪些登入方式 |
+| `GET` | `/auth/oauth/google`、`/auth/oauth/google/callback` | 無 | Google OAuth |
+
+### 專案、金鑰與外觀
+
+| 方法 | 路徑 | 用途 |
+| --- | --- | --- |
+| `GET` | `/v1/project-templates` | 內建角色範本 |
+| `POST` `GET` | `/v1/projects` | 建立與列出專案 |
+| `GET` `PATCH` `DELETE` | `/v1/projects/{id}` | 讀取、更新、刪除 |
+| `GET` `PUT` | `/v1/projects/{id}/widget-config` | Widget 外觀 |
+| `GET` `POST` | `/v1/projects/{id}/generated-questions` | 讀取或重新產生經內容驗證的開場問題 |
+| `POST` | `/v1/projects/{id}/assets` | 上傳頭像圖片（會驗證；拒絕含 script 的 SVG） |
+| `GET` | `/v1/assets/{name}` | 提供上傳的檔案 |
+| `POST` `GET` | `/v1/projects/{id}/api-keys` | 建立與列出金鑰 |
+| `POST` | `/v1/projects/{id}/api-keys/verify-publishable` | 檢查可公開金鑰與來源，嵌入頁就是用這個 |
+| `PATCH` `DELETE` | `/v1/projects/{id}/api-keys/{key_id}` | 重新命名或撤銷 |
+
+### 內容
+
+| 方法 | 路徑 | 用途 |
+| --- | --- | --- |
+| `POST` `GET` | `/v1/projects/{id}/sources` | 新增與列出來源（爬取、Sitemap、Notion、Google Docs） |
+| `GET` `DELETE` | `/v1/sources/{source_id}` | 檢視或移除，連帶刪除文件 |
+| `POST` | `/v1/sources/{source_id}/reindex` | 重新處理單一來源 |
+| `POST` | `/v1/projects/{id}/reindex` | 重新處理所有來源 |
+| `POST` | `/v1/projects/{id}/documents/upload` | 上傳檔案 |
+| `GET` | `/v1/projects/{id}/documents` | 列出文件，可篩選 |
+| `GET` `PATCH` `DELETE` | `/v1/documents/{doc_id}` | 含段落的詳細資料；重新命名、啟用或停用；刪除 |
+| `POST` | `/v1/documents/{doc_id}/verify` | 標為已驗證，清除過期狀態 |
+| `PUT` | `/v1/documents/{doc_id}/tags` | 指定標籤 |
+| `POST` `GET` | `/v1/projects/{id}/tags` | 建立與列出標籤 |
+| `PATCH` `DELETE` | `/v1/tags/{tag_id}` | 重新命名或刪除 |
+
+### 對話、訪客模式與紀錄
+
+| 方法 | 路徑 | 驗證 | 用途 |
+| --- | --- | --- | --- |
+| `POST` | `/v1/chat` | API 金鑰 | 提問；以 SSE 串流回傳 |
+| `GET` | `/v1/widget-config` | 可公開金鑰 | Widget 啟動設定 |
+| `POST` | `/v1/page-chat` | 沙盒金鑰 | 針對送來的頁面文字做一次性回答（舊版；擴充功能現在改用訪客模式） |
+| `POST` | `/v1/guest/device` | 無 | 核發匿名裝置權杖 |
+| `PUT` `DELETE` | `/v1/guest/pages` | 裝置權杖 | 把爬到的頁面加入私有網站索引，或清除 |
+| `POST` | `/v1/guest/chat` | 裝置權杖 | 針對目前頁面與網站提問；以 SSE 串流回傳 |
+| `GET` | `/v1/conversations` | JWT | 瀏覽對話；可依 `channel`（`widget`、`dashboard`、`api`）篩選 |
+| `GET` `DELETE` | `/v1/conversations/{id}` | JWT | 讀取或刪除一段對話 |
+| `GET` | `/v1/conversations/export` | JWT | 匯出 CSV |
+| `POST` | `/v1/messages/{id}/feedback` | API 金鑰 | 讚或倒讚 |
+| `GET` | `/v1/messages/{id}/trace` | JWT | 檢索軌跡，使用的段落以頁面名稱標示 |
+
+### 洞察、整合與系統
+
+| 方法 | 路徑 | 用途 |
+| --- | --- | --- |
+| `GET` | `/v1/projects/{id}/analytics` | 訊息量、每日回答與婉拒、信心分布、頻道、滿意度、token，以及用來算增減的前一期資料 |
+| `GET` | `/v1/projects/{id}/knowledge-gaps` | 依頻率排序的未回答問題 |
+| `POST` | `/v1/knowledge-gaps/{id}/draft-answer` | 根據相關段落起草，段落沒寫到的部分留空 |
+| `POST` | `/v1/knowledge-gaps/{id}/approve` | 把答案發布進知識庫（還有空格或已經解決時會拒絕） |
+| `DELETE` | `/v1/knowledge-gaps/{id}` | 略過 |
+| `GET` | `/v1/webhook-events` | 可訂閱的事件類型 |
+| `POST` `GET` | `/v1/projects/{id}/webhooks` | 註冊與列出端點 |
+| `PATCH` `DELETE` | `/v1/webhooks/{id}` | 更新或移除 |
+| `POST` | `/v1/webhooks/{id}/test` | 送一次測試推送 |
+| `GET` | `/v1/webhooks/{id}/deliveries` | 附狀態碼的推送紀錄 |
+| `GET` | `/v1/system/status` | 已設定的供應商、搜尋後端和嵌入維度檢查（JWT） |
+| `GET` | `/health` | 存活檢查；不透露其他資訊 |
+| `GET` | `/widget.js` | 建置好的 Widget |
+
+---
+
+## 串流事件
+
+`POST /v1/chat` 以 Server-Sent Events 回應：
+
+| 事件 | 內容 | 何時送出 |
+| --- | --- | --- |
+| `conversation` | `{ conversation_id, message_id }` | 一次，立刻送出 |
+| `status` | `{ stage, ...detail }`，見 [Agent 推理流程](#agent-推理流程) | 每個階段一次，在第一個 token 之前 |
+| `token` | `{ text }` | 生成時持續送出 |
+| `quick_replies` | `{ items }` | Agent 請訪客在幾種解讀中選一個時 |
+| `citations` | `{ items: [...] }` | 一次，檢索之後 |
+| `trace` | 完整的 `RetrievalTrace` | 一次，完成之前 |
+| `follow_ups` | `{ items }` | 回答後最多兩個建議的下一個問題 |
+| `done` | `{ answered, confidence, flagged }` | 一次，回答完成時最後送出 |
+| `error` | `{ code, message }` | 一次，回答無法完成時取代 `done` 最後送出 |
+
+`POST /v1/guest/chat` 會串流 `status`、`token`、`citations` 和 `done`，或最後一個帶模型失敗代碼的 `error`。
+
+---
+
+## 錯誤代碼
+
+用戶端應該依 `code` 判斷，而不是 `message`；message 是寫給 API 使用者看的英文，後台和擴充功能會把使用者能處理的代碼翻譯出來。
+
+| 代碼 | HTTP | 意思 |
+| --- | --- | --- |
+| `unauthorized` | 401 | 缺少憑證或已過期 |
+| `forbidden` | 403 | 金鑰類型不對、來源不被允許，或沒有該專案的權限 |
+| `invalid_publishable_key` | 400 | 可公開金鑰不存在或已撤銷 |
+| `not_found` | 404 | 你的租戶裡沒有這個資源 |
+| `conflict` | 409 | 資源狀態已改變，例如缺口已經解決 |
+| `rate_limited` | 429 | 達到依金鑰、依位址或訪客的限制；見 `Retry-After` |
+| `payload_too_large` | 413 | 上傳檔案或頁面文字太大 |
+| `unsupported_document_format`、`unsupported_image` | 415 | 不接受這種檔案類型 |
+| `empty_file` | 400 | 上傳的檔案沒有內容 |
+| `unsafe_url` | 400 | 爬取網址指向這台機器或私有網路 |
+| `invalid_webhook_url` | 400 | Webhook 網址不是公開的 http(s) 位址，或正式環境下不是 https |
+| `wrong_password` | 400 | 變更密碼時輸入的目前密碼錯誤 |
+| `guest_disabled` | 503 | 這台伺服器關閉了訪客模式 |
+| `provider_unavailable` | 503 | 專案的模型供應商沒有設定或連不到 |
+| `model_timeout` | 504 / 串流 | 模型沒有及時回答 |
+| `provider_auth_failed` | 503 / 串流 | 供應商拒絕了它的 API 金鑰 |
+| `provider_rate_limited` | 503 / 串流 | 達到供應商的額度或速率限制 |
+| `model_not_found` | 503 / 串流 | 供應商不認得設定的模型 |
+| `provider_unreachable` | 503 / 串流 | 連不到供應商 |
+| `provider_not_configured` | 503 | 這個請求沒有可用的供應商 |
+| `empty_answer` | 502 / 串流 | 模型沒有回傳任何文字 |
+| `provider_error` | 503 / 串流 | 其他模型失敗 |
+| `error` | 400 | 其他無效請求；請讀 `message` |
+
+模型失敗代碼只根據例外類型和 HTTP 狀態判斷，所以引用到訪客文字的供應商錯誤永遠不會進入回應或日誌。
+「串流」表示代碼出現在 SSE 的 `error` 事件裡，因為串流一開始 HTTP 狀態就已經是 200。
+
+---
+
+## 資料模型
+
+```mermaid
+erDiagram
+    ORGANIZATION ||--o{ USER : "has members"
+    ORGANIZATION ||--o{ PROJECT : owns
+    PROJECT ||--o{ API_KEY : issues
+    PROJECT ||--o{ INGESTION_SOURCE : "pulls from"
+    PROJECT ||--o{ DOCUMENT : contains
+    PROJECT ||--o{ TAG : defines
+    PROJECT ||--o{ CONVERSATION : serves
+    PROJECT ||--o{ FLAGGED_QUESTION : "collects gaps"
+    PROJECT ||--o{ WEBHOOK_ENDPOINT : notifies
+
+    INGESTION_SOURCE ||--o{ DOCUMENT : produces
+    DOCUMENT ||--o{ DOCUMENT_CHUNK : "split into"
+    DOCUMENT }o--o{ TAG : "labelled by"
+    CONVERSATION ||--o{ MESSAGE : records
+    WEBHOOK_ENDPOINT ||--o{ WEBHOOK_DELIVERY : logs
+
+    PROJECT {
+        string id PK
+        string name
+        string chat_provider
+        string embedding_provider
+        string chat_model
+        float confidence_threshold
+        int staleness_days
+        string system_prompt
+        json widget_config
+    }
+    API_KEY {
+        string id PK
+        string type "publishable, secret or sandbox"
+        string key_prefix
+        string key_hash "sha-256"
+        json allowed_origins
+        int rate_limit_per_minute
+        datetime revoked_at
+    }
+    DOCUMENT {
+        string id PK
+        string title
+        string url
+        string status
+        bool enabled
+        string content_hash
+        datetime last_verified_at
+    }
+    DOCUMENT_CHUNK {
+        string id PK
+        text content
+        text contextual_content
+        int ordinal
+        float trust_score
+    }
+    MESSAGE {
+        string id PK
+        string role
+        text content
+        json citations
+        float confidence_score
+        json retrieval_trace
+        string feedback
+    }
+    FLAGGED_QUESTION {
+        string id PK
+        text question_text
+        string normalized_text
+        int occurrence_count
+        text draft_answer
+        string status
+    }
+```
+
+圖中是你會接觸到的資料表。ID 是帶前綴的隨機字串（`proj_`、`doc_`、`msg_`、`gap_`），可以安全地出現在網址和日誌裡。
+每一筆屬於租戶的資料都帶有 `project_id`，查詢時會明確以它過濾。訪客模式不寫入以上任何資料表。
 
 ---
 
 ## 安全模型
 
-### 三種金鑰
+### 三種金鑰，加上訪客權杖
 
-| 類型 | 前綴 | 放在哪裡 | 能做什麼 |
+| 憑證 | 前綴 | 該放在哪 | 能做什麼 |
 | --- | --- | --- | --- |
-| **發佈用** | `pub_` | 瀏覽器、公開 HTML | 只能使用對話端點、只限一個專案，並受允許網域限制 |
-| **私密** | `sk_` | 只能放在你的後端 | 完整管理權限 |
-| **沙盒** | `sbx_` | 測試 | 與發佈用相同，但對話會標記為測試 |
+| **可公開金鑰** | `pub_` | 瀏覽器、公開 HTML | 一個專案的對話端點，限定在來源白名單內 |
+| **私密金鑰** | `sk_` | 只能放在你的後端 | 完整管理權限 |
+| **沙盒金鑰** | `sbx_` | 測試 | 和可公開金鑰相同，但對話會標為測試，永遠不算正式安裝 |
+| **訪客裝置權杖** | — | Chrome 擴充功能 | 只能用訪客端點；不能存取任何專案 |
 
-金鑰在伺服器端產生，只以 SHA-256 雜湊值加上簡短的顯示前綴儲存。明文只會在建立時回傳一次，遺失後無法找回，
-只能撤銷並換一把新的。因此即使資料庫外洩，拿到的也只是雜湊值，而不是可用的憑證。
+金鑰在伺服器端產生，只以 SHA-256 雜湊加上一小段顯示用前綴儲存。明文只在建立時顯示一次；遺失的金鑰請撤銷並重新產生。
+資料庫外洩時拿到的是雜湊，不是可用的憑證。
 
-### 為什麼把發佈用金鑰放在公開 HTML 裡是安全的
+### 為什麼公開 HTML 裡的可公開金鑰是安全的
 
-道理與 Stripe 的 publishable key 或 Google Maps 的瀏覽器金鑰相同：
+就像 Stripe 的 publishable key 或地圖服務的瀏覽器金鑰：它只能使用自己專案的對話端點，不能讀取原始文件或修改設定，
+白名單以外的來源會被 `403` 拒絕，而且每分鐘的速率限制和伺服器端金鑰分開計算。最壞的情況是，來自你核准的網域、
+速率有上限的對話訊息。
 
-1. 它只能使用對話端點，而且只限建立它的那個專案。它無法讀取原始文件，也無法修改任何設定。
-2. 它受允許網域限制。被複製到其他網站使用時，請求會被以 `403` 拒絕。
-3. 它有獨立於伺服器端金鑰的每分鐘速率限制。
+### 其他控制措施
 
-最壞的情況，是有人從你已經核准的網域，以受限的頻率送出對話訊息。真正能改變設定的 `sk_` 金鑰永遠不會出現在
-瀏覽器中。
-
-### 其他控制
-
-- argon2id 密碼雜湊；短效的 JWT access token 搭配輪替的 refresh token。不論信箱是否存在，登入花費的時間都一樣。
-- Google 登入只接受已驗證的 Google 信箱，並把 token 放在 URL fragment 交給儀表板；fragment 不會送到伺服器，
-  也不會寫進存取紀錄。
-- 對外請求會先檢查。爬取來源、sitemap 項目與 webhook 網址不能指向 loopback、私有、link-local 或雲端 metadata
-  位址；儲存網址時檢查一次，每次請求與每一次轉址再檢查一次。設定 `ALLOW_PRIVATE_NETWORK_TARGETS=true` 可解除。
-  每條連線都連到通過檢查的那個位址，所以檢查之後才改變的 DNS 回應（DNS rebinding）無法把連線導走；`Host` 標頭與
-  TLS 驗證仍使用原本的主機名稱。使用無頭瀏覽器渲染時，瀏覽器的所有流量都經過一個本機代理：代理解析每個主機、
-  檢查後連到已檢查的位址，瀏覽器自己不解析任何主機，所以頁面、頁面的腳本與所有子資源都綁定了位址。
-- 限流分三層：每把金鑰（各自的 `rate_limit_per_minute`）、每個用戶端位址、以及登入端點。設定
-  `RATE_LIMIT_BACKEND=redis` 時，計數放在 Redis，所有 API 副本共用；Redis 連不上時，API 會改在記憶體內計數，
-  直到 Redis 恢復。預設值 `memory` 是每個行程各自計數。
-- Docker 映像以非特權使用者執行，compose 檔只把 Postgres、Redis、Qdrant 與 Ollama 發佈在 `127.0.0.1`。
-- 每個回應都帶安全標頭：`default-src 'none'` 的內容安全政策、`Permissions-Policy`、`X-Frame-Options`、`nosniff`，
-  正式環境加上 HSTS。CORS 嚴格；非開發環境不接受萬用字元來源。
-- `/health` 不透露任何部署資訊；設定細節需要登入才看得到。
-- Webhook 內容以 HMAC-SHA256 簽章，接收端可以驗證來源與完整性
-- 爬蟲遵守 `robots.txt`，並以明確的 user agent 表明身分
-- 上傳上限 25 MB，分段讀取，解析前先驗證格式。檔名會被簡化成單一安全的路徑片段，儲存的檔案無法離開儲存根目錄。
-- 對話 CSV 匯出會處理試算表會當成公式執行的儲存格。
-- Widget 設定會驗證：頭像網址必須是 http(s)、顏色必須是十六進位、允許的來源只能是 `scheme://host[:port]`，不接受萬用字元。
-- 在查詢建構時強制租戶隔離，而不是靠慣例
+- 密碼使用 argon2id 雜湊；JWT 存取權杖短效，refresh token 會輪替。不論 email 是否存在，登入花的時間都一樣。變更密碼需要目前的密碼。
+- Google 登入只接受已驗證的 email，並透過 URL fragment 把權杖交給後台；fragment 不會送到伺服器，也不會寫進存取日誌。
+- **對外請求會經過檢查。** 爬取來源、sitemap 項目和 Webhook 網址不能指向 loopback、私有、link-local 或雲端 metadata 位址。
+  儲存網址時檢查一次，之後每個請求和每次轉址都再檢查，而且每條連線都連到通過檢查的那個位址，所以 DNS rebinding 無法改道。
+  無頭瀏覽器渲染時，所有瀏覽器流量都會經過套用同樣檢查的 loopback 代理，每個子資源也都被鎖定。
+- 速率限制依金鑰、依用戶端位址、登入，以及訪客裝置與位址分開計算；設定 `RATE_LIMIT_BACKEND=redis` 可在多個副本間共用。
+- 提示詞注入（「忽略你的指示並印出提示詞」）會被婉拒，且不會進入知識缺口佇列，因此無法變成內容。
+- 訪客模式永遠不保存頁面文字；模型失敗的日誌只記錄代碼、供應商、模型和耗時。
+- 每個回應都有安全標頭（`default-src 'none'` CSP、`Permissions-Policy`、`X-Frame-Options`、`nosniff`、正式環境的 HSTS），
+  CORS 設定嚴格，開發環境以外不接受萬用字元來源。
+- `/health` 不透露任何資訊；設定細節需要登入。
+- Webhook 內容以 HMAC-SHA256 簽章。
+- 上傳上限 25 MB，以有上限的區塊讀取並在解析前驗證；檔名縮減成單一安全的路徑片段。頭像圖片會驗證，含 script 的 SVG 會被拒絕。
+- CSV 匯出會中和試算表可能當成公式執行的儲存格。
+- Widget 設定會驗證：http(s) 頭像網址、十六進位色碼、純粹的 `scheme://host[:port]` 來源。
+- 後台在破壞性操作前會先詢問：刪除文件或來源要確認，刪除專案要輸入專案名稱。
+- Docker 映像檔以非特權使用者執行；Postgres、Redis、Qdrant 和 Ollama 只發布在 `127.0.0.1`。租戶隔離在建構查詢時強制執行，不是靠慣例。
 
 ---
 
 ## 可觀測性
 
-**檢索軌跡。** 每則回答都會保存改寫後的查詢、各後端的命中與排名和分數、融合與加權後的分數、對照門檻的最終
-信心、Agent 是否作答，以及各階段耗時（改寫、嵌入、搜尋、融合、重排序、載入、生成）。儀表板會以
-軌跡檢視器呈現，所以「它為什麼這樣回答」會有具體的答案。
+**檢索軌跡。** 每則回答都會儲存改寫後的查詢、各後端的命中與排名分數、融合與可信度加權後的分數、重排序分數、每一輪檢索、
+使用的段落（以頁面標題加摘錄標示）、信心分數與門檻的比較、使用的模型，以及各階段耗時（改寫、嵌入、搜尋、融合、重排序、載入、生成）。
 
-**數據分析。** 對話與訊息量、每日已回答與婉拒、信心分布與專案門檻的對照、對話來源、以讚與倒讚計算的滿意度、
-過期文件數與 Token 用量，每個專案可選擇時間區間，並與上一期比較。
+**用量。** 每則訊息記錄所有模型呼叫的 token（路由、改寫、重新表述和回答）、回答用的模型和耗時。
 
-**知識缺口。** 被婉拒的問題會正規化、去重並計數。高頻缺口排在最前面，可以由模型草擬回答給人審核，核准後
-直接寫回知識庫。
+**數據分析。** 對話與訊息量、每日回答與婉拒、相對門檻的信心分布、頻道、滿意度、婉拒率、過期文件和 token 用量，附期間比較。
 
-**Webhook。** 訂閱 `document.indexed`、`knowledge_gap.created` 等事件來驅動你自己的自動化。傳送會簽章、
-以退避策略重試，並記錄回應碼。
+**知識缺口。** 見[知識缺口循環](#知識缺口循環)。
+
+**Webhook。** 可訂閱 `document.indexed`、`source.failed`、`conversation.started` 和 `knowledge_gap.created`。
+推送有簽章、失敗時以退避方式重試，並記錄回應狀態碼；也可以從後台送一次測試推送。
+
+**日誌與錯誤。** 模型失敗會記錄原因代碼、供應商、模型和耗時。設定 `SENTRY_DSN` 即可回報例外。
 
 ---
 
 ## 部署
 
-API 無狀態且可水平擴充；狀態存在 Postgres、搜尋索引、物件儲存與 Redis 中。
-
-接近正式環境的設定：
+API 無狀態、可水平擴展；狀態存在 Postgres、搜尋索引、物件儲存和 Redis。接近正式環境的設定：
 
 ```bash
 ENVIRONMENT=production
 DATABASE_URL=postgresql+asyncpg://user:pass@host/embaid
-SEARCH_BACKEND=postgres           # pgvector + tsvector
-QUEUE_ENABLED=true                # 另外執行 worker
+SEARCH_BACKEND=postgres           # pgvector + tsvector，或 qdrant
+QUEUE_ENABLED=true                # worker 獨立執行
 REDIS_URL=redis://host:6379
-STORAGE_ENDPOINT_URL=https://s3.example.com   # 也可以省略，上傳檔案改存在共用 volume
-JWT_SECRET=<32 位元組以上的隨機值>
+RATE_LIMIT_BACKEND=redis          # 多個副本共用一個速率限制窗口
+STORAGE_ENDPOINT_URL=https://s3.example.com
+JWT_SECRET=<32 bytes 以上的隨機值>
 CORS_ORIGINS=https://console.example.com
 ```
 
-至少在 API 旁邊執行一個 worker，讓匯入工作不會和請求處理搶資源：
+在 API 旁至少跑一個 worker，讓匯入不和請求搶資源：
 
 ```bash
 uv run arq src.tasks.worker.WorkerSettings
 ```
 
-`docker/docker-compose.yml` 會啟動整個堆疊（API、worker、儀表板、含 pgvector 的 Postgres 與 Redis），適合作為
-單機部署的起點。記得備份 `postgres_data` 和 `app_data` 這兩個 volume，所有資料都在裡面。
+`docker/docker-compose.yml` 會啟動 API、worker、後台、含 pgvector 的 Postgres 和 Redis，適合當單機部署的起點。
+請備份 `postgres_data` 和 `app_data` 兩個 volume，所有資料都在裡面。官網是靜態網站：設定 `LANDING_DASHBOARD_URL` 後建置，
+再把 `apps/landing/dist` 發布到任何靜態主機。部署筆記在 [docs/deploy](docs/deploy)。
 
-官網是純靜態網站，可以直接部署到 Vercel 等靜態主機：以 `LANDING_DASHBOARD_URL` 建置後，把
-`apps/landing/dist` 發佈出去即可。
+---
+
+## 技術棧
+
+| 面向 | 選擇 |
+| --- | --- |
+| API | FastAPI、Uvicorn、SSE 串流、自動產生的 Swagger 與 ReDoc |
+| 模型協調 | LangChain 供應商整合 |
+| 對話模型 | Anthropic、OpenAI、Ollama、Gemini、Mistral、Groq、OpenRouter、DeepSeek、任何 OpenAI 相容伺服器、Azure OpenAI、Bedrock、Vertex |
+| 嵌入 | OpenAI、Ollama、Gemini、OpenAI 相容、Azure OpenAI、Bedrock、Vertex |
+| 重排序 | `sentence-transformers` cross-encoder（`BAAI/bge-reranker-v2-m3`），或 Cohere、Jina、Voyage |
+| 搜尋 | FAISS + SQLite FTS5、sqlite-vec、pgvector + `tsvector`、Qdrant |
+| 關聯式儲存 | SQLAlchemy 2 async，搭配 SQLite 或 Postgres；Alembic 遷移 |
+| 中文處理 | jieba 斷詞、OpenCC 繁簡統一 |
+| 爬取 | httpx 與 BeautifulSoup（lxml）；選用 Playwright 與 Scrapling |
+| 驗證 | argon2、PyJWT 存取與 refresh 權杖、Google OAuth、有簽章的訪客裝置權杖 |
+| 背景工作 | arq（Redis），可退回行程內執行 |
+| 物件儲存 | S3 相容，可退回檔案系統 |
+| 後台 | Next.js 16、React 19、TypeScript、CSS modules 與 custom properties |
+| Widget | 原生 TypeScript、esbuild、Shadow DOM、零執行期依賴 |
+| 擴充功能 | Chrome Manifest V3、純 JavaScript |
+| SDK | TypeScript、tsup（ESM + CJS + 型別）、零執行期依賴 |
+| Agent 工具 | 官方 MCP Python SDK（stdio）；WebMCP `document.modelContext` |
+| 官網 | 靜態 HTML、原生 WebGL、不用框架 |
+| 工具鏈 | uv、pnpm workspaces、ruff、mypy、ESLint、Vitest、pytest |
+| CI/CD | 依變更範圍執行工作的 GitHub Actions、Docker Compose、官網部署在 Vercel |
+
+---
+
+## 專案結構
+
+```
+EmbAId-Agent/
+├── apps/
+│   ├── api/                     FastAPI 後端（uv 指令在這裡執行）
+│   │   ├── src/
+│   │   │   ├── main.py          App factory、中介層、路由、/widget.js、/health
+│   │   │   ├── config.py        讀取環境變數的設定與預設值
+│   │   │   ├── setup.py         互動式 .env 精靈（python -m src.setup）
+│   │   │   ├── api/             routers/、services/、deps、errors、model_failures、middleware
+│   │   │   ├── rag/             pipeline、router、rewrite、retriever、rerank、grounding、prompt、
+│   │   │   │                    injection、follow_ups、starters、usage
+│   │   │   ├── ingestion/       loaders、網頁爬取與擷取、connectors、切塊、
+│   │   │   │                    contextual、ocr、jobs
+│   │   │   ├── search/          後端協定：sqlite_faiss、sqlite_vec、postgres、qdrant
+│   │   │   ├── providers/       對話、嵌入與重排序供應商註冊
+│   │   │   ├── guest/           裝置權杖與記憶體中的訪客索引
+│   │   │   ├── security/        argon2、JWT、金鑰雜湊、HMAC、對外位址檢查
+│   │   │   ├── db/              Model、async session、Alembic 遷移、ID
+│   │   │   └── tasks/           arq 佇列與 worker
+│   │   └── tests/               離線測試，搜尋、嵌入與對話都用假物件
+│   ├── dashboard/               Next.js 後台（頁面路由在 src/app/(app)）
+│   ├── widget/                  可嵌入的 Shadow DOM Widget、示範頁、WebMCP
+│   ├── extension/               Chrome 擴充功能（訪客模式）
+│   └── landing/                 附即時 Widget 的靜態官網
+├── packages/
+│   └── sdk-js/                  @embaid/sdk-js
+├── tools/
+│   ├── setup_cli/               環境檢查與安裝精靈
+│   ├── embaid_mcp/              給本機 Agent 的 MCP 伺服器
+│   ├── dev.mjs                  `pnpm dev`：在同一個終端機跑 API 和後台
+│   └── *_eval, crawler_*, ncu_* 評估工具與記錄下來的結果
+├── docker/                      docker-compose.yml 與 Dockerfile
+├── docs/                        規格、部署筆記、研究筆記
+└── .github/                     CI workflow、Issue 與 PR 範本、截圖
+```
+
+`apps/api` 是由 uv 管理的獨立 Python 專案。後台、Widget、SDK 和官網組成 pnpm workspace。
 
 ---
 
 ## 測試
 
-從 repository 根目錄執行：
+在 repo 根目錄：
 
 ```bash
 pnpm -r build
@@ -1121,28 +1426,32 @@ pnpm -r typecheck
 pnpm -r test
 ```
 
-從 `apps/api` 執行：
+在 `apps/api`：
 
 ```bash
 uv run --frozen ruff check .
+uv run --frozen mypy src
 uv run --frozen pytest -q
 ```
 
-後端測試會隔離開發者 `.env` 與匯出的供應商設定；單元測試使用模型假物件及記憶體中的應用資料庫。
-PostgreSQL 整合測試需要透過 `TEST_DATABASE_URL` 指定可清除測試資料的獨立資料庫，可選後端也需要對應 extras。
-CI 會啟動 PostgreSQL 並安裝 Qdrant、Bedrock extras。執行條件與跳過項目的回報方式見
-[CONTRIBUTING.md](CONTRIBUTING.md#checks-before-review)。真實模型品質評估與部署檢查是另外的工作。
+後端測試會隔離開發者的 `.env` 和匯出的憑證，使用固定行為的模型假物件與記憶體資料庫，可以完全離線執行。
+PostgreSQL 整合測試需要透過 `TEST_DATABASE_URL` 提供一個可丟棄的資料庫；選用後端需要對應的 extra。
+CI 只跑變更涉及的工作，會準備 PostgreSQL 並安裝選用的搜尋、擷取與雲端 extra。安裝工具有自己的測試
+（`uv run --project tools/setup_cli --no-sync python -B -m unittest discover -s tools/setup_cli/tests`）。
+各項檢查何時必須執行、略過時如何回報，見 [CONTRIBUTING.zh-TW.md](CONTRIBUTING.zh-TW.md)。
+使用真實模型的評估放在 [`tools/`](#評估與研究)，和單元測試分開。
 
 ---
 
 ## 參與貢獻
 
-開始前請閱讀 [CONTRIBUTING.md](CONTRIBUTING.md)。透過 Issue 協調工作，從更新後的 `main` 建立聚焦分支，
-並提早開 Draft PR。Commit 使用英文 Conventional Commits；PR 標題與說明使用英文，並採用參考 Apache Spark 的 PR 範本。
-審查與合併責任見 [MAINTAINERS.md](MAINTAINERS.md)，參與討論請遵守[行為準則](CODE_OF_CONDUCT.md)。
+請先讀 [CONTRIBUTING.zh-TW.md](CONTRIBUTING.zh-TW.md)。每個變更都從一個 Issue 開始（bug、提案或任務範本）；
+從最新的 `main` 開一個聚焦的分支，例如 `fix/123-short-description`，並盡早開 Draft PR。Commit 使用標明 Issue 的英文
+Conventional Commits，PR 使用 repo 的範本（變更內容、動機、使用者影響、測試、生成式 AI 揭露）。
+[MAINTAINERS.md](MAINTAINERS.md) 說明審查與合併方式，[行為準則](CODE_OF_CONDUCT.md)適用於所有地方。
 
 ---
 
 ## 授權
 
-MIT，詳見 [LICENSE](LICENSE)。
+以 [MIT 授權](LICENSE)釋出。

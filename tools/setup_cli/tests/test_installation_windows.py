@@ -1160,9 +1160,12 @@ class WindowsCommandRunnerAndConfigTests(unittest.TestCase):
                 ),
             )
             self.assertTrue(planning.is_executable, planning.issues)
+            configure_action = next(
+                action for action in planning.plan.actions if action.action_id == "config.configure"
+            )
             preview = manager.preview(
                 ConfigurationRequest(
-                    chat_model="llama3",
+                    chat_model=configure_action.description_params["chat_model"],
                     embedding_model="nomic-embed-text",
                     embedding_dimension=768,
                     ollama_base_url="http://localhost:11434",
@@ -1182,9 +1185,6 @@ class WindowsCommandRunnerAndConfigTests(unittest.TestCase):
                     if a.confirmation_type == ConfirmationType.INDIVIDUAL
                 ),
                 frozenset((aid, preview.snapshot_id) for aid in config_ids),
-            )
-            configure_action = next(
-                a for a in planning.plan.actions if a.action_id == "config.configure"
             )
             result = manager.execute_action(
                 configure_action, preview, planning, authorization

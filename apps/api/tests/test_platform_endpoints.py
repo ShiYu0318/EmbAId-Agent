@@ -342,6 +342,19 @@ async def test_webhook_rejects_relative_url(authed_client: AsyncClient) -> None:
     )
 
     assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "invalid_webhook_url"
+
+
+async def test_webhook_rejects_a_private_network_url(authed_client: AsyncClient) -> None:
+    project_id, _, _ = await _project_with_keys(authed_client)
+
+    response = await authed_client.post(
+        f"/v1/projects/{project_id}/webhooks",
+        json={"url": "http://127.0.0.1/hook", "subscribed_events": []},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "invalid_webhook_url"
 
 
 async def test_webhooks_scoped_to_owner(authed_client: AsyncClient, client: AsyncClient) -> None:

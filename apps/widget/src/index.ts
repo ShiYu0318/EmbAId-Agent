@@ -23,6 +23,7 @@ function readOptions(): EmbedOptions | null {
   return {
     apiKey,
     projectId,
+    webMcp: script.getAttribute("data-webmcp") === "true",
     // Without data-api-url, talk to the server the script came from: a self-hosted API
     // serves /widget.js itself, so this never reaches a third party by default.
     apiUrl: (script.getAttribute("data-api-url") ?? scriptOrigin(script)).replace(/\/$/, ""),

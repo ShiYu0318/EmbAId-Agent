@@ -547,6 +547,48 @@ async def test_recrawl_removes_pages_the_site_no_longer_has(
     assert all(chunk.document_id != notice_id for chunk in ingestion_env.chunks.values())
 
 
+async def test_redirects_respect_destination_robots_and_origin_before_request(monkeypatch):
+    original = "https://csie.example.test"
+    host = "https://www.csie.example.test"
+    requested = _patch_http_routes(
+        monkeypatch,
+        {
+            original + "/robots.txt": _StubResponse(200),
+            original: _redirect(host + "/home"),
+            host + "/robots.txt": _StubResponse(200, b"User-agent: *\nDisallow: /blocked"),
+            host + "/home": _html("Home", "News", '<a href="/go">Go</a><a href="/out">Out</a>'),
+            host + "/go": _redirect("/blocked"),
+            host + "/out": _redirect("https://elsewhere.example.test/"),
+        },
+    )
+    pages = await crawl_site(original, allow_render=False, delay=0)
+    assert [page.url for page in pages] == [host + "/home"]
+    assert requested == [
+        original + "/robots.txt",
+        original,
+        host + "/robots.txt",
+        host + "/home",
+        host + "/go",
+        host + "/out",
+    ]
+
+
+async def test_redirected_start_can_be_denied_by_destination(monkeypatch):
+    original = "https://csie.example.test"
+    host = "https://www.csie.example.test"
+    requested = _patch_http_routes(
+        monkeypatch,
+        {
+            original + "/robots.txt": _StubResponse(200),
+            original: _redirect(host + "/private"),
+            host + "/robots.txt": _StubResponse(200, b"User-agent: *\nDisallow: /private"),
+        },
+    )
+    with pytest.raises(web.RobotsDeniedError):
+        await crawl_site(original, allow_render=False, delay=0)
+    assert host + "/private" not in requested
+
+
 _SITE_MENU = (
     '<div class="module module-menu"><ul class="cgmenu">'
     '<li><a href="/about">認識中大</a></li><li><a href="/teaching">教學</a></li>'
@@ -559,7 +601,14 @@ def _campus_page(title: str, body: str) -> str:
     return f"<html><title>{title}</title><main>{_SITE_MENU}{body}</main></html>"
 
 
-async def test_crawl_drops_the_menu_every_page_repeats_but_keeps_one_page_lists() -> None:
+@pytest.mark.parametrize("structured", [False, True])
+async def test_crawl_drops_the_menu_every_page_repeats_but_keeps_one_page_lists(
+    monkeypatch: pytest.MonkeyPatch, structured: bool
+) -> None:
+    if structured:
+        pytest.importorskip("scrapling")
+        pytest.importorskip("markdownify")
+    monkeypatch.setattr(web.get_settings(), "crawl_structured_content", structured)
     departments = (
         '<div class="module module-menu"><ul class="cgmenu">'
         '<li><a href="/chinese">中國文學系</a></li><li><a href="/physics">物理學系</a></li>'
@@ -586,6 +635,8 @@ async def test_crawl_drops_the_menu_every_page_repeats_but_keeps_one_page_lists(
         assert "聯絡我們" not in text
     assert "中國文學系" in by_title["教學"]
     assert "物理學系" in by_title["教學"]
+    if structured:
+        assert "## 教學單位" in by_title["教學"]
     assert "創校於 1915 年" in by_title["認識中大"]
     # The pages' raw HTML is only needed while the crawl runs.
     assert all(not page.html for page in pages)

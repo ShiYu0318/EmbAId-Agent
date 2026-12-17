@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<meta charset="utf-8">
+<style>
+*{box-sizing:border-box}
+:root{--deep:#093752;--sea:#006e77;--sky:#b5ecf2;--mint:#c6ef96;--fog:#f3f8fa;--gold:#ffdb86}
+body{margin:0;color:var(--deep);background:var(--fog);font:30px "PingFang TC","Noto Sans CJK TC",sans-serif}
+#frame{width:1920px;height:1080px;position:relative;overflow:hidden}
+header,footer{position:absolute;left:100px;right:100px;display:flex;align-items:center;justify-content:space-between}
+header{top:58px;font-weight:600}
+footer{bottom:46px;font-size:25px}
+.brand{display:flex;align-items:center;font:bold 40px Arial;letter-spacing:-1px}
+.brand svg{width:52px;height:52px;margin-right:18px}
+.intro{background:var(--deep);color:var(--fog)}
+.intro h1{font-size:108px;line-height:1.26;margin:0;letter-spacing:-3px}
+.front{position:absolute;left:100px;top:300px}
+.front p{font-size:37px;margin:38px 0 0;color:var(--sky);line-height:1.7}
+.hero{position:absolute;right:40px;top:128px;width:865px}
+.chapter{position:absolute;top:174px;left:100px;color:var(--sea);font-size:33px;font-weight:600}
+h2{position:absolute;left:100px;top:240px;width:950px;font-size:52px;line-height:1.37;margin:0;text-wrap:balance}
+.reply{position:absolute;top:500px;left:100px;width:935px}
+.label{font-weight:600;font-size:31px;display:flex;align-items:center;gap:15px}
+.label:before{display:block;content:"";height:23px;width:23px;background:var(--sea);border-radius:50%}
+.abstain .label:before{background:#cf7521}
+.answer{margin-top:20px;font-size:40px;text-wrap:balance;line-height:1.58;overflow-wrap:anywhere}
+aside{position:absolute;left:1110px;top:170px;width:710px;height:785px;padding:58px 48px;background:var(--deep);color:white;border-radius:32px}
+aside .tag{font-size:30px;color:var(--mint);font-weight:600}
+.abstain .tag{color:var(--gold)}
+aside h3{font-size:36px;margin:20px 0 0;line-height:1.38}
+aside blockquote{margin:35px 0 0;padding-left:24px;border-left:5px solid var(--sky);font-size:33px;line-height:1.6;}
+aside a{display:block;color:var(--sky);margin-top:18px;font:24px/1.4 Arial;overflow-wrap:anywhere}
+aside .times{position:absolute;bottom:58px;left:48px;right:48px}
+.times section{display:flex;align-items:baseline;justify-content:space-between}
+.times b{font:600 55px Arial;letter-spacing:-1px}
+.bar{background:var(--fog);border-radius:10px;height:16px;margin:17px 0 23px;display:flex;overflow:hidden}
+.rerank{background:var(--sky)}
+.generate{background:var(--mint)}
+.legend{font-size:25px}
+.legend span{display:flex;align-items:center;gap:12px}
+.legend i{display:inline-block;width:17px;height:17px;border-radius:50%}
+.note{position:absolute;left:100px;bottom:130px;width:935px;font-size:28px;color:#814600;line-height:1.55}
+#progress{height:9px;background:var(--sea);position:absolute;top:0;left:0}
+.intro #progress{background:var(--sky)}
+[hidden]{display:none!important}
+</style>
+<div id="frame">
+  <div id="progress"></div>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 52 52"><g stroke="currentColor" fill="none" stroke-width="5">
+        <rect x="5" y="5" width="42" height="34" rx="12"/>
+        <path d="M17 39v8l12-8M18 17v10M26 17v10M34 17v10"/>
+      </g></svg>EmbAId Agent
+    </div>
+    <div>中央大學　／　實測紀錄回放</div>
+  </header>
+  <main id="main"></main>
+  <footer><div>FAISS　＋　BGE reranker v2-m3　＋　Llama 3.2 3B</div>
+    <div>畫面依閱讀節奏剪輯，耗時取自原始紀錄</div></footer>
+</div>
+<template id="art">
+  <svg class="hero" viewBox="0 0 840 820">
+    <defs>
+      <clipPath id="circle"><circle cx="420" cy="410" r="356"/></clipPath>
+      <pattern id="windows" width="39" height="60" patternUnits="userSpaceOnUse"><rect width="26" height="38" fill="#b5ecf2"/></pattern>
+      <g id="tree"><path d="M0 0l-41 115h24l-38 79h110l-38-79h24Z"/></g>
+    </defs>
+    <g clip-path="url(#circle)">
+      <rect width="840" height="820" fill="#b5ecf2"/>
+      <circle cx="549" cy="240" r="111" fill="#ffdb86"/>
+      <path fill="#7ac4ce" d="M0 450L167 242l114 64 55-32 165 130 169-98 170 96v377H0Z"/>
+      <path fill="#197891" d="M0 525L175 365l72 30 104-36 123 110 243-112 135 30v389H0Z"/>
+      <path fill="#fff" d="M92 271h195q-3-27-50-25-45-73-95-2-28-9-50 27M564 311h186q-33-42-76-26-50-33-80 7Z"/>
+      <path fill="#f3f8fa" d="M122 517h596v143H122z"/>
+      <path fill="url(#windows)" d="M144 536h552v100H144z"/>
+      <path fill="#15496b" d="M108 503h623v19H108z"/>
+      <path fill="#f3f8fa" d="M291 418h257v245H291z"/>
+      <path fill="#106584" d="M286 418a134 134 0 0 1 268 0Z"/>
+      <path fill="#b5ecf2" d="M423 284a134 134 0 0 1 131 134h-47q-5-89-84-134Z"/>
+      <path fill="#093752" d="M366 418q0-87 44-134h25q-38 54-36 134M272 418h295v17H272z"/>
+      <path fill="#ffdb86" d="M290 435h259v13H290z"/>
+      <g fill="#15496b"><path id="arch" d="M318 641V510a23 23 0 0 1 46 0v131Z"/>
+      <use href="#arch" x="78"/><use href="#arch" x="156"/></g>
+      <path fill="#057879" d="M0 638h840v200H0z"/>
+      <g fill="#00505f"><use href="#tree" x="153" y="454"/><use href="#tree" x="218" y="503"/><use href="#tree" x="706" y="444"/></g>
+      <g fill="#99d9a8"><use href="#tree" x="620" y="482"/><use href="#tree" x="775" y="482"/></g>
+      <path fill="#c6ef96" d="M0 700q300-61 840 60v71H0Z"/>
+      <path fill="#ffdb86" d="M397 639h45l125 140H275Z"/>
+    </g>
+    <ellipse cx="420" cy="410" rx="412" ry="385" transform="rotate(-33 420 410)" stroke="#b5ecf2" fill="none" stroke-width="2"/>
+    <circle cx="83" cy="637" r="13" fill="#c6ef96"/>
+  </svg>
+</template>
+<script>
+const main=document.querySelector('#main');
+const text=(selector,value)=>main.querySelector(selector).textContent=value;
+function show({scene, index, total, summary}) {
+  document.body.className=scene?(scene.accepted?'':'abstain'):'intro';
+  if(!scene){
+    main.innerHTML='<div class="front"><h1></h1><p></p></div>';
+    main.append(document.querySelector('#art').content.cloneNode(true));
+    main.querySelector('h1').innerHTML=index?'找到資料，<br>還要答得出來。':'校園問答<br>從哪裡找到答案？';
+    main.querySelector('p').innerHTML=index?
+      '24 題中有 '+summary+' 題通過回答門檻。<br>通過門檻不代表答案正確。':
+      '4 個校方網站，16 份中文文件<br>從 24 題雙語測試選出 4 個中文案例';
+    return;
+  }
+  main.innerHTML=`
+    <div class="chapter"></div><h2></h2>
+    <div class="reply"><div class="label"></div><div class="answer"></div></div>
+    <div class="note"></div>
+    <aside><div class="tag"></div><h3></h3><a></a><blockquote></blockquote>
+    <div class="times">
+    <section><div>實測總耗時</div><b></b></section>
+    <div class="bar"><div class="rerank"></div><div class="generate"></div></div>
+    <section class="legend"><span><i class="rerank"></i><em></em></span>
+      <span><i class="generate"></i><em></em></span><span><i style="background:white"></i>其他</span></section>
+    </div></aside>`;
+  const {accepted,question,timings,ms}=scene;
+  text('.chapter','第 '+index+' 題 ／ 共 '+total+' 題　　 '+scene.topic);
+  text('h2',question);text('.label',accepted?'系統回答':'系統拒答');
+  text('.tag',accepted?'引用來源　／　原文節錄':'候選頁面　／　未引用');
+  text('h3',scene.title);text('a',scene.url);text('blockquote',scene.excerpt);
+  text('b',(ms/1000).toFixed(3)+' 秒');
+  const durations=[timings.rerank,timings.generate||0];
+  main.querySelectorAll('.bar div').forEach((node,i)=>node.style.width=durations[i]/ms*100+'%');
+  main.querySelectorAll('em').forEach((node,i)=>{
+    node.style.fontStyle='normal';
+    node.textContent=(i?'生成 ':'重排 ')+Math.round(durations[i])+' ms';
+    if(i&&!durations[i])node.textContent='未生成';
+  });
+  if(!accepted)text('.note','候選頁有答案，但分數 '+scene.score.toFixed(3)+' 未達 0.35。回覆中的「記錄」是預設文字，本次測試沒有建立客服案件。');
+}
+function update({part,progress}){
+  document.querySelector('#progress').style.width=progress*100+'%';
+  if (part===null)return;
+  text('.answer',part);
+  const end=s=>main.querySelector(s).getBoundingClientRect().bottom;
+  const start=s=>main.querySelector(s).getBoundingClientRect().top;
+  if(end('h2')>start('.reply') || end('.answer')>start('.note')-10 ||
+     end('blockquote')>start('.times')-15)throw Error('Text overlaps, adjust layout');
+}
+</script>
+</html>

@@ -3,6 +3,7 @@ from collections.abc import Sequence
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 
+from ..config import get_settings
 from ..db.models import Project
 from .types import ChatTurn, Citation, RetrievedChunk
 
@@ -194,18 +195,34 @@ def build_system_prompt(project: Project, locale: str) -> str:
     return f"## Persona\n{_persona(project)}\n\n{rules}"
 
 
-def render_context(chunks: Sequence[RetrievedChunk]) -> str:
+def render_context(chunks: Sequence[RetrievedChunk], *, compress: bool = False) -> str:
+    """Factor repeated source metadata and identical passages without joining partial text."""
     if not chunks:
         return "(no reference documents were retrieved)"
 
     blocks: list[str] = []
+    documents: dict[tuple[str, str, str | None, bool], int] = {}
+    passages: dict[tuple[int, str], int] = {}
     for index, chunk in enumerate(chunks, start=1):
-        attributes = f'id="S{index}" title="{_attribute(chunk.document_title)}"'
+        metadata = f'title="{_attribute(chunk.document_title)}"'
         if chunk.document_url:
-            attributes += f' url="{_attribute(chunk.document_url)}"'
+            metadata += f' url="{_attribute(chunk.document_url)}"'
+        content = sanitize(chunk.content)
+        if compress:
+            key = (chunk.document_id, chunk.document_title, chunk.document_url, chunk.is_stale)
+            first = documents.setdefault(key, index)
+            reference = f'same_document_as="S{first}"'
+            if first != index and len(reference) < len(metadata):
+                metadata = reference
+            duplicate = passages.setdefault((first, content), index)
+            pointer = f' same_text_as="S{duplicate}"'
+            if duplicate != index and len(pointer) < len(content):
+                metadata += pointer
+                content = ""
+        attributes = f'id="S{index}" {metadata}'
         if chunk.is_stale:
             attributes += ' freshness="stale"'
-        blocks.append(f"<source {attributes}>\n{sanitize(chunk.content)}\n</source>")
+        blocks.append(f"<source {attributes}>\n{content}\n</source>")
     return "\n\n".join(blocks)
 
 
@@ -226,9 +243,10 @@ def build_messages(
         else:
             messages.append(HumanMessage(content))
 
+    context = render_context(chunks, compress=get_settings().context_compression_enabled)
     messages.append(
         HumanMessage(
-            f"{CONTEXT_OPEN}\n{render_context(chunks)}\n{CONTEXT_CLOSE}\n\n"
+            f"{CONTEXT_OPEN}\n{context}\n{CONTEXT_CLOSE}\n\n"
             f"{QUESTION_OPEN}\n{sanitize(question)}\n{QUESTION_CLOSE}\n\n"
             "Answer only the latest question. Include only facts needed to answer it. "
             + language_reminder(resolved)

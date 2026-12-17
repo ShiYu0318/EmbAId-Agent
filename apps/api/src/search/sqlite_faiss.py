@@ -47,6 +47,7 @@ class _VectorStore:
         self._dim = 0
         self._next_id = 1
         self._ids: dict[str, int] = {}
+        self._keys: dict[int, str] = {}
         self._groups: dict[str, str] = {}
         self._loaded = False
 
@@ -55,6 +56,7 @@ class _VectorStore:
         self._dim = 0
         self._next_id = 1
         self._ids = {}
+        self._keys = {}
         self._groups = {}
 
     def _load(self) -> None:
@@ -73,6 +75,7 @@ class _VectorStore:
         self._dim = int(meta.get("dim", 0))
         self._next_id = int(meta.get("next_id", 1))
         self._ids = {key: int(value) for key, value in meta.get("ids", {}).items()}
+        self._keys = {value: key for key, value in self._ids.items()}
         self._groups = dict(meta.get("groups", {}))
 
     def _save(self) -> None:
@@ -94,7 +97,8 @@ class _VectorStore:
             return 0
         self._index.remove_ids(np.asarray(removable, dtype="int64"))
         for key in keys:
-            self._ids.pop(key, None)
+            if (old_id := self._ids.pop(key, None)) is not None:
+                self._keys.pop(old_id, None)
             self._groups.pop(key, None)
         return len(removable)
 
@@ -120,6 +124,7 @@ class _VectorStore:
         for key, group, _ in items:
             assigned.append(self._next_id)
             self._ids[key] = self._next_id
+            self._keys[self._next_id] = key
             if group is not None:
                 self._groups[key] = group
             self._next_id += 1
@@ -141,12 +146,11 @@ class _VectorStore:
         query = np.asarray([embedding], dtype="float32")
         faiss.normalize_L2(query)
         scores, ids = self._index.search(query, min(limit, self._index.ntotal))
-        reverse = {value: key for key, value in self._ids.items()}
         hits: list[tuple[str, str | None, float]] = []
         for score, raw_id in zip(scores[0], ids[0], strict=True):
             if raw_id == -1:
                 continue
-            key = reverse.get(int(raw_id))
+            key = self._keys.get(int(raw_id))
             if key is None:
                 continue
             hits.append((key, self._groups.get(key), float(score)))
@@ -212,10 +216,17 @@ class SqliteFaissBackend:
                 await asyncio.to_thread(self._store(project_id, "chunks").add, items)
 
             db = await self._db()
-            await db.executemany(
-                "DELETE FROM chunk_fts WHERE chunk_id = ?",
-                [(chunk.chunk_id,) for chunk in chunks],
-            )
+            # FTS5 UNINDEXED columns require a scan. Delete a batch per scan while
+            # staying below SQLite's historical 999 bound-parameter limit.
+            for project_id, project_chunks in grouped.items():
+                for offset in range(0, len(project_chunks), 900):
+                    ids = [c.chunk_id for c in project_chunks[offset : offset + 900]]
+                    placeholders = ",".join("?" for _ in ids)
+                    await db.execute(
+                        "DELETE FROM chunk_fts WHERE project_id = ?"
+                        f" AND chunk_id IN ({placeholders})",
+                        (project_id, *ids),
+                    )
             await db.executemany(
                 "INSERT INTO chunk_fts (chunk_id, project_id, document_id, tokens)"
                 " VALUES (?, ?, ?, ?)",

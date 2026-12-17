@@ -48,7 +48,7 @@ CHECK_IDS = (
     "service.frontend",
 )
 INSTALLATION_CHOICES = frozenset({"node", "pnpm", "uv", "api_python", "ollama"})
-DEFAULT_CHAT_MODEL = "llama3"
+DEFAULT_CHAT_MODEL = "qwen3.5:4b"
 DEFAULT_EMBEDDING_MODEL = "nomic-embed-text"
 DEFAULT_EMBEDDING_DIMENSION = 768
 DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"

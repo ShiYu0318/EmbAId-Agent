@@ -1,14 +1,17 @@
 import asyncio
 import hashlib
 import re
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Collection
+from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 from bs4 import BeautifulSoup, Tag
+from lxml import etree
+from lxml.html import HTMLParser, document_fromstring
 
 from ..config import get_settings
 from ..security.outbound import (
@@ -41,26 +44,13 @@ PROXY_BYPASS = "<-loopback>"
 # WebRTC can send UDP around an HTTP proxy; keep it on the proxied path only.
 BROWSER_ARGS = ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
 
-_CHROME_TAGS = (
-    "script",
-    "style",
-    "nav",
-    "footer",
-    "header",
-    "aside",
-    "form",
-    "noscript",
-    "iframe",
-    "svg",
-    "template",
-)
-
-_CHROME_SELECTORS = (
-    "[role=navigation]",
-    "[role=banner]",
-    "[role=contentinfo]",
-    "[role=search]",
-    "[aria-hidden=true]",
+# Site headers often contain navigation, but article headers carry the headline.
+_CHROME = (
+    "//*[self::script or self::style or self::nav or self::footer or "
+    "(self::header and not(ancestor::article or ancestor::main)) or "
+    "self::aside or self::form or self::noscript or self::iframe or self::svg or "
+    "self::template or @role='navigation' or @role='banner' or @role='contentinfo' "
+    "or @role='search' or @aria-hidden='true' or @hidden]"
 )
 
 # A site footer is mostly links, but it is often the only place the address
@@ -117,6 +107,11 @@ class FetchedPage:
     # so a crawl can drop the ones every page repeats. Empty once the crawl has decided.
     menus: tuple[str, ...] = ()
     html: str = ""
+    _visible_chars: int | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def visible_chars(self) -> int:
+        return len(self.text) if self._visible_chars is None else self._visible_chars
 
 
 class PageFetcher(Protocol):
@@ -128,7 +123,10 @@ class HttpPageFetcher:
         self,
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         user_agent: str = USER_AGENT,
+        *,
+        follow_redirects: bool = True,
     ) -> None:
+        self.follow_redirects = follow_redirects
         self.timeout = timeout
         self.user_agent = user_agent
         self._client: object | None = None
@@ -145,6 +143,11 @@ class HttpPageFetcher:
         return self._client
 
     async def fetch(self, url: str) -> str | None:
+        return await self.fetch_checked(url, None)
+
+    async def fetch_checked(
+        self, url: str, check_redirect: Callable[[str], Awaitable[None]] | None
+    ) -> str | None:
         client = self._ensure_client()
         limit = get_settings().crawl_max_response_bytes
         current = url
@@ -154,10 +157,14 @@ class HttpPageFetcher:
                 await assert_public_url(current)
                 async with client.stream("GET", current) as response:  # type: ignore[attr-defined]
                     if response.is_redirect:
+                        if not self.follow_redirects:
+                            return None
                         location = response.headers.get("location")
                         if not location:
                             return None
                         current = urljoin(current, location)
+                        if check_redirect:
+                            await check_redirect(current)
                         continue
                     failure = classify_http_status(response.status_code)
                     if failure is not None:
@@ -195,7 +202,12 @@ def same_origin(first: str, second: str) -> bool:
 
 def normalize_url(url: str) -> str:
     cleaned, _ = urldefrag(url.strip())
-    return cleaned.rstrip("/") or cleaned
+    # Only the origin root is equivalent with or without its slash. Removing
+    # directory slashes changes both relative link resolution and robots matching.
+    parts = urlsplit(cleaned)
+    if parts.netloc and parts.path == "/" and not parts.query:
+        return origin_of(cleaned)
+    return cleaned
 
 
 def _is_crawlable(url: str) -> bool:
@@ -208,79 +220,116 @@ def _is_crawlable(url: str) -> bool:
 def extract_readable(
     html: str, url: str = "", boilerplate: Collection[str] = frozenset()
 ) -> FetchedPage:
-    soup = BeautifulSoup(html, "lxml")
+    # The HTTP layer already decoded the response. Ignore stale charset declarations.
+    try:
+        doc = document_fromstring(
+            html.encode("utf-8"), parser=HTMLParser(encoding="utf-8", no_network=True)
+        )
+    except etree.ParserError:
+        return FetchedPage(url, url or "Untitled", "")
 
-    title = ""
-    if soup.title and soup.title.string:
-        title = soup.title.string.strip()
-
-    links: list[str] = []
+    title = doc.findtext(".//title", "").strip()
+    links: dict[str, None] = {}
     if url:
-        for anchor in soup.find_all("a", href=True):
-            candidate = normalize_url(urljoin(url, anchor["href"]))
-            if candidate and _is_crawlable(candidate):
-                links.append(candidate)
+        base = url
+        base_tag = doc.find(".//base[@href]")
+        if base_tag is not None:
+            with suppress(ValueError):
+                base = urljoin(url, base_tag.get("href"))
+        # Follow navigation links even though the menu isn't useful as evidence.
+        for href in dict.fromkeys(doc.xpath("//a/@href", smart_strings=False)):
+            with suppress(ValueError):
+                candidate = normalize_url(urljoin(base, href))
+                if _is_crawlable(candidate):
+                    links[candidate] = None
 
-    contact = _footer_contact_lines(soup)
-    for tag in soup.find_all(_CHROME_TAGS):
-        tag.decompose()
-    for selector in _CHROME_SELECTORS:
-        for element in soup.select(selector):
-            element.decompose()
-    menus = _drop_menus(soup, boilerplate)
+    contact = []
+    for el in doc.xpath("//footer|//*[@role='contentinfo' or @id or @class]"):
+        if (
+            el.tag == "footer"
+            or el.get("role") == "contentinfo"
+            or "footer" in ((el.get("id") or "") + (el.get("class") or "")).lower()
+        ):
+            fragment = BeautifulSoup(etree.tostring(el, encoding="unicode", method="html"), "lxml")
+            contact.extend(_footer_contact_lines(fragment))
+    for element in reversed(doc.xpath(_CHROME)):
+        if element is doc:
+            return FetchedPage(url, title or url or "Untitled", "", list(links))
+        element.drop_tree()
+    menus: list[str] = []
+    for el in doc.xpath("//a|//*[@id or @class]"):
+        if el.getparent() is None:
+            continue
+        if el.tag == "a" and el.text_content().strip() == _REGION_ANCHOR:
+            el.drop_tree()
+        elif _MENU_NAME.search((el.get("id") or "") + " " + (el.get("class") or "")):
+            fingerprint = "".join(el.text_content().split())
+            linked = sum(len("".join(a.text_content().split())) for a in el.iterdescendants("a"))
+            if fingerprint and linked / len(fingerprint) >= _MENU_LINK_SHARE:
+                if fingerprint in boilerplate:
+                    el.drop_tree()
+                else:
+                    menus.append(fingerprint)
 
     if not title:
-        heading = soup.find("h1")
-        if heading:
-            title = heading.get_text(strip=True)
+        title = doc.xpath("normalize-space((//h1)[1])")
 
-    root = soup.find("main") or soup.find("article") or soup.body or soup
-    text = _collapse(root.get_text("\n"))
-    extra = [line for line in contact if line not in text]
-    if extra:
-        text = "\n\n".join(part for part in (text, "\n".join(extra)) if part)
-
-    return FetchedPage(
-        url=url,
-        title=title or url or "Untitled",
-        text=text,
-        links=list(dict.fromkeys(links)),
-        menus=tuple(menus),
-        html=html if menus else "",
+    roots = doc.xpath("//main[not(ancestor::main)]") or doc.xpath(
+        "//article[not(ancestor::article)]"
     )
+    if not roots and doc.body is not None:
+        roots = [doc.body]
 
+    # Discover links and remove repeated menus before selecting what enters the index.
+    settings = get_settings()
+    css = settings.crawl_content_selectors.get(urlsplit(url).hostname or "")
+    text = ""
+    visible_chars = None
+    if css or settings.crawl_structured_content:
+        from scrapling import Selector
 
-def _looks_like_menu(element: Tag) -> bool:
-    names = " ".join([*element.get_attribute_list("class"), str(element.get("id") or "")])
-    if not _MENU_NAME.search(names):
-        return False
-    text = _fingerprint(element.get_text())
+        selected = Selector(root=doc).css(css) if css else []
+        if settings.crawl_structured_content:
+            from markdownify import markdownify
+
+            selected = selected or [Selector(root=root) for root in roots]
+            visible_chars = len(
+                _collapse(
+                    "\n".join(node.get_all_text(separator="\n", strip=False) for node in selected)
+                )
+            )
+            text = "\n\n".join(
+                markdownify(node.html_content, heading_style="ATX", strip=["a", "img"]).strip()
+                for node in selected
+            ).strip()
+        elif selected:
+            body = _collapse("\n".join(node.get_all_text(strip=True) for node in selected))
+            if body:
+                return FetchedPage(
+                    url,
+                    title or url or "Untitled",
+                    body,
+                    list(links),
+                    tuple(menus),
+                    html if menus else "",
+                )
+
     if not text:
-        return False
-    linked = "".join(_fingerprint(a.get_text()) for a in element.find_all("a"))
-    return len(linked) / len(text) >= _MENU_LINK_SHARE
-
-
-def _fingerprint(text: str) -> str:
-    return "".join(text.split())
-
-
-def _drop_menus(soup: BeautifulSoup, boilerplate: Collection[str]) -> list[str]:
-    """Drops region anchors and the menus in boilerplate; returns the menus left in place."""
-    for anchor in soup.find_all("a"):
-        if anchor.get_text(strip=True) == _REGION_ANCHOR:
-            anchor.decompose()
-    kept: list[str] = []
-    for element in soup.find_all(True):
-        # An outer menu already took this one with it.
-        if element.decomposed or not _looks_like_menu(element):
-            continue
-        fingerprint = _fingerprint(element.get_text())
-        if fingerprint in boilerplate:
-            element.decompose()
-        else:
-            kept.append(fingerprint)
-    return kept
+        text = _collapse(
+            "\n".join(
+                node for root in roots for node in root.xpath(".//text()", smart_strings=False)
+            )
+        )
+    text = "\n".join([text, *(line for line in dict.fromkeys(contact) if line not in text)]).strip()
+    return FetchedPage(
+        url,
+        title or url or "Untitled",
+        text,
+        list(links),
+        tuple(menus),
+        html if menus else "",
+        _visible_chars=visible_chars if text and visible_chars else None,
+    )
 
 
 def drop_repeated_menus(pages: list[FetchedPage]) -> list[FetchedPage]:
@@ -406,18 +455,25 @@ async def fetch_page(
     fetcher: PageFetcher | None = None,
     allow_render: bool = True,
     on_step: Callable[[str], Awaitable[None]] | None = None,
+    check_redirect: Callable[[str], Awaitable[None]] | None = None,
 ) -> FetchedPage:
-    active = fetcher or HttpPageFetcher()
-    html = await active.fetch(url)
+    if fetcher is None:
+        async with aclosing(HttpPageFetcher()) as client:
+            html = await client.fetch(url)
+            fetcher = client
+    elif check_redirect and (checked := getattr(fetcher, "fetch_checked", None)):
+        html = await checked(url, check_redirect)
+    else:
+        html = await fetcher.fetch(url)
     if html is None:
         raise FetchError(f"could not fetch {url}")
 
     # After a redirect the page lives at its final address: cite that, and resolve links from it.
-    url = getattr(active, "last_url", None) or url
+    url = getattr(fetcher, "last_url", None) or url
     if on_step is not None:
         await on_step("parse")
     page = await asyncio.to_thread(extract_readable, html, url)
-    if allow_render and len(page.text) < MIN_STATIC_TEXT_CHARS:
+    if allow_render and page.visible_chars < MIN_STATIC_TEXT_CHARS:
         if on_step is not None:
             await on_step("fetch")
         rendered = await render_with_playwright(url)
@@ -425,7 +481,7 @@ async def fetch_page(
             await on_step("parse")
         if rendered:
             candidate = await asyncio.to_thread(extract_readable, rendered, url)
-            if len(candidate.text) > len(page.text):
+            if candidate.visible_chars > page.visible_chars:
                 return candidate
     return page
 
@@ -485,14 +541,43 @@ async def crawl_site(
     if max_pages <= 0:
         return []
 
-    active = fetcher or HttpPageFetcher()
+    if fetcher is None:
+        async with aclosing(HttpPageFetcher()) as client:
+            return await crawl_site(
+                start_url,
+                max_pages,
+                delay,
+                client,
+                respect_robots,
+                allow_render,
+                on_progress,
+                on_step,
+                on_excluded,
+            )
     start = normalize_url(start_url)
     robots = (
-        await load_robots(origin_of(start), active) if respect_robots else RobotsPolicy(parser=None)
+        await load_robots(origin_of(start), fetcher)
+        if respect_robots
+        else RobotsPolicy(parser=None)
     )
     polite_delay = max(delay, robots.crawl_delay or 0.0)
 
-    queue: list[str] = [start]
+    policies = {origin_of(start): robots}
+
+    async def check_redirect(target: str) -> None:
+        if url != start and not same_origin(start, target):
+            if on_excluded:
+                on_excluded(url)
+            raise CrawlFailure("Redirect outside the crawl site.")
+        if not respect_robots:
+            return
+        origin = origin_of(target)
+        if origin not in policies:
+            policies[origin] = await load_robots(origin, fetcher)
+        if not policies[origin].allows(target):
+            raise RobotsDeniedError()
+
+    queue = deque([start])
     seen: set[str] = {start}
     pages: list[FetchedPage] = []
     # Sites often serve one page at several addresses (/, /index.php, /app/index.php); keep
@@ -503,7 +588,7 @@ async def crawl_site(
 
     truncated = False
     while queue and len(pages) < max_pages:
-        url = queue.pop(0)
+        url = queue.popleft()
         if on_step is not None:
             await on_step("fetch")
         if not robots.allows(url):
@@ -519,7 +604,13 @@ async def crawl_site(
             await asyncio.sleep(polite_delay)
 
         try:
-            page = await fetch_page(url, fetcher=active, allow_render=allow_render, on_step=on_step)
+            page = await fetch_page(
+                url,
+                fetcher=fetcher,
+                allow_render=allow_render,
+                on_step=on_step,
+                check_redirect=check_redirect,
+            )
         except FetchError as exc:
             if url == start:
                 if isinstance(exc, CrawlFailure):
@@ -536,12 +627,14 @@ async def crawl_site(
         if not same_origin(start, page.url):
             if url != start:
                 # A link that redirects off the site (ad and news redirectors do) is not this
-                # site's content, even though its first address was. Knowing that is complete
-                # information, not a gap in discovery, so the crawl still counts as whole.
-                if on_excluded is not None:
+                # site's content, even though its first address was.
+                if on_excluded:
                     on_excluded(url)
                 continue
             # The start page moved to its canonical host (apex to www): crawl that site instead.
+            await check_redirect(page.url)
+            robots = policies.get(origin_of(page.url), robots)
+            polite_delay = max(delay, robots.crawl_delay or 0.0)
             start = normalize_url(page.url)
             seen.add(start)
 
@@ -574,8 +667,10 @@ async def expand_sitemap(
     max_urls: int = DEFAULT_MAX_PAGES,
     _depth: int = 0,
 ) -> list[str]:
-    active = fetcher or HttpPageFetcher()
-    body = await active.fetch(sitemap_url)
+    if fetcher is None:
+        async with aclosing(HttpPageFetcher()) as client:
+            return await expand_sitemap(sitemap_url, client, max_urls, _depth)
+    body = await fetcher.fetch(sitemap_url)
     if not body:
         raise FetchError(f"could not fetch sitemap {sitemap_url}")
 
@@ -595,7 +690,7 @@ async def expand_sitemap(
                 collected.extend(
                     await expand_sitemap(
                         child,
-                        fetcher=active,
+                        fetcher=fetcher,
                         max_urls=max_urls - len(collected),
                         _depth=_depth + 1,
                     )

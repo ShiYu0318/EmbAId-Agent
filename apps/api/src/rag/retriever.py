@@ -130,17 +130,26 @@ class Retriever:
         """Embed, search and fuse. Never touches the request session, so it is safe to cancel."""
         project_id = self.project.id
 
+        # The lexical leg needs only the query. Start it before waiting on a remote
+        # embedding and account for overlapped time just once in the trace.
         started = time.perf_counter()
-        if embedding is None:
-            embedding = await self.embeddings.aembed_query(query)
-        trace.timings_ms["embed"] = elapsed_ms(started)
-
-        started = time.perf_counter()
-        vector_hits, lexical_hits = await asyncio.gather(
-            self.search.vector_search(project_id, embedding, self.candidates),
-            self.search.lexical_search(project_id, lexical_query(query), self.candidates),
+        lexical = asyncio.create_task(
+            self.search.lexical_search(project_id, lexical_query(query), self.candidates)
         )
-        trace.timings_ms["search"] = elapsed_ms(started)
+        try:
+            if embedding is None:
+                embedding = await self.embeddings.aembed_query(query)
+            trace.timings_ms["embed"] = elapsed_ms(started)
+
+            started = time.perf_counter()
+            vector_hits = await self.search.vector_search(project_id, embedding, self.candidates)
+            lexical_hits = await lexical
+            trace.timings_ms["search"] = elapsed_ms(started)
+        finally:
+            # Direct routing, cancellation and provider failures must drain the sibling.
+            if not lexical.done():
+                lexical.cancel()
+            await asyncio.gather(lexical, return_exceptions=True)
         trace.vector_hits = [
             _hit_payload(hit, position) for position, hit in enumerate(vector_hits, start=1)
         ]

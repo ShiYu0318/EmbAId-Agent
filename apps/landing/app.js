@@ -825,4 +825,120 @@
     I18N.onChange(() => start(playing));
     new MutationObserver(() => start(playing)).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
   }
+
+  // ---------- product tour: tabbed dashboard scenes ----------
+  // Autoplay advances every DWELL ms while the tour is on screen, and pauses while the
+  // pointer or focus is inside it. Choosing a tab hands control to the visitor for good.
+  const tour = document.querySelector("[data-tour]");
+  if (tour) {
+    const tabs = [...tour.querySelectorAll("[data-tour-tab]")];
+    const scenes = [...tour.querySelectorAll("[data-tour-scene]")];
+    const label = tour.querySelector("[data-tour-label]");
+    const paths = ["/setup", "/knowledge-gaps", "/conversations/trace", "/analytics"];
+    const DWELL = 8000;
+    tour.style.setProperty("--tour-ms", `${DWELL}ms`);
+    let current = 0;
+    let autoplay = !reduceMotion;
+    let visible = false;
+    let inside = false;
+    let timer = 0;
+    let startedAt = 0;
+    let remaining = DWELL;
+
+    const running = () => autoplay && visible && !inside && !document.hidden;
+    const schedule = () => {
+      clearTimeout(timer);
+      tour.toggleAttribute("data-paused", !running());
+      if (!running()) return;
+      startedAt = performance.now();
+      timer = setTimeout(() => show((current + 1) % tabs.length), remaining);
+    };
+    // Apply a state change, keeping the time already spent on the current scene.
+    const update = (change) => {
+      if (running()) remaining = Math.max(0, remaining - (performance.now() - startedAt));
+      change();
+      schedule();
+    };
+    const show = (i, focus = false) => {
+      current = i;
+      tabs.forEach((tab, k) => {
+        const on = k === i;
+        tab.setAttribute("aria-selected", String(on));
+        tab.tabIndex = on ? 0 : -1;
+      });
+      scenes.forEach((scene, k) => {
+        scene.hidden = k !== i;
+        scene.toggleAttribute("data-active", k === i);
+      });
+      if (label) label.textContent = paths[i];
+      if (focus) tabs[i].focus();
+      tour.toggleAttribute("data-autoplay", false);
+      if (autoplay) {
+        void tour.offsetWidth; // restart the progress meter
+        tour.setAttribute("data-autoplay", "");
+      }
+      remaining = DWELL;
+      schedule();
+    };
+
+    tabs.forEach((tab, i) => {
+      tab.addEventListener("click", () => {
+        autoplay = false;
+        show(i);
+      });
+      tab.addEventListener("keydown", (event) => {
+        const keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+        let next = null;
+        if (event.key in keys) next = (i + keys[event.key] + tabs.length) % tabs.length;
+        if (event.key === "Home") next = 0;
+        if (event.key === "End") next = tabs.length - 1;
+        if (next === null) return;
+        event.preventDefault();
+        autoplay = false;
+        show(next, true);
+      });
+    });
+    tour.addEventListener("pointerenter", () => update(() => (inside = true)));
+    tour.addEventListener("pointerleave", () => update(() => (inside = false)));
+    tour.addEventListener("focusin", () => update(() => (inside = true)));
+    tour.addEventListener("focusout", (event) => {
+      if (!tour.contains(event.relatedTarget)) update(() => (inside = false));
+    });
+    document.addEventListener("visibilitychange", () => update(() => {}));
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(([entry]) => update(() => (visible = entry.isIntersecting)), { threshold: 0.3 }).observe(tour);
+    } else {
+      visible = true;
+    }
+    show(0);
+  }
+
+  if (!reduceMotion) {
+    // extension: the browser reads more of the site in the background
+    const read = document.querySelector("[data-read]");
+    if (read) {
+      let n = 1;
+      setInterval(() => {
+        if (!isLive(read)) return;
+        n = n >= 20 ? 1 : n + 1;
+        read.textContent = String(n);
+      }, 380);
+    }
+
+    // providers: each row swaps to its next option in turn
+    const swaps = [...document.querySelectorAll("[data-swap]")];
+    let turn = 0;
+    setInterval(() => {
+      if (!swaps.length || !isLive(swaps[0])) return;
+      const el = swaps[turn % swaps.length];
+      turn += 1;
+      const options = el.dataset.swap.split("|");
+      const next = options[(options.indexOf(el.textContent) + 1) % options.length];
+      el.setAttribute("data-out", "");
+      setTimeout(() => {
+        el.textContent = next;
+        el.removeAttribute("data-out");
+      }, 260);
+    }, 1400);
+  }
 })();

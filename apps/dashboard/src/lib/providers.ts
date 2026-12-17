@@ -13,12 +13,13 @@ interface ProviderOption<T> {
 
 // Mirrors CHAT_PROVIDERS / EMBEDDING_PROVIDERS in apps/api/src/providers/registry.py.
 export const CHAT_PROVIDER_OPTIONS: ProviderOption<ChatProvider>[] = [
-  { id: "anthropic", label: "Anthropic", example: "claude-sonnet-5" },
+  { id: "anthropic", label: "Anthropic", example: "claude-sonnet-5-5" },
   { id: "openai", label: "OpenAI", example: "gpt-5-mini" },
-  { id: "ollama", label: "Ollama", example: "llama3" },
+  { id: "ollama", label: "Ollama", example: "qwen3.5:4b" },
   { id: "openrouter", label: "OpenRouter", example: "anthropic/claude-sonnet-5" },
   { id: "groq", label: "Groq", example: "llama-3.3-70b-versatile" },
   { id: "gemini", label: "Google Gemini", example: "gemini-3.8-flash" },
+  { id: "mistral", label: "Mistral AI", example: "mistral-small-latest" },
   { id: "deepseek", label: "DeepSeek", example: "deepseek-flash" },
   { id: "openai_compatible", label: null, example: "my-model" },
   { id: "azure_openai", label: "Azure OpenAI", example: "your-deployment-name" },

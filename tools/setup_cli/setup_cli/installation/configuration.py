@@ -33,6 +33,7 @@ from setup_cli.installation.models import (
 from setup_cli.installation.planner import (
     ConfigurationFacts,
     ConfigurationState,
+    DEFAULT_CHAT_MODEL,
     PlanningResult,
 )
 
@@ -54,6 +55,10 @@ _CHAT_PROVIDERS = frozenset(
         "groq",
         "gemini",
         "deepseek",
+        "mistral",
+        "azure_openai",
+        "bedrock",
+        "vertex",
         "openai_compatible",
     }
 )
@@ -73,14 +78,14 @@ _API_DEFAULTS = {
     "JWT_SECRET": "change-me-in-production",
     "OLLAMA_BASE_URL": "http://localhost:11434",
     "DEFAULT_CHAT_PROVIDER": "anthropic",
-    "DEFAULT_CHAT_MODEL": "claude-sonnet-5",
+    "DEFAULT_CHAT_MODEL": "claude-sonnet-5-5",
     "DEFAULT_EMBEDDING_PROVIDER": "openai",
     "DEFAULT_EMBEDDING_MODEL": "text-embedding-3-small",
     "EMBEDDING_DIMENSIONS": "1536",
 }
 _WIZARD_DEFAULTS = {
     "DEFAULT_CHAT_PROVIDER": "ollama",
-    "DEFAULT_CHAT_MODEL": "llama3",
+    "DEFAULT_CHAT_MODEL": DEFAULT_CHAT_MODEL,
     "DEFAULT_EMBEDDING_PROVIDER": "ollama",
     "DEFAULT_EMBEDDING_MODEL": "nomic-embed-text",
     "EMBEDDING_DIMENSIONS": "768",

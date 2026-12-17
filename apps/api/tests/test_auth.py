@@ -121,6 +121,7 @@ async def test_changing_the_password_needs_the_current_one(authed_client: AsyncC
         json={"current_password": "not-the-password", "new_password": "an0ther-long-pass"},
     )
     assert wrong.status_code == 400
+    assert wrong.json()["detail"]["code"] == "wrong_password"
 
     changed = await authed_client.post(
         "/auth/password",

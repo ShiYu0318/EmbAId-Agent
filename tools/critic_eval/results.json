@@ -1,0 +1,260 @@
+{
+  "corpus_sha256": "da9ef32a24cf415ff7034836faf2908a040bca47b957160981ba312999a17d5d",
+  "model_digest": "7f3251fa6878a78a606bcb3c074283306e5ad2ea411a7774a9dd98a4bc7f2d13",
+  "llama": {
+    "ncu-teaching-zh": {
+      "verdict": "supported",
+      "ms": 4199.38,
+      "input_tokens": 939,
+      "output_tokens": 12
+    },
+    "admission-transport-zh": {
+      "verdict": "supported",
+      "ms": 3412.35,
+      "input_tokens": 942,
+      "output_tokens": 12
+    },
+    "admission-transport-en": {
+      "verdict": "supported",
+      "ms": 1472.22,
+      "input_tokens": 896,
+      "output_tokens": 12
+    },
+    "admission-undergrad-zh": {
+      "verdict": "supported",
+      "ms": 3556.24,
+      "input_tokens": 476,
+      "output_tokens": 12
+    },
+    "admission-masters-zh": {
+      "verdict": "supported",
+      "ms": 2901.46,
+      "input_tokens": 1950,
+      "output_tokens": 12
+    },
+    "admission-phd-zh": {
+      "verdict": "supported",
+      "ms": 1888.41,
+      "input_tokens": 526,
+      "output_tokens": 12
+    },
+    "admission-phd-en": {
+      "verdict": "supported",
+      "ms": 4040.07,
+      "input_tokens": 527,
+      "output_tokens": 12
+    },
+    "cc-hours-en": {
+      "verdict": "supported",
+      "ms": 1319.91,
+      "input_tokens": 505,
+      "output_tokens": 12
+    },
+    "cc-student-zh": {
+      "verdict": "supported",
+      "ms": 1812.78,
+      "input_tokens": 451,
+      "output_tokens": 12
+    },
+    "cc-history-zh": {
+      "verdict": "supported",
+      "ms": 1650.11,
+      "input_tokens": 778,
+      "output_tokens": 12
+    },
+    "cc-history-en": {
+      "verdict": "supported",
+      "ms": 2439.04,
+      "input_tokens": 738,
+      "output_tokens": 12
+    },
+    "emba-classroom-zh": {
+      "verdict": "supported",
+      "ms": 1925.39,
+      "input_tokens": 288,
+      "output_tokens": 12
+    },
+    "emba-classroom-en": {
+      "verdict": "supported",
+      "ms": 2159.23,
+      "input_tokens": 291,
+      "output_tokens": 12
+    },
+    "emba-history-zh": {
+      "verdict": "supported",
+      "ms": 3647.05,
+      "input_tokens": 1158,
+      "output_tokens": 12
+    },
+    "emba-history-en": {
+      "verdict": "supported",
+      "ms": 2433.37,
+      "input_tokens": 1130,
+      "output_tokens": 12
+    },
+    "emba-feature-zh": {
+      "verdict": "supported",
+      "ms": 1975.9,
+      "input_tokens": 1957,
+      "output_tokens": 12
+    },
+    "emba-feature-en": {
+      "verdict": "supported",
+      "ms": 2102.24,
+      "input_tokens": 1948,
+      "output_tokens": 12
+    },
+    "emba-curriculum-zh": {
+      "verdict": "supported",
+      "ms": 2504.55,
+      "input_tokens": 2587,
+      "output_tokens": 12
+    },
+    "emba-curriculum-en": {
+      "verdict": "supported",
+      "ms": 947.72,
+      "input_tokens": 804,
+      "output_tokens": 12
+    },
+    "negative-parking-zh": {
+      "verdict": "refusal",
+      "ms": 1194.31,
+      "input_tokens": 908,
+      "output_tokens": 13
+    },
+    "negative-transport-zh": {
+      "verdict": "refusal",
+      "ms": 1049.33,
+      "input_tokens": 891,
+      "output_tokens": 13
+    }
+  },
+  "qwen": {
+    "ncu-teaching-zh": {
+      "verdict": "supported",
+      "ms": 3550.98,
+      "input_tokens": 927,
+      "output_tokens": 12
+    },
+    "admission-transport-zh": {
+      "verdict": "supported",
+      "ms": 3400.18,
+      "input_tokens": 936,
+      "output_tokens": 12
+    },
+    "admission-transport-en": {
+      "verdict": "supported",
+      "ms": 3889.42,
+      "input_tokens": 944,
+      "output_tokens": 12
+    },
+    "admission-undergrad-zh": {
+      "verdict": "supported",
+      "ms": 1043.77,
+      "input_tokens": 519,
+      "output_tokens": 12
+    },
+    "admission-masters-zh": {
+      "verdict": "supported",
+      "ms": 5289.35,
+      "input_tokens": 2012,
+      "output_tokens": 12
+    },
+    "admission-phd-zh": {
+      "verdict": "supported",
+      "ms": 5205.64,
+      "input_tokens": 541,
+      "output_tokens": 12
+    },
+    "admission-phd-en": {
+      "verdict": "supported",
+      "ms": 1747.66,
+      "input_tokens": 522,
+      "output_tokens": 12
+    },
+    "cc-hours-en": {
+      "verdict": "supported",
+      "ms": 3606.33,
+      "input_tokens": 511,
+      "output_tokens": 12
+    },
+    "cc-student-zh": {
+      "verdict": "supported",
+      "ms": 1184.13,
+      "input_tokens": 445,
+      "output_tokens": 12
+    },
+    "cc-history-zh": {
+      "verdict": "supported",
+      "ms": 2486.15,
+      "input_tokens": 768,
+      "output_tokens": 12
+    },
+    "cc-history-en": {
+      "verdict": "supported",
+      "ms": 2333.86,
+      "input_tokens": 739,
+      "output_tokens": 12
+    },
+    "emba-classroom-zh": {
+      "verdict": "supported",
+      "ms": 2062.13,
+      "input_tokens": 296,
+      "output_tokens": 12
+    },
+    "emba-classroom-en": {
+      "verdict": "supported",
+      "ms": 1570.65,
+      "input_tokens": 285,
+      "output_tokens": 12
+    },
+    "emba-history-zh": {
+      "verdict": "supported",
+      "ms": 2736.82,
+      "input_tokens": 1125,
+      "output_tokens": 12
+    },
+    "emba-history-en": {
+      "verdict": "supported",
+      "ms": 1445.84,
+      "input_tokens": 1133,
+      "output_tokens": 12
+    },
+    "emba-feature-zh": {
+      "verdict": "supported",
+      "ms": 2191.64,
+      "input_tokens": 1959,
+      "output_tokens": 12
+    },
+    "emba-feature-en": {
+      "verdict": "supported",
+      "ms": 1984.76,
+      "input_tokens": 1948,
+      "output_tokens": 12
+    },
+    "emba-curriculum-zh": {
+      "verdict": "supported",
+      "ms": 2574.85,
+      "input_tokens": 2560,
+      "output_tokens": 12
+    },
+    "emba-curriculum-en": {
+      "verdict": "supported",
+      "ms": 957.87,
+      "input_tokens": 801,
+      "output_tokens": 12
+    },
+    "negative-parking-zh": {
+      "verdict": "refusal",
+      "ms": 1094.62,
+      "input_tokens": 884,
+      "output_tokens": 13
+    },
+    "negative-transport-zh": {
+      "verdict": "refusal",
+      "ms": 1048.77,
+      "input_tokens": 871,
+      "output_tokens": 13
+    }
+  }
+}

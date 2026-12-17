@@ -1,4 +1,5 @@
 import ipaddress
+from collections.abc import AsyncIterator
 
 import httpx
 import pytest
@@ -70,7 +71,7 @@ class _Response:
     def is_redirect(self) -> bool:
         return 300 <= self.status_code < 400
 
-    async def aiter_bytes(self):  # type: ignore[no-untyped-def]
+    async def aiter_bytes(self) -> AsyncIterator[bytes]:
         for start in range(0, len(self._body), 1024):
             yield self._body[start : start + 1024]
 
@@ -228,7 +229,7 @@ async def test_pinned_transport_connects_to_the_checked_address(
 ) -> None:
     lookups: list[str] = []
 
-    async def resolve(host: str, port: int) -> list[ipaddress.IPv4Address]:
+    async def resolve(host: str, port: int) -> list[outbound.IpAddress]:
         lookups.append(host)
         return [ipaddress.ip_address("93.184.216.34")]
 
@@ -249,7 +250,7 @@ async def test_pinned_transport_connects_to_the_checked_address(
 async def test_pinned_transport_refuses_a_name_that_resolves_inward(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def resolve(host: str, port: int) -> list[ipaddress.IPv4Address]:
+    async def resolve(host: str, port: int) -> list[outbound.IpAddress]:
         return [ipaddress.ip_address("10.0.0.5")]
 
     monkeypatch.setattr(outbound, "_resolve", resolve)
@@ -267,3 +268,11 @@ async def test_headless_requests_are_checked() -> None:
     assert not await web.request_allowed("http://169.254.169.254/latest/meta-data/")
     assert not await web.request_allowed("http://localhost:6379/")
     assert not await web.request_allowed("file:///etc/passwd")
+
+
+async def test_fixed_source_fetcher_stops_before_public_redirect(public_dns: None) -> None:
+    client = _Client({"https://example.com/": _Response(301, {"location": "/other"})})
+    fetcher = HttpPageFetcher(follow_redirects=False)
+    fetcher._client = client
+    assert await fetcher.fetch("https://example.com/") is None
+    assert client.requested == ["https://example.com/"]

@@ -70,7 +70,7 @@ class Project(Base):
     template: Mapped[str | None] = mapped_column(String(40), default=None)
     system_prompt: Mapped[str | None] = mapped_column(Text, default=None)
     chat_provider: Mapped[str] = mapped_column(String(40), default="anthropic")
-    chat_model: Mapped[str] = mapped_column(String(120), default="claude-sonnet-5")
+    chat_model: Mapped[str] = mapped_column(String(120), default="claude-sonnet-5-5")
     embedding_provider: Mapped[str] = mapped_column(String(40), default="openai")
     embedding_model: Mapped[str] = mapped_column(String(120), default="text-embedding-3-small")
     default_locale: Mapped[str] = mapped_column(String(10), default="zh-TW")

@@ -1,0 +1,321 @@
+{
+  "limits": "Score a complete pipeline.py JSONL run using fixed, source-derived fact patterns.\n\nThis is a coverage proxy, not a truth judge. A complete match can still contain\ninvented details, an incorrect relationship or an unrecognized negation. Conflict\nrules catch selected incompatible statements and can also flag valid corrections.\nMissing patterns can mean a paraphrase. Refusals are detected by the gate and\ncommon textual cues. Source presence checks the returned URL only, not entailment.\nReview individual answers before making factual claims. Abstentions count against coverage on\nthe 24 answerable prompts. Optional negative controls have no designated answer\nin this corpus. A non-refusal on those prompts needs review, not an automatic\nfalsehood label. This small developer fixture cannot establish generalization.\n",
+  "overall": {
+    "questions": 24,
+    "counts": {
+      "gate_refusal": 6,
+      "complete": 14,
+      "partial": 1,
+      "model_refusal": 1,
+      "no_match": 2
+    },
+    "complete_rate": 0.5833333333333334,
+    "complete_with_target_url": 14
+  },
+  "languages": {
+    "zh": {
+      "questions": 12,
+      "counts": {
+        "gate_refusal": 2,
+        "complete": 7,
+        "model_refusal": 1,
+        "no_match": 2
+      },
+      "complete_rate": 0.5833333333333334,
+      "complete_with_target_url": 7
+    },
+    "en": {
+      "questions": 12,
+      "counts": {
+        "gate_refusal": 4,
+        "partial": 1,
+        "complete": 7
+      },
+      "complete_rate": 0.5833333333333334,
+      "complete_with_target_url": 7
+    }
+  },
+  "negative_controls": {
+    "model_refusal": 1,
+    "gate_refusal": 10,
+    "review_unsupported_answer": 1
+  },
+  "details": [
+    {
+      "id": "ncu-teaching-zh",
+      "status": "gate_refusal",
+      "missing": [
+        "philosophy",
+        "art studies",
+        "history"
+      ],
+      "conflicts": [],
+      "target_url_returned": false
+    },
+    {
+      "id": "ncu-teaching-en",
+      "status": "gate_refusal",
+      "missing": [
+        "philosophy",
+        "art studies"
+      ],
+      "conflicts": [],
+      "target_url_returned": false
+    },
+    {
+      "id": "admission-transport-zh",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "admission-transport-en",
+      "status": "partial",
+      "missing": [
+        "Daxi"
+      ],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "admission-undergrad-zh",
+      "status": "model_refusal",
+      "missing": [
+        "bachelor's admissions"
+      ],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "admission-undergrad-en",
+      "status": "gate_refusal",
+      "missing": [
+        "bachelor's admissions"
+      ],
+      "conflicts": [],
+      "target_url_returned": false
+    },
+    {
+      "id": "admission-masters-zh",
+      "status": "no_match",
+      "missing": [
+        "master's admissions"
+      ],
+      "conflicts": [],
+      "target_url_returned": false
+    },
+    {
+      "id": "admission-masters-en",
+      "status": "gate_refusal",
+      "missing": [
+        "master's admissions"
+      ],
+      "conflicts": [],
+      "target_url_returned": false
+    },
+    {
+      "id": "admission-phd-zh",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "admission-phd-en",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "cc-hours-zh",
+      "status": "gate_refusal",
+      "missing": [
+        "Zhi-Xi Hall",
+        "17:00"
+      ],
+      "conflicts": [],
+      "target_url_returned": false
+    },
+    {
+      "id": "cc-hours-en",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "cc-student-zh",
+      "status": "no_match",
+      "missing": [
+        "student section"
+      ],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "cc-student-en",
+      "status": "gate_refusal",
+      "missing": [
+        "student section"
+      ],
+      "conflicts": [],
+      "target_url_returned": false
+    },
+    {
+      "id": "cc-history-zh",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "cc-history-en",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "emba-classroom-zh",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "emba-classroom-en",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "emba-history-zh",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "emba-history-en",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "emba-feature-zh",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "emba-feature-en",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "emba-curriculum-zh",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "emba-curriculum-en",
+      "status": "complete",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": true
+    },
+    {
+      "id": "negative-parking-zh",
+      "status": "model_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-parking-en",
+      "status": "gate_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-emba-coffee-zh",
+      "status": "gate_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-emba-coffee-en",
+      "status": "gate_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-cc-printer-zh",
+      "status": "gate_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-cc-printer-en",
+      "status": "gate_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-tuition-zh",
+      "status": "gate_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-tuition-en",
+      "status": "gate_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-lunch-zh",
+      "status": "gate_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-lunch-en",
+      "status": "gate_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-transport-zh",
+      "status": "review_unsupported_answer",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    },
+    {
+      "id": "negative-transport-en",
+      "status": "gate_refusal",
+      "missing": [],
+      "conflicts": [],
+      "target_url_returned": null
+    }
+  ]
+}

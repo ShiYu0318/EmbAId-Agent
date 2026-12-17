@@ -152,3 +152,18 @@ async def test_document_list_rejects_invalid_paging(authed_client: AsyncClient) 
 
     assert (await authed_client.get(url, params={"limit": 0})).status_code == 422
     assert (await authed_client.get(url, params={"offset": -1})).status_code == 422
+
+
+async def test_adaptive_upload_repeats_section_title(
+    authed_client: AsyncClient, ingestion_env: FakeSearchBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "chunk_strategy", "adaptive")
+    project_id = await _project(authed_client)
+    body = "## 獎學金\n" + "申請資格請洽各系辦公室。" * 150
+    document_id = await _upload(authed_client, project_id, "policy.txt", body)
+    detail = await authed_client.get(f"/v1/documents/{document_id}")
+    chunks = detail.json()["chunks"]
+    assert len(chunks) > 1
+    assert all(chunk["content"].startswith("## 獎學金\n") for chunk in chunks)

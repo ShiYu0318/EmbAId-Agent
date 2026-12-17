@@ -1,0 +1,21 @@
+{"engine": "scrapling", "mode": "static", "seconds": 0.185, "rss_mib": 54, "ncu_pages": 12, "evidence": [28, 28], "chars": 6027, "links": [3, 3], "discovery": true, "hydration": null, "errors": []}
+{"engine": "crawlee", "mode": "static", "seconds": 1.593, "rss_mib": 184, "ncu_pages": 12, "evidence": [28, 28], "chars": 5871, "links": [3, 3], "discovery": true, "hydration": null, "errors": []}
+{"engine": "crawl4ai", "mode": "static", "seconds": 0.753, "rss_mib": 144, "ncu_pages": 12, "evidence": [28, 28], "chars": 22783, "links": [0, 3], "discovery": false, "hydration": null, "errors": ["discovery"]}
+{"engine": "embaid", "mode": "static", "seconds": 0.253, "rss_mib": 56, "ncu_pages": 12, "evidence": [28, 28], "chars": 8405, "links": [3, 3], "discovery": true, "hydration": null, "errors": []}
+{"engine": "scrapling", "mode": "browser", "seconds": 1.591, "rss_mib": 1027, "ncu_pages": 12, "evidence": [28, 28], "chars": 6027, "links": [4, 4], "discovery": true, "hydration": true, "errors": []}
+{"engine": "crawlee", "mode": "browser", "seconds": 3.778, "rss_mib": 914, "ncu_pages": 12, "evidence": [28, 28], "chars": 5871, "links": [4, 4], "discovery": true, "hydration": true, "errors": []}
+{"engine": "crawl4ai", "mode": "browser", "seconds": 2.119, "rss_mib": 1068, "ncu_pages": 12, "evidence": [28, 28], "chars": 22783, "links": [0, 4], "discovery": false, "hydration": false, "errors": ["hydration", "discovery"]}
+{"engine": "crawlee", "mode": "static", "seconds": 1.422, "rss_mib": 184, "ncu_pages": 12, "evidence": [28, 28], "chars": 5871, "links": [3, 3], "discovery": true, "hydration": null, "errors": []}
+{"engine": "crawl4ai", "mode": "static", "seconds": 0.605, "rss_mib": 144, "ncu_pages": 12, "evidence": [28, 28], "chars": 22783, "links": [0, 3], "discovery": false, "hydration": null, "errors": ["discovery"]}
+{"engine": "embaid", "mode": "static", "seconds": 0.255, "rss_mib": 56, "ncu_pages": 12, "evidence": [28, 28], "chars": 8405, "links": [3, 3], "discovery": true, "hydration": null, "errors": []}
+{"engine": "scrapling", "mode": "static", "seconds": 0.147, "rss_mib": 56, "ncu_pages": 12, "evidence": [28, 28], "chars": 6027, "links": [3, 3], "discovery": true, "hydration": null, "errors": []}
+{"engine": "crawlee", "mode": "browser", "seconds": 4.005, "rss_mib": 862, "ncu_pages": 12, "evidence": [28, 28], "chars": 5871, "links": [4, 4], "discovery": true, "hydration": true, "errors": []}
+{"engine": "crawl4ai", "mode": "browser", "seconds": 2.707, "rss_mib": 1015, "ncu_pages": 12, "evidence": [28, 28], "chars": 22783, "links": [0, 4], "discovery": false, "hydration": false, "errors": ["hydration", "discovery"]}
+{"engine": "scrapling", "mode": "browser", "seconds": 1.626, "rss_mib": 1050, "ncu_pages": 12, "evidence": [28, 28], "chars": 6027, "links": [4, 4], "discovery": true, "hydration": true, "errors": []}
+{"engine": "crawl4ai", "mode": "static", "seconds": 0.742, "rss_mib": 144, "ncu_pages": 12, "evidence": [28, 28], "chars": 22783, "links": [0, 3], "discovery": false, "hydration": null, "errors": ["discovery"]}
+{"engine": "embaid", "mode": "static", "seconds": 0.219, "rss_mib": 56, "ncu_pages": 12, "evidence": [28, 28], "chars": 8405, "links": [3, 3], "discovery": true, "hydration": null, "errors": []}
+{"engine": "scrapling", "mode": "static", "seconds": 0.14, "rss_mib": 55, "ncu_pages": 12, "evidence": [28, 28], "chars": 6027, "links": [3, 3], "discovery": true, "hydration": null, "errors": []}
+{"engine": "crawlee", "mode": "static", "seconds": 1.525, "rss_mib": 181, "ncu_pages": 12, "evidence": [28, 28], "chars": 5871, "links": [3, 3], "discovery": true, "hydration": null, "errors": []}
+{"engine": "crawl4ai", "mode": "browser", "seconds": 2.534, "rss_mib": 1074, "ncu_pages": 12, "evidence": [28, 28], "chars": 22783, "links": [0, 4], "discovery": false, "hydration": false, "errors": ["hydration", "discovery"]}
+{"engine": "scrapling", "mode": "browser", "seconds": 1.648, "rss_mib": 1030, "ncu_pages": 12, "evidence": [28, 28], "chars": 6027, "links": [4, 4], "discovery": true, "hydration": true, "errors": []}
+{"engine": "crawlee", "mode": "browser", "seconds": 4.637, "rss_mib": 932, "ncu_pages": 12, "evidence": [28, 28], "chars": 5871, "links": [4, 4], "discovery": true, "hydration": true, "errors": []}

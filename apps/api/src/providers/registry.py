@@ -5,7 +5,7 @@ from typing import Any
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 
-from ..config import Settings, get_settings
+from ..config import DEFAULT_LOCAL_CHAT_MODEL, Settings, get_settings
 from .embedding_tasks import with_task_prefixes
 
 ANTHROPIC_MAX_TOKENS = 16000
@@ -32,6 +32,7 @@ COMPATIBLE_PROVIDERS: dict[str, CompatibleProvider] = {
     "gemini": CompatibleProvider(
         "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini_api_key", True
     ),
+    "mistral": CompatibleProvider("https://api.mistral.ai/v1", "mistral_api_key", False),
     "deepseek": CompatibleProvider("https://api.deepseek.com", "deepseek_api_key", False),
     # Anything else with an OpenAI-style API: vLLM, LM Studio, Together, Mistral, a gateway...
     "openai_compatible": CompatibleProvider(
@@ -148,8 +149,19 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
     if provider == "ollama":
         from langchain_ollama import ChatOllama
 
+        use_local_default = model == DEFAULT_LOCAL_CHAT_MODEL
+        reasoning = settings.ollama_reasoning
+        temperature = settings.ollama_temperature
+        if use_local_default:
+            reasoning = False if reasoning is None else reasoning
+            temperature = 0 if temperature is None else temperature
+
         return ChatOllama(
-            model=model, base_url=settings.ollama_base_url, num_ctx=settings.ollama_num_ctx
+            model=model,
+            base_url=settings.ollama_base_url,
+            num_ctx=settings.ollama_num_ctx,
+            reasoning=reasoning,
+            temperature=temperature,
         )
 
     if provider in COMPATIBLE_PROVIDERS:
