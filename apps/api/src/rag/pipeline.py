@@ -11,8 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
-from ..db.models import FlaggedQuestion, Project
+from ..db.models import Document, FlaggedQuestion, Project
 from ..search.base import SearchBackend
+from .grounding import grounded_query, site_name_from_titles
 from .injection import overrides_instructions
 from .prompt import (
     build_citations,
@@ -124,6 +125,17 @@ class PreparedAnswer:
     @property
     def needs_model(self) -> bool:
         return self.messages is not None
+
+
+# Enough titles to see the suffix they share without reading a large site's whole list.
+SITE_NAME_SAMPLE = 200
+
+
+async def site_name(session: AsyncSession, project: Project) -> str | None:
+    titles = await session.scalars(
+        select(Document.title).where(Document.project_id == project.id).limit(SITE_NAME_SAMPLE)
+    )
+    return site_name_from_titles(titles)
 
 
 async def flag_question(session: AsyncSession, project: Project, question: str) -> FlaggedQuestion:
@@ -434,7 +446,7 @@ async def prepare(
 
     await stage("rerank", candidates=len(chunks))
     chunks = await rerank(
-        rewritten,
+        grounded_query(rewritten, await site_name(session, project)),
         chunks,
         trace,
         model_name=settings.rerank_model,
