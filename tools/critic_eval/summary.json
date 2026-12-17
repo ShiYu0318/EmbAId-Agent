@@ -1,0 +1,50 @@
+{
+  "llama": {
+    "by_label": {
+      "good": {
+        "supported": 12
+      },
+      "unsupported": {
+        "supported": 4,
+        "refusal": 2
+      },
+      "partial": {
+        "supported": 3
+      },
+      "refusal": {}
+    },
+    "good_lost": 0,
+    "unsupported_blocked": 2,
+    "p50_p95_ms": [
+      2102.24,
+      4040.07
+    ],
+    "input_tokens": 20690,
+    "output_tokens": 254
+  },
+  "qwen": {
+    "by_label": {
+      "good": {
+        "supported": 15
+      },
+      "unsupported": {
+        "supported": 1
+      },
+      "partial": {
+        "supported": 2
+      },
+      "refusal": {
+        "supported": 1,
+        "refusal": 2
+      }
+    },
+    "good_lost": 0,
+    "unsupported_blocked": 0,
+    "p50_p95_ms": [
+      2191.64,
+      5205.64
+    ],
+    "input_tokens": 20726,
+    "output_tokens": 254
+  }
+}

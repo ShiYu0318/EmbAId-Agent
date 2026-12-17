@@ -30,8 +30,7 @@ lexical/vector writes in one search-vec.sqlite file under FAISS_INDEX_DIR.
 Install the sqlite-vec extra on API and worker with loadable extension support.
 It scans the project's vectors for cosine similarity. Reindex after switching.
 Qdrant uses a different sparse scoring function. The Python in-memory emulator
-does not predict dedicated Qdrant server performance. No PostgreSQL instance
-was used. Timings are illustrative single runs on Apple Silicon.
+does not predict dedicated Qdrant server performance. A separate PostgreSQL 16.2 / pgvector 0.6.2 run used the same cached embeddings. Timings are illustrative single runs on Apple Silicon.
 
 An isolated refresh of 1,000 out of 10,000 synthetic 128-dimensional chunks
 took 1.045 s on 2019ffa and 0.019 s on ea9c083. Median vector-only latency
@@ -55,3 +54,7 @@ for set in scifact nfcorpus; do
 done
 PYTHONPATH=. .venv/bin/python ../../tools/retrieval_eval/refresh.py
 ```
+
+PostgreSQL scifact hybrid nDCG@10 was 0.67641 with p50 28.09 ms. [Measurements](postgres-scifact.jsonl).
+
+PostgreSQL nfcorpus hybrid nDCG@10 was 0.33604 with p50 14.44 ms. [Measurements](postgres-nfcorpus.jsonl).
