@@ -20,6 +20,16 @@ def _anchor(path: Path, root: Path) -> Path:
     return Path(os.path.abspath(os.fspath(candidate)))
 
 
+def _is_reparse_or_symlink(info: os.stat_result) -> bool:
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    if os.name == "nt":
+        attrs = getattr(info, "st_file_attributes", 0)
+        if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            return True
+    return False
+
+
 def is_pnpm_javascript_entrypoint(executable: Path | None) -> bool:
     """Accept only pnpm entrypoints that can run under the selected Node.js."""
     if executable is None or not executable.is_file():
@@ -28,7 +38,7 @@ def is_pnpm_javascript_entrypoint(executable: Path | None) -> bool:
         target = executable.resolve(strict=True)
         with target.open("rb") as source:
             first_line = source.readline(512).decode("utf-8", errors="ignore")
-        return target.suffix in {".js", ".cjs", ".mjs"} or (
+        return target.suffix.casefold() in {".js", ".cjs", ".mjs"} or (
             first_line.startswith("#!") and "node" in first_line.casefold()
         )
     except OSError:
@@ -43,15 +53,18 @@ def discover_repository_uv(repo_root: Path) -> Path | None:
         setup_info = setup.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISDIR(setup_info.st_mode):
+    if not stat.S_ISDIR(setup_info.st_mode) or _is_reparse_or_symlink(setup_info):
         return None
-    candidates = (
-        ((setup / "bootstrap-uv",), setup / "bootstrap-uv" / "uv"),
-        (
-            (setup / "runtimes", setup / "runtimes" / "uv"),
-            setup / "runtimes" / "uv" / "uv",
-        ),
-    )
+    binary_names = ("uv.exe", "uv") if os.name == "nt" else ("uv",)
+    candidates: list[tuple[tuple[Path, ...], Path]] = []
+    for name in binary_names:
+        candidates.append(((setup / "bootstrap-uv",), setup / "bootstrap-uv" / name))
+        candidates.append(
+            (
+                (setup / "runtimes", setup / "runtimes" / "uv"),
+                setup / "runtimes" / "uv" / name,
+            )
+        )
     for directories, executable in candidates:
         runtime = directories[-1]
         valid = True
@@ -61,7 +74,7 @@ def discover_repository_uv(repo_root: Path) -> Path | None:
             except FileNotFoundError:
                 valid = False
                 break
-            if not stat.S_ISDIR(info.st_mode):
+            if not stat.S_ISDIR(info.st_mode) or _is_reparse_or_symlink(info):
                 valid = False
                 break
         if not valid:
@@ -70,7 +83,11 @@ def discover_repository_uv(repo_root: Path) -> Path | None:
             info = executable.lstat()
         except FileNotFoundError:
             continue
-        if not stat.S_ISREG(info.st_mode) or not os.access(executable, os.X_OK):
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or _is_reparse_or_symlink(info)
+            or not os.access(executable, os.X_OK)
+        ):
             continue
         try:
             executable.resolve(strict=True).relative_to(runtime.resolve(strict=True))
@@ -81,106 +98,168 @@ def discover_repository_uv(repo_root: Path) -> Path | None:
 
 
 def _discover_repository_runtime_binary(
-    repo_root: Path, runtime_name: str, binary_name: str
+    repo_root: Path,
+    runtime_name: str,
+    relative_candidates: tuple[tuple[str, ...], ...],
 ) -> Path | None:
-    """Find a verified repository-local `<repo>/.setup/runtimes/<name>/bin/<bin>`."""
+    """Find a verified repository-local `<repo>/.setup/runtimes/<name>/...` binary."""
     root = Path(os.path.abspath(os.fspath(repo_root)))
     runtime = root / ".setup" / "runtimes" / runtime_name
-    directories = (
+    base_directories = (
         root / ".setup",
         root / ".setup" / "runtimes",
         runtime,
-        runtime / "bin",
     )
-    for directory in directories:
+    for directory in base_directories:
         try:
             info = directory.lstat()
         except FileNotFoundError:
             return None
-        if not stat.S_ISDIR(info.st_mode):
+        if not stat.S_ISDIR(info.st_mode) or _is_reparse_or_symlink(info):
             raise ValueError(
                 f"repository-local {runtime_name} runtime directory is unsafe"
             )
-    executable = runtime / "bin" / binary_name
-    try:
-        info = executable.lstat()
-    except FileNotFoundError:
-        return None
-    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
-        raise ValueError(
-            f"repository-local {runtime_name} executable has an invalid file type"
-        )
-    try:
-        target = executable.resolve(strict=True)
-        target.relative_to(runtime.resolve(strict=True))
-        target_info = target.stat()
-    except (OSError, ValueError) as error:
-        raise ValueError(
-            f"repository-local {runtime_name} executable is unsafe"
-        ) from error
-    if not stat.S_ISREG(target_info.st_mode):
-        raise ValueError(
-            f"repository-local {runtime_name} executable is not a regular file"
-        )
-    if not os.access(executable, os.X_OK):
-        raise ValueError(
-            f"repository-local {runtime_name} executable is not executable"
-        )
-    return Path(os.path.abspath(os.fspath(executable)))
+    for relative_parts in relative_candidates:
+        current = runtime
+        subdir_missing = False
+        for part in relative_parts[:-1]:
+            current = current / part
+            try:
+                info = current.lstat()
+            except FileNotFoundError:
+                subdir_missing = True
+                break
+            if not stat.S_ISDIR(info.st_mode) or _is_reparse_or_symlink(info):
+                raise ValueError(
+                    f"repository-local {runtime_name} runtime directory is unsafe"
+                )
+        if subdir_missing:
+            continue
+        executable = current / relative_parts[-1]
+        try:
+            info = executable.lstat()
+        except FileNotFoundError:
+            continue
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            raise ValueError(
+                f"repository-local {runtime_name} executable has an invalid file type"
+            )
+        if os.name == "nt" and _is_reparse_or_symlink(info):
+            raise ValueError(
+                f"repository-local {runtime_name} executable is unsafe"
+            )
+        try:
+            target = executable.resolve(strict=True)
+            target.relative_to(runtime.resolve(strict=True))
+            target_info = target.stat()
+        except (OSError, ValueError) as error:
+            raise ValueError(
+                f"repository-local {runtime_name} executable is unsafe"
+            ) from error
+        if not stat.S_ISREG(target_info.st_mode):
+            raise ValueError(
+                f"repository-local {runtime_name} executable is not a regular file"
+            )
+        if not os.access(executable, os.X_OK):
+            raise ValueError(
+                f"repository-local {runtime_name} executable is not executable"
+            )
+        return Path(os.path.abspath(os.fspath(executable)))
+    return None
 
 
 def discover_repository_node(repo_root: Path) -> Path | None:
     """Find a safe Wizard-local Node.js executable without changing the repository."""
-    return _discover_repository_runtime_binary(repo_root, "node", "node")
+    candidates: tuple[tuple[str, ...], ...] = (
+        (("node.exe",), ("bin", "node.exe"), ("bin", "node"))
+        if os.name == "nt"
+        else (("bin", "node"),)
+    )
+    return _discover_repository_runtime_binary(repo_root, "node", candidates)
 
 
 def discover_repository_ollama(repo_root: Path) -> Path | None:
     """Find a safe Wizard-local Ollama executable without changing the repository."""
-    return _discover_repository_runtime_binary(repo_root, "ollama", "ollama")
+    candidates: tuple[tuple[str, ...], ...] = (
+        (("ollama.exe",), ("bin", "ollama.exe"), ("bin", "ollama"))
+        if os.name == "nt"
+        else (("bin", "ollama"),)
+    )
+    return _discover_repository_runtime_binary(repo_root, "ollama", candidates)
 
 
 def discover_repository_pnpm(repo_root: Path) -> Path | None:
     """Find a safe Wizard-local pnpm executable without changing the repository."""
     root = Path(os.path.abspath(os.fspath(repo_root)))
     runtime = root / ".setup" / "runtimes" / "pnpm"
-    directories = (
+    base_directories = (
         root / ".setup",
         root / ".setup" / "runtimes",
         runtime,
         runtime / "node_modules",
-        runtime / "node_modules" / ".bin",
     )
-    for directory in directories:
+    for directory in base_directories:
         try:
             info = directory.lstat()
         except FileNotFoundError:
             return None
-        if not stat.S_ISDIR(info.st_mode):
+        if not stat.S_ISDIR(info.st_mode) or _is_reparse_or_symlink(info):
             raise ValueError("repository-local pnpm runtime directory is unsafe")
 
-    executable = runtime / "node_modules" / ".bin" / "pnpm"
-    try:
-        info = executable.lstat()
-    except FileNotFoundError:
-        return None
-    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
-        raise ValueError("repository-local pnpm executable has an invalid file type")
-    try:
-        target = executable.resolve(strict=True)
-        target.relative_to(runtime.resolve(strict=True))
-        target_info = target.stat()
-    except (OSError, ValueError) as error:
-        raise ValueError("repository-local pnpm executable is unsafe") from error
-    if not stat.S_ISREG(target_info.st_mode):
-        raise ValueError("repository-local pnpm executable is not a regular file")
-    if not os.access(executable, os.X_OK):
-        raise ValueError("repository-local pnpm executable is not executable")
-    if not is_pnpm_javascript_entrypoint(executable):
-        raise ValueError(
-            "repository-local pnpm entrypoint is not a recognized Node.js script"
+    candidate_specs: tuple[tuple[tuple[Path, ...], Path], ...] = (
+        (
+            (
+                (runtime / "node_modules" / "pnpm", runtime / "node_modules" / "pnpm" / "bin"),
+                runtime / "node_modules" / "pnpm" / "bin" / "pnpm.cjs",
+            ),
+            (
+                (runtime / "node_modules" / ".bin",),
+                runtime / "node_modules" / ".bin" / "pnpm",
+            ),
         )
-    # Preserve the entrypoint/shim path instead of returning its resolved target.
-    return Path(os.path.abspath(os.fspath(executable)))
+        if os.name == "nt"
+        else (
+            (
+                (runtime / "node_modules" / ".bin",),
+                runtime / "node_modules" / ".bin" / "pnpm",
+            ),
+        )
+    )
+    for subdirs, executable in candidate_specs:
+        missing = False
+        for directory in subdirs:
+            try:
+                info = directory.lstat()
+            except FileNotFoundError:
+                missing = True
+                break
+            if not stat.S_ISDIR(info.st_mode) or _is_reparse_or_symlink(info):
+                raise ValueError("repository-local pnpm runtime directory is unsafe")
+        if missing:
+            continue
+        try:
+            info = executable.lstat()
+        except FileNotFoundError:
+            continue
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            raise ValueError("repository-local pnpm executable has an invalid file type")
+        try:
+            target = executable.resolve(strict=True)
+            target.relative_to(runtime.resolve(strict=True))
+            target_info = target.stat()
+        except (OSError, ValueError) as error:
+            raise ValueError("repository-local pnpm executable is unsafe") from error
+        if not stat.S_ISREG(target_info.st_mode):
+            raise ValueError("repository-local pnpm executable is not a regular file")
+        if os.name == "posix" and not os.access(executable, os.X_OK):
+            raise ValueError("repository-local pnpm executable is not executable")
+        if not is_pnpm_javascript_entrypoint(executable):
+            raise ValueError(
+                "repository-local pnpm entrypoint is not a recognized Node.js script"
+            )
+        # Preserve the entrypoint/shim path instead of returning its resolved target.
+        return Path(os.path.abspath(os.fspath(executable)))
+    return None
 
 
 @dataclass(frozen=True)

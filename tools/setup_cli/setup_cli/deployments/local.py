@@ -64,6 +64,8 @@ def parse_env_text(
 ) -> dict[str, str]:
     """Parse dotenv text with the Doctor's supported semantics and env precedence."""
     process_env = os.environ if process_env is None else process_env
+    if text.startswith("\ufeff"):
+        text = text[1:]
     lines = text.splitlines()
     if not text:
         file_values: dict[str, str] = {}
@@ -458,15 +460,19 @@ try:
     )
     home = pathlib.Path(home_value)
     norm = lambda path: os.path.normcase(os.path.abspath(os.fspath(path)))
+    def is_within(path, parent):
+        try:
+            return os.path.commonpath((norm(path), norm(parent))) == norm(parent)
+        except ValueError:
+            # On Windows, paths on different drives have no common path and
+            # cannot be descendants of one another.
+            return False
     reported = pathlib.Path(sys.executable)
     resolved_venv = venv.resolve(strict=True)
     reported_prefix = pathlib.Path(sys.prefix).resolve(strict=True)
     base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
     reported_identity_path = reported.parent.resolve(strict=True) / reported.name
-    within = (
-        os.path.commonpath((norm(reported_identity_path), norm(resolved_venv)))
-        == norm(resolved_venv)
-    )
+    within = is_within(reported_identity_path, resolved_venv)
     # Python 3.13 applies venv prefixes in site initialization; with -S the
     # prefix intentionally remains the base prefix. In that isolated mode,
     # the selected executable's verified in-venv entry is the prefix evidence.
@@ -496,12 +502,10 @@ try:
         reported_matches
         and within
         and prefix_matches
-        and os.path.commonpath((norm(base_prefix), norm(resolved_venv)))
-        != norm(resolved_venv)
+        and not is_within(base_prefix, resolved_venv)
         and base is not None
         and base.is_file()
-        and os.path.commonpath((norm(base_resolved), norm(resolved_venv)))
-        != norm(resolved_venv)
+        and not is_within(base_resolved, resolved_venv)
         and home.is_dir()
         and (
             os.path.samefile(home, base.parent) or framework_home_matches
@@ -517,7 +521,7 @@ _API_VENV_IDENTITY_CODE = _API_VENV_IDENTITY_CODE.replace(
 )
 
 _BASE_PYTHON_IDENTITY_CODE = """
-import os, pathlib, platform, sys
+import os, pathlib, platform, sys, sysconfig
 expected = pathlib.Path(sys.argv[1]).resolve(strict=True)
 reported = pathlib.Path(sys.executable).resolve(strict=True)
 prefix = pathlib.Path(sys.prefix).resolve(strict=True)
@@ -541,6 +545,11 @@ is_supported_arch = (
         and platform.architecture()[0] == "64bit"
     )
     if sys.platform == "linux"
+    else (
+        sysconfig.get_platform().lower() == "win-amd64"
+        and platform.architecture()[0] == "64bit"
+    )
+    if sys.platform == "win32"
     else True
 )
 valid = (
@@ -1180,7 +1189,9 @@ def _configuration_value_sources(
 ) -> tuple[str, ...]:
     """Classify effective values without returning any configuration values."""
     try:
-        dotenv_text = env_path.read_text(encoding="utf-8") if env_path.is_file() else ""
+        dotenv_text = (
+            env_path.read_text(encoding="utf-8-sig") if env_path.is_file() else ""
+        )
         dotenv_keys = set(parse_env_text(dotenv_text, {}))
     except (OSError, UnicodeError, ValueError):
         return ("unknown",)

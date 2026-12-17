@@ -26,6 +26,7 @@ from setup_cli.installation.models import (
 )
 from setup_cli.installation.requirements import read_repository_requirements
 from setup_cli.platforms.linux import is_supported_linux_platform
+from setup_cli.platforms.windows import is_supported_windows_platform
 
 CHECK_IDS = (
     "platform.support",
@@ -361,7 +362,8 @@ def plan_installation(
         and platform.get("architecture") in {"arm64", "aarch64"}
     )
     is_linux = is_supported_linux_platform(platform)
-    supported = is_darwin or is_linux
+    is_windows = is_supported_windows_platform(platform)
+    supported = is_darwin or is_linux or is_windows
     target = f"{platform.get('operating_system', 'unknown')}/{platform.get('architecture', 'unknown')}"
     issues: list[PlanIssue] = []
     checks: dict[str, CheckResult] = {}
@@ -726,7 +728,7 @@ def plan_installation(
                     and key in options.selected_installations
                 ):
                     continue
-        if is_linux and key == "api_python" and status != Status.PASS:
+        if (is_linux or is_windows) and key == "api_python" and status != Status.PASS:
             uv_dependency = ids.get("uv.reuse") or ids.get("uv.install")
             if uv_dependency is not None:
                 tool_deps = (uv_dependency,)
