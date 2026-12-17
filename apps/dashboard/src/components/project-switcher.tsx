@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
+import { useAnchoredStyle } from "@/lib/anchored";
 import { useI18n } from "@/lib/i18n";
 import { useProjects } from "@/lib/project-context";
 
@@ -11,13 +12,15 @@ export function projectInitial(name: string): string {
 }
 
 /** The sidebar's scope switcher: the current project, and a searchable list of the others. */
-export function ProjectSwitcher({ onNew }: { onNew: () => void }) {
+export function ProjectSwitcher({ onNew, collapsed = false }: { onNew: () => void; collapsed?: boolean }) {
   const { t } = useI18n();
   const { projects, current, currentId, setCurrentId } = useProjects();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panelStyle = useAnchoredStyle(trigger, open, collapsed ? "beside" : "below", collapsed ? 260 : 0);
   const listId = useId();
 
   const matches = useMemo(() => {
@@ -50,8 +53,10 @@ export function ProjectSwitcher({ onNew }: { onNew: () => void }) {
   return (
     <div className="switcher" ref={root}>
       <button
+        ref={trigger}
         type="button"
         className="switcher__trigger"
+        title={collapsed ? current?.name : undefined}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={t("project.picker")}
@@ -67,7 +72,7 @@ export function ProjectSwitcher({ onNew }: { onNew: () => void }) {
       </button>
 
       {open && (
-        <div className="switcher__panel" role="dialog" aria-label={t("project.picker")}>
+        <div className="switcher__panel" style={panelStyle} role="dialog" aria-label={t("project.picker")}>
           <input
             ref={search}
             className="switcher__search"
