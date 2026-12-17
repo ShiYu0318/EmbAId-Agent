@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -60,6 +61,17 @@ _CHROME_SELECTORS = (
     "[role=search]",
     "[aria-hidden=true]",
 )
+
+# A site footer is mostly links, but it is often the only place the address
+# and phone number appear. Lines that look like contact details are kept.
+_CONTACT_LINE = re.compile(
+    r"[\w.+-]+@[\w-]+\.[\w.-]+"
+    r"|\d{2,4}[-\s)]\d{3,4}[-\s]?\d{3,4}"
+    r"|(?:tel|fax|phone|e-?mail|address)\b"
+    r"|電話|傳真|地址|信箱|\d+\s*號",
+    re.IGNORECASE,
+)
+_FOOTER_SELECTORS = ("footer", "[role=contentinfo]")
 
 _SKIP_SUFFIXES = (
     ".pdf",
@@ -188,6 +200,7 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
             if candidate and _is_crawlable(candidate):
                 links.append(candidate)
 
+    contact = _footer_contact_lines(soup)
     for tag in soup.find_all(_CHROME_TAGS):
         tag.decompose()
     for selector in _CHROME_SELECTORS:
@@ -201,6 +214,9 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
 
     root = soup.find("main") or soup.find("article") or soup.body or soup
     text = _collapse(root.get_text("\n"))
+    extra = [line for line in contact if line not in text]
+    if extra:
+        text = "\n\n".join(part for part in (text, "\n".join(extra)) if part)
 
     return FetchedPage(
         url=url,
@@ -208,6 +224,17 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
         text=text,
         links=list(dict.fromkeys(links)),
     )
+
+
+def _footer_contact_lines(soup: BeautifulSoup) -> list[str]:
+    lines: list[str] = []
+    for selector in _FOOTER_SELECTORS:
+        for footer in soup.select(selector):
+            for line in footer.get_text("\n").split("\n"):
+                line = " ".join(line.split())
+                if line and _CONTACT_LINE.search(line):
+                    lines.append(line)
+    return list(dict.fromkeys(lines))
 
 
 def _collapse(text: str) -> str:
