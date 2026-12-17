@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 from ..config import get_settings
 from ..security.outbound import (
@@ -71,7 +71,9 @@ _CONTACT_LINE = re.compile(
     r"|電話|傳真|地址|信箱|\d+\s*號",
     re.IGNORECASE,
 )
-_FOOTER_SELECTORS = ("footer", "[role=contentinfo]")
+# Many CMS themes build the footer from divs (id="footer", class="site-footer", ...), so the
+# id or class naming it counts as much as the <footer> element does.
+_FOOTER_SELECTORS = ("footer", "[role=contentinfo]", "[id*=footer i]", "[class*=footer i]")
 
 _SKIP_SUFFIXES = (
     ".pdf",
@@ -226,14 +228,49 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
     )
 
 
+_BLOCK_TAGS = (
+    "address",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "li",
+    "ol",
+    "p",
+    "section",
+    "table",
+    "td",
+    "th",
+    "tr",
+    "ul",
+)
+
+
+def _block_lines(node: Tag) -> list[str]:
+    """Text split where the page breaks lines, keeping inline pieces (a <strong> label and
+    the number after it) together on one line."""
+    fragment = BeautifulSoup(str(node), "html.parser")
+    for br in fragment.find_all("br"):
+        br.replace_with("\n")
+    for block in fragment.find_all(_BLOCK_TAGS):
+        block.insert_before("\n")
+        block.insert_after("\n")
+    return [" ".join(line.split()) for line in fragment.get_text("").split("\n")]
+
+
 def _footer_contact_lines(soup: BeautifulSoup) -> list[str]:
     lines: list[str] = []
     for selector in _FOOTER_SELECTORS:
         for footer in soup.select(selector):
-            for line in footer.get_text("\n").split("\n"):
-                line = " ".join(line.split())
-                if line and _CONTACT_LINE.search(line):
-                    lines.append(line)
+            lines.extend(
+                line for line in _block_lines(footer) if line and _CONTACT_LINE.search(line)
+            )
     return list(dict.fromkeys(lines))
 
 
