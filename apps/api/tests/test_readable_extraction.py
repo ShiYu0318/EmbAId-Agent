@@ -40,3 +40,28 @@ def test_page_without_footer_contact_is_unchanged() -> None:
     )
 
     assert extract_readable(html, "https://example.edu/").text == "只有內文。"
+
+
+DIV_FOOTER_PAGE = """
+<html><head><title>國立中央大學</title></head><body>
+<main><h1>校園公告</h1><p>寒假宿舍開放申請至 1 月 5 日。</p></main>
+<div id="Dyn_footer"><div class="footer"><div class="foot">
+  <div class="foottitle">校園聯絡資訊</div>
+  地址： <a class="location" href="https://goo.gl/maps/x">(320317) 桃園市中壢區中大路300號</a><br />
+  電話：03-422-7151<br />
+  <strong>駐警隊｜</strong>&nbsp;03-426-7144<br />
+</div></div></div>
+<footer class="mdialog-foot"><button>關閉</button></footer>
+</body></html>
+"""
+
+
+def test_contact_details_in_a_div_footer_survive_extraction() -> None:
+    # Many CMS themes, the NCU site among them, build the footer from divs, not <footer>.
+    page = extract_readable(DIV_FOOTER_PAGE, "https://www.ncu.edu.tw/")
+
+    assert "寒假宿舍" in page.text
+    # A label and its value share a line, so the number still says whose it is.
+    assert "地址： (320317) 桃園市中壢區中大路300號" in page.text
+    assert "電話：03-422-7151" in page.text
+    assert "駐警隊｜ 03-426-7144" in page.text
