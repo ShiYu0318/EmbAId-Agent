@@ -78,7 +78,7 @@ describe("TraceViewer", () => {
     });
     expect(screen.getByText("已回答")).toBeInTheDocument();
     expect(screen.getByText("閒聊，未查詢知識庫")).toBeInTheDocument();
-    expect(screen.getByText("路由方式: rule")).toBeInTheDocument();
+    expect(screen.getByText("路由方式: 規則判斷")).toBeInTheDocument();
     expect(screen.queryByText("高於門檻")).not.toBeInTheDocument();
   });
 
@@ -118,5 +118,14 @@ describe("TraceViewer", () => {
       expect(row.textContent).not.toMatch(/(^|\D)2(\D|$)/);
     }
     expect(screen.getAllByRole("cell", { name: "1" }).length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("labelOf", () => {
+  it("names known trace values in the reader's language and passes newer ones through", async () => {
+    const { labelOf } = await import("./trace-viewer");
+    const t = (key: string) => `<${key}>`;
+    expect(labelOf(t, { default: "trace.routeByDefault" }, "default")).toBe("<trace.routeByDefault>");
+    expect(labelOf(t, { default: "trace.routeByDefault" }, "embedding")).toBe("embedding");
   });
 });
