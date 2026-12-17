@@ -69,6 +69,13 @@ def test_replies_are_cleaned_into_questions_in_the_site_language() -> None:
     ]
 
 
+def test_stray_leading_punctuation_is_dropped() -> None:
+    reply = "？什麼是「AI PC創新實驗室」的主要設備？\n?: How do I apply"
+
+    assert starters.parse_questions(reply, cjk=True) == ["什麼是「AI PC創新實驗室」的主要設備？"]
+    assert starters.parse_questions("?: How do I apply", cjk=False) == ["How do I apply?"]
+
+
 async def test_a_finished_crawl_fills_an_empty_widget_and_keeps_the_drafts(
     authed_client: AsyncClient,
 ) -> None:
