@@ -37,6 +37,7 @@
           <a href="#how">運作原理</a>
           <a href="#thinking">思考過程</a>
           <a href="#features">功能</a>
+          <a href="#product">後台</a>
           <a href="#deploy">部署</a>
           <a href="#developers">開發者</a>
           <!-- pricing hidden until billing launches; keep for future: <a href="#pricing">定價</a> -->
@@ -60,6 +61,8 @@
         <a href="#how">運作原理</a>
         <a href="#thinking">思考過程</a>
         <a href="#features">功能</a>
+        <a href="#product">後台</a>
+        <a href="#reach">隨處可用</a>
         <a href="#deploy">部署</a>
         <a href="#developers">開發者</a>
         <!-- pricing hidden until billing launches; keep for future: <a href="#pricing">定價</a> -->
@@ -293,6 +296,113 @@
         </div>
       </section>
 
+      <section id="product" class="tour">
+        <div class="container">
+          <div class="sec-head reveal">
+            <span class="eyebrow">後台實景</span>
+            <h2>上線之後，每一則回答都看得見、改得動。</h2>
+            <p>三步驟快速設定帶你上線；之後的知識缺口、檢索軌跡與數據分析，讓 Agent 隨著每一個真實問題變得更好。</p>
+          </div>
+
+          <div class="tour__grid" data-tour>
+            <div class="tour__tabs" role="tablist" aria-label="後台功能">
+              <button class="tour__tab" type="button" role="tab" id="tour-tab-0" aria-controls="tour-scene-0" aria-selected="true" data-tour-tab="0">
+                <span class="tour__num">01</span>
+                <span class="tour__txt"><b>快速設定</b><small>加入內容、試用並調整風格、上線。三個步驟依專案的實際狀態自動打勾，全部完成時會放一小段慶祝動畫。</small></span>
+                <i class="tour__meter" aria-hidden="true"></i>
+              </button>
+              <button class="tour__tab" type="button" role="tab" id="tour-tab-1" aria-controls="tour-scene-1" aria-selected="false" tabindex="-1" data-tour-tab="1">
+                <span class="tour__num">02</span>
+                <span class="tour__txt"><b>知識缺口</b><small>答不出的問題依被問次數排序。只用相關段落起草答案，補完標示待補充的空格後核准，立即索引回知識庫。</small></span>
+                <i class="tour__meter" aria-hidden="true"></i>
+              </button>
+              <button class="tour__tab" type="button" role="tab" id="tour-tab-2" aria-controls="tour-scene-2" aria-selected="false" tabindex="-1" data-tour-tab="2">
+                <span class="tour__num">03</span>
+                <span class="tour__txt"><b>檢索軌跡</b><small>任何一則回答都能展開：改寫後的查詢、用到哪些頁面、各自的分數、信心與門檻的比較，以及每個階段花了多久。</small></span>
+                <i class="tour__meter" aria-hidden="true"></i>
+              </button>
+              <button class="tour__tab" type="button" role="tab" id="tour-tab-3" aria-controls="tour-scene-3" aria-selected="false" tabindex="-1" data-tour-tab="3">
+                <span class="tour__num">04</span>
+                <span class="tour__txt"><b>數據分析</b><small>對話量、每日回答與婉拒、信心分布、滿意度與 token 用量，可看 7、30 或 90 天，並和前一期比較。</small></span>
+                <i class="tour__meter" aria-hidden="true"></i>
+              </button>
+            </div>
+
+            <div class="panel tour__panel">
+              <div class="panel__bar"><i></i><i></i><i></i><span data-tour-label>/setup</span></div>
+              <div class="tour__stage">
+                <div class="tscene ts-setup" role="tabpanel" id="tour-scene-0" aria-labelledby="tour-tab-0" data-tour-scene="0" data-active>
+                  <div class="ts-head" aria-hidden="true"><b>快速設定</b><span class="ts-done">全部完成</span></div>
+                  <ol class="ts-steps" aria-hidden="true">
+                    <li style="--d: 0">
+                      <span class="ts-check"></span>
+                      <div><b>加入內容</b><small>docs.example.com</small><span class="ts-prog"><i></i></span><em>25 / 25 頁已索引</em></div>
+                    </li>
+                    <li style="--d: 1">
+                      <span class="ts-check"></span>
+                      <div><b>試用並調整風格</b><small>親切、簡潔的客服</small><span class="ts-sws"><i></i><i></i><i></i><i></i></span></div>
+                    </li>
+                    <li style="--d: 2">
+                      <span class="ts-check"></span>
+                      <div><b>上線</b><code>&lt;script src="…/widget.js" data-key="pub_…"&gt;</code><em class="ts-live">已接通 www.example.com</em></div>
+                    </li>
+                  </ol>
+                  <div class="ts-confetti" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+                </div>
+
+                <div class="tscene ts-gaps" role="tabpanel" id="tour-scene-1" aria-labelledby="tour-tab-1" data-tour-scene="1" hidden>
+                  <div class="ts-head" aria-hidden="true"><b>知識缺口</b><span>依需求排序</span></div>
+                  <div class="ts-gaplist" aria-hidden="true">
+                    <div class="ts-gap"><span>「可以分期付款嗎？」</span><em>×12</em></div>
+                    <div class="ts-gap ts-gap--open"><span>「可以退到信用卡嗎？」</span><em>×9</em></div>
+                    <div class="ts-gap"><span>「海外可以寄嗎？」</span><em>×7</em></div>
+                  </div>
+                  <div class="ts-draft" aria-hidden="true">
+                    <small>草擬答案，只根據相關段落</small>
+                    <p>退款會退回原付款方式，信用卡入帳約需 <span class="ts-blank"><s>【待補充】</s><ins>7 到 14 個工作天</ins></span>。</p>
+                    <div class="ts-draft__foot"><span class="ts-cite">退換貨政策 §6</span><span class="ts-approve">核准並發布</span></div>
+                    <span class="ts-toast">已索引進知識庫</span>
+                  </div>
+                </div>
+
+                <div class="tscene ts-trace" role="tabpanel" id="tour-scene-2" aria-labelledby="tour-tab-2" data-tour-scene="2" hidden>
+                  <div class="ts-q" aria-hidden="true"><small>改寫後的查詢</small><b>信用卡 退款 入帳時間</b></div>
+                  <div class="ts-hits" aria-hidden="true">
+                    <div class="ts-hit" style="--d: 0"><span>退換貨政策 §6</span><i style="--w: 92%"></i><em>0.92</em></div>
+                    <div class="ts-hit" style="--d: 1"><span>付款方式說明</span><i style="--w: 74%"></i><em>0.74</em></div>
+                    <div class="ts-hit ts-hit--dim" style="--d: 2"><span>2023 舊版公告</span><i style="--w: 31%"></i><em>0.31</em></div>
+                  </div>
+                  <div class="ts-gauge" aria-hidden="true">
+                    <small>信心</small>
+                    <span class="ts-gauge__track"><i style="--w: 92%"></i><b style="--at: 35%"></b></span>
+                    <em>0.92 ≥ 0.35</em>
+                  </div>
+                  <div class="ts-water" aria-hidden="true">
+                    <div><span>rewrite</span><i style="--x: 0%; --w: 14%; --d: 0"></i></div>
+                    <div><span>embed</span><i style="--x: 14%; --w: 9%; --d: 1"></i></div>
+                    <div><span>search</span><i style="--x: 23%; --w: 12%; --d: 2"></i></div>
+                    <div><span>rerank</span><i style="--x: 35%; --w: 19%; --d: 3"></i></div>
+                    <div><span>generate</span><i style="--x: 54%; --w: 46%; --d: 4"></i></div>
+                  </div>
+                </div>
+
+                <div class="tscene ts-ana" role="tabpanel" id="tour-scene-3" aria-labelledby="tour-tab-3" data-tour-scene="3" hidden>
+                  <div class="ts-kpis" aria-hidden="true">
+                    <div><small>對話</small><b>1,284</b><em>+18%</em></div>
+                    <div><small>回答率</small><b>91%</b><em>+6%</em></div>
+                    <div><small>滿意度</small><b>94%</b><em>+3%</em></div>
+                  </div>
+                  <div class="ts-bars" aria-hidden="true">
+                    <span style="--a: 52%; --n: 9%; --d: 0"></span><span style="--a: 58%; --n: 10%; --d: 1"></span><span style="--a: 49%; --n: 8%; --d: 2"></span><span style="--a: 63%; --n: 9%; --d: 3"></span><span style="--a: 70%; --n: 7%; --d: 4"></span><span style="--a: 61%; --n: 8%; --d: 5"></span><span style="--a: 55%; --n: 6%; --d: 6"></span><span style="--a: 68%; --n: 7%; --d: 7"></span><span style="--a: 74%; --n: 6%; --d: 8"></span><span style="--a: 66%; --n: 5%; --d: 9"></span><span style="--a: 79%; --n: 6%; --d: 10"></span><span style="--a: 72%; --n: 5%; --d: 11"></span><span style="--a: 81%; --n: 4%; --d: 12"></span><span style="--a: 86%; --n: 5%; --d: 13"></span>
+                  </div>
+                  <div class="ts-legend" aria-hidden="true"><span><i class="a"></i>已回答</span><span><i class="n"></i>已婉拒</span><span>過去 14 天</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section id="deploy" class="deploy">
         <div class="container">
           <div class="sec-head reveal">
@@ -345,9 +455,101 @@
               <code>SEARCH_BACKEND=postgres</code>
             </article>
           </div>
+          <div class="doctor">
+            <div class="doctor__text reveal">
+              <span class="mode__tag">環境檢查與安裝精靈</span>
+              <h3>一個指令，檢查整台電腦。</h3>
+              <p>環境檢查跑 17 項唯讀檢查：工具版本、相依套件、設定檔、模型供應商與 Ollama，逐項說明缺什麼、怎麼補，也能在 Windows 上執行。安裝精靈則在 macOS 與 Debian、Ubuntu 上一路幫你裝好、寫好設定。</p>
+              <code>bash tools/setup_cli/setup.sh --mode quick</code>
+            </div>
+            <div class="panel doctor__term reveal" data-d="1" aria-hidden="true">
+              <div class="panel__bar"><i></i><i></i><i></i><span>setup_cli.doctor</span></div>
+              <ul class="doctor__rows">
+                <li style="--i: 0"><span>平台支援</span><em>通過</em></li>
+                <li style="--i: 1"><span>Node.js 20</span><em>通過</em></li>
+                <li style="--i: 2"><span>pnpm 10</span><em>通過</em></li>
+                <li style="--i: 3"><span>Python 3.13</span><em>通過</em></li>
+                <li style="--i: 4"><span>後端依賴套件</span><em>通過</em></li>
+                <li style="--i: 5"><span>必要設定</span><em>通過</em></li>
+                <li style="--i: 6"><span>模型供應商</span><em>通過</em></li>
+                <li style="--i: 7"><span>Ollama 服務</span><em>通過</em></li>
+                <li style="--i: 8"><span>嵌入模型</span><em>通過</em></li>
+                <li class="warn" style="--i: 9"><span>後端 API</span><em>警告</em></li>
+              </ul>
+              <div class="doctor__sum" style="--i: 10">診斷摘要：通過 15 · 警告 2 · 失敗 0</div>
+            </div>
+          </div>
           <div class="host-cta reveal">
             <a class="btn btn--glass btn--lg" href="https://github.com/ShiYu0318/EmbAId-Agent" target="_blank" rel="noopener"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>在 GitHub 取得原始碼並自架</a>
             <span>MIT 授權，一個指令就能在本機跑起來</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="reach" class="reach">
+        <div class="container">
+          <div class="sec-head reveal">
+            <span class="eyebrow">隨處可用</span>
+            <h2>不只在你的網站上。</h2>
+            <p>同一個 Agent 也能透過 Chrome 擴充功能在任何網站上提問；本機的 AI Agent 可以經由 MCP 管理知識，瀏覽器 Agent 則能透過 WebMCP 代為起草問題。</p>
+          </div>
+
+          <div class="bento" data-spotlight>
+            <article class="card card--wide reveal">
+              <div class="card__art art-ext" aria-hidden="true">
+                <div class="bw">
+                  <div class="bw__bar"><span class="bw__dots"><i></i><i></i><i></i></span><span class="bw__url">www.example.edu/library</span><span class="bw__icon">E<i>✓</i></span></div>
+                  <div class="bw__body">
+                    <div class="bw__page"><i></i><i></i><i></i><i></i><i></i></div>
+                    <div class="bw__chat">
+                      <div class="mc mc--u">圖書館幾點關門？</div>
+                      <div class="mc mc--a">平日開放到晚上 10 點。<span class="mc__cite">開放時間</span></div>
+                      <div class="bw__read">背景讀取同站頁面 <b data-read>1</b> / 20</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <h3>Chrome 擴充功能：任何網站都能問</h3>
+              <p>在已嵌入 EmbAId 的網站，它直接開啟該網站自己的助理；在其他網站則以訪客模式，先根據你正在讀的頁面回答，再由瀏覽器在背景讀取同站最多 20 頁。不需要帳號，內容不會存進任何專案，閒置一小時就刪除。</p>
+            </article>
+
+            <article class="card reveal" data-d="1">
+              <div class="card__art art-mcp" aria-hidden="true">
+                <div class="term">
+                  <p class="t1"><span>›</span> list_documents</p>
+                  <p class="t2">128 份文件 · 3 份過期</p>
+                  <p class="t3"><span>›</span> start_crawl docs.example.com</p>
+                  <div class="t4"><span>允許爬取 docs.example.com？</span><b>核准</b></div>
+                </div>
+              </div>
+              <h3>MCP 伺服器</h3>
+              <p>讓本機的 AI Agent 查看文件、標籤與爬取狀態；新增筆記或啟動爬取之前，一定先把目標顯示給你，等你核准。</p>
+            </article>
+
+            <article class="card reveal">
+              <div class="card__art art-webmcp" aria-hidden="true">
+                <div class="wm">
+                  <span class="wm__tool">embaid_draft_question</span>
+                  <div class="wm__composer"><span class="wm__text">研究所什麼時候開始報名？</span><i class="wm__caret"></i><span class="wm__send">↑</span></div>
+                  <span class="wm__note">由訪客自己決定是否送出</span>
+                </div>
+              </div>
+              <h3>WebMCP</h3>
+              <p>加上 data-webmcp，瀏覽器 Agent 就能打開對話、放入一個可編輯的問題；訪客按下送出之前，什麼都不會傳出去。</p>
+            </article>
+
+            <article class="card card--wide reveal" data-d="1">
+              <div class="card__art art-swap" aria-hidden="true">
+                <div class="swap">
+                  <div class="swap__row"><span>對話模型</span><b data-swap="claude-sonnet-5-5|gpt · OpenAI|gemini · Google|qwen3.5:4b · Ollama|mistral-small">claude-sonnet-5-5</b></div>
+                  <div class="swap__row"><span>嵌入模型</span><b data-swap="text-embedding-3-small|nomic-embed-text|bge-m3|gemini-embedding-001">text-embedding-3-small</b></div>
+                  <div class="swap__row"><span>重排序</span><b data-swap="bge-reranker-v2-m3|Cohere|Jina|Voyage">bge-reranker-v2-m3</b></div>
+                  <div class="swap__row"><span>搜尋後端</span><b data-swap="SQLite + FAISS|sqlite-vec|Postgres + pgvector|Qdrant">SQLite + FAISS</b></div>
+                </div>
+              </div>
+              <h3>模型、重排序與搜尋後端，都能換</h3>
+              <p>Anthropic、OpenAI、Gemini、Ollama、Azure、Bedrock、Vertex，或任何 OpenAI 相容服務；搜尋從 SQLite 換到 Postgres 或 Qdrant，只要改一個設定。每個專案的對話與嵌入模型也能各自選。</p>
+            </article>
           </div>
         </div>
       </section>
@@ -408,17 +610,15 @@
             </div>
             <div class="tabs__panel" data-panel="sdk" hidden>
               <div class="code__bar"><span class="code__file">app.ts</span><button class="code__copy" type="button" data-copy="sdk">複製</button></div>
-              <pre class="code__body"><code id="sdk"><span class="k">import</span> { EmbAId } <span class="k">from</span> <span class="s">"@embaid/sdk"</span>;
+              <pre class="code__body"><code id="sdk"><span class="k">import</span> { EmbAId } <span class="k">from</span> <span class="s">"@embaid/sdk-js"</span>;
 
-<span class="k">const</span> client = <span class="k">new</span> EmbAId({ apiKey: process.env.EMBAID_KEY });
-
-<span class="k">const</span> stream = <span class="k">await</span> client.chat.stream({
+<span class="k">const</span> client = <span class="k">new</span> EmbAId({
+  apiKey: process.env.EMBAID_KEY,
   projectId: <span class="s">"proj_xxx"</span>,
-  message: <span class="s">"退貨要幾天內申請？"</span>,
 });
 
-<span class="k">for await</span> (<span class="k">const</span> token <span class="k">of</span> stream) {
-  process.stdout.write(token.text);
+<span class="k">for await</span> (<span class="k">const</span> event <span class="k">of</span> client.chat.stream({ message: <span class="s">"退貨要幾天內申請？"</span> })) {
+  <span class="k">if</span> (event.type === <span class="s">"token"</span>) process.stdout.write(event.text);
 }</code></pre>
             </div>
           </div>
@@ -469,6 +669,14 @@
               <div class="faq__body"><p>不需要。從匯入內容、調整外觀到產生嵌入程式碼都在儀表板完成，只要能編輯網站並貼上一段 script 即可。需要更深整合時，再使用 API 或 SDK。</p></div>
             </details>
             <details class="faq__item" name="faq">
+              <summary>沒有嵌入 EmbAId 的網站，也能用嗎？</summary>
+              <div class="faq__body"><p>可以。安裝 Chrome 擴充功能後，它會以訪客模式根據你正在讀的頁面回答，並在背景讀取同一網站最多 20 頁。不需要帳號，內容只暫存在記憶體，閒置一小時就刪除。</p></div>
+            </details>
+            <details class="faq__item" name="faq">
+              <summary>AI Agent 可以幫我管理知識庫嗎？</summary>
+              <div class="faq__body"><p>可以。內建的 MCP 伺服器讓本機的 AI Agent 查看文件、標籤與爬取狀態；新增筆記或啟動爬取這類寫入動作，每一次都要你明確核准。</p></div>
+            </details>
+            <details class="faq__item" name="faq">
               <summary>網站內容更新後，Agent 會知道嗎？</summary>
               <div class="faq__body"><p>目前可以對單一來源或整個專案重新索引。排程同步、版本歷史與過期提醒正在開發中。</p></div>
             </details>
@@ -498,7 +706,7 @@
           <p>把會查證的客製化 AI Agent，嵌入任何網站。</p>
         </div>
         <nav class="footer__cols" aria-label="頁尾導覽">
-          <div><h4>產品</h4><a href="#how">運作原理</a><a href="#thinking">思考過程</a><a href="#features">功能</a><!-- pricing hidden until billing launches; keep for future: <a href="#pricing">定價</a> --></div>
+          <div><h4>產品</h4><a href="#how">運作原理</a><a href="#thinking">思考過程</a><a href="#features">功能</a><a href="#product">後台實景</a><a href="#reach">隨處可用</a><!-- pricing hidden until billing launches; keep for future: <a href="#pricing">定價</a> --></div>
           <div><h4>部署</h4><a href="#deploy">部署流程</a><a href="#roadmap">研發路線</a><a href="#developers">API 與 SDK</a></div>
           <div><h4>資源</h4><a href="#thinking">實機展示</a><a href="https://github.com/ShiYu0318/EmbAId-Agent" target="_blank" rel="noopener">GitHub</a><a href="https://github.com/ShiYu0318/EmbAId-Agent/issues" target="_blank" rel="noopener">回報問題</a></div>
         </nav>
