@@ -13,7 +13,7 @@ from ...ingestion.web import DEFAULT_MAX_PAGES, crawl_page_limit
 from ...security.outbound import UnsafeUrlError, check_url
 from ...storage import get_storage
 from ..deps import CurrentUser, SessionDep, owned_project
-from ..errors import ApiError, Conflict, NotFound, UnsafeUrl
+from ..errors import ApiError, Conflict, EmptyFile, NotFound, UnsafeUrl
 from .documents import purge_document
 
 router = APIRouter(prefix="/v1", tags=["ingestion"])
@@ -242,7 +242,7 @@ async def upload_document(
 
     data = await _read_capped(file)
     if not data:
-        raise ApiError("uploaded file is empty")
+        raise EmptyFile("uploaded file is empty")
 
     filename = jobs.safe_filename(file.filename)
     storage_filename = filename

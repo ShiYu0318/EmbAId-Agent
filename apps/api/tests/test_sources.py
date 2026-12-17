@@ -105,6 +105,7 @@ async def test_upload_rejects_empty_file(
     )
 
     assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "empty_file"
 
 
 @pytest.mark.parametrize(

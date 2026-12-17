@@ -12,7 +12,7 @@ from ...config import get_settings
 from ...db.models import Organization, User
 from ...security import passwords, tokens
 from ..deps import CurrentUser, SessionDep
-from ..errors import ApiError, Conflict, Unauthorized
+from ..errors import ApiError, Conflict, Unauthorized, WrongPassword
 from ..services import google_oauth
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -173,7 +173,7 @@ async def change_password(
     if user.password_hash is not None and not passwords.verify_password(
         user.password_hash, payload.current_password or ""
     ):
-        raise ApiError("the current password is incorrect", status_code=400)
+        raise WrongPassword("the current password is incorrect")
     try:
         user.password_hash = passwords.hash_password(payload.new_password)
     except passwords.WeakPasswordError as exc:
