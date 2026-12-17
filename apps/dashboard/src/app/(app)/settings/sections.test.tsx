@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import SettingsPage from "./page";
@@ -18,7 +18,10 @@ const auth = vi.hoisted(() => ({
   },
 }));
 
+const router = vi.hoisted(() => ({ replace: vi.fn(), push: vi.fn() }));
+
 vi.mock("@/lib/auth/context", () => ({ useAuth: () => auth }));
+vi.mock("next/navigation", () => ({ useRouter: () => router }));
 vi.mock("@/lib/providers", async (importOriginal) => ({
   ...await importOriginal<Record<string, unknown>>(),
   useApiHealth: () => null,
@@ -118,5 +121,15 @@ describe("deleting a project", () => {
     expect(button).toBeDisabled();
     fireEvent.change(screen.getByLabelText(/Type the project name/), { target: { value: "Docs bot" } });
     expect(button).toBeEnabled();
+  });
+
+  it("goes back to the project list once the project is gone", async () => {
+    auth.api.projects.remove.mockResolvedValue(undefined);
+    renderAt("danger");
+    const button = await screen.findByRole("button", { name: "Delete project" });
+    fireEvent.change(screen.getByLabelText(/Type the project name/), { target: { value: "Docs bot" } });
+    fireEvent.click(button);
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/projects"));
+    expect(auth.api.projects.remove).toHaveBeenCalledWith("proj-1");
   });
 });

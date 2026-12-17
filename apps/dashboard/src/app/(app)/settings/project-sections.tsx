@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { Button, Field, InlineNotice, Input, Select, Textarea } from "@/components/ui";
@@ -381,6 +382,7 @@ export function RetrievalSection({ project, t }: SectionProps) {
 
 export function DangerSection({ project, t }: SectionProps) {
   const { remove } = useProjects();
+  const router = useRouter();
   const [typed, setTyped] = useState("");
   const { state, run } = useSave(t);
   const matches = typed.trim() === project.name;
@@ -401,7 +403,10 @@ export function DangerSection({ project, t }: SectionProps) {
           variant="dangerSolid"
           disabled={!matches}
           loading={state.busy}
-          onClick={() => void run(() => remove(project.id))}
+          onClick={async () => {
+            // Leave the danger zone: staying here would show the next project's delete form (#231).
+            if (await run(() => remove(project.id))) router.replace("/projects");
+          }}
         >
           {t("project.deleteProject")}
         </Button>
