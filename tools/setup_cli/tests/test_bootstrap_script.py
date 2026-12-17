@@ -77,9 +77,7 @@ def _make_fake_curl_with_sentinel(base: Path) -> tuple[Path, Path]:
     fake_curl = fake_dir / "curl"
     sentinel = base / "curl invocation sentinel"
     fake_curl.write_text(
-        "#!/bin/sh\n"
-        f": > {shlex.quote(str(sentinel))}\n"
-        "exit 97\n",
+        f"#!/bin/sh\n: > {shlex.quote(str(sentinel))}\nexit 97\n",
         encoding="utf-8",
     )
     fake_curl.chmod(0o755)
@@ -883,9 +881,7 @@ class BootstrapScriptTests(unittest.TestCase):
             root = base / "repo"
             self._make_repository(root)
             call_log = base / "uname calls"
-            self._platform_script(
-                root, "Linux", "x86_64", call_log=call_log
-            )
+            self._platform_script(root, "Linux", "x86_64", call_log=call_log)
             wrapper = root / "tools/setup_cli/launch.sh"
             help_result = subprocess.run(
                 ["/bin/bash", str(wrapper), "--help"],
@@ -959,14 +955,14 @@ class BootstrapScriptTests(unittest.TestCase):
                 self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
     def test_launcher_uses_one_trusted_macos_platform_probe(self):
-        with tempfile.TemporaryDirectory(prefix="launcher single platform probe ") as temp:
+        with tempfile.TemporaryDirectory(
+            prefix="launcher single platform probe "
+        ) as temp:
             base = Path(temp)
             root = base / "repo"
             self._make_repository(root)
             call_log = base / "uname calls"
-            self._platform_script(
-                root, "Darwin", "arm64", call_log=call_log
-            )
+            self._platform_script(root, "Darwin", "arm64", call_log=call_log)
             result = subprocess.run(
                 [
                     "/bin/bash",
@@ -990,7 +986,9 @@ class BootstrapScriptTests(unittest.TestCase):
             output = result.stdout + result.stderr
             self.assertEqual(result.returncode, 2, output)
             self.assertIn("Bootstrap preflight (macOS Apple Silicon)", output)
-            self.assertNotIn("Interactive Launcher supports macOS Apple Silicon only", output)
+            self.assertNotIn(
+                "Interactive Launcher supports macOS Apple Silicon only", output
+            )
             self.assertEqual(call_log.read_text().splitlines(), ["-s", "-m"])
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
@@ -1217,9 +1215,7 @@ class BootstrapScriptTests(unittest.TestCase):
             root = Path(temp) / "repo"
             self._make_repository(root)
             call_log = Path(temp) / "uname calls"
-            self._platform_script(
-                root, "Linux", "x86_64", call_log=call_log
-            )
+            self._platform_script(root, "Linux", "x86_64", call_log=call_log)
             sentinel = _install_fixture_curl_sentinel(root, Path(temp))
             result = subprocess.run(
                 [
@@ -1244,7 +1240,9 @@ class BootstrapScriptTests(unittest.TestCase):
             )
             output = result.stdout + result.stderr
             self.assertEqual(result.returncode, 2, output)
-            self.assertIn("Interactive Launcher supports macOS Apple Silicon only", output)
+            self.assertIn(
+                "Interactive Launcher supports macOS Apple Silicon only", output
+            )
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
             self.assertFalse(sentinel.exists())
@@ -1255,9 +1253,7 @@ class BootstrapScriptTests(unittest.TestCase):
             root = Path(temp) / "repo"
             self._make_repository(root)
             call_log = Path(temp) / "uname calls"
-            self._platform_script(
-                root, "Linux", "x86_64", call_log=call_log
-            )
+            self._platform_script(root, "Linux", "x86_64", call_log=call_log)
             sentinel = _install_fixture_curl_sentinel(root, Path(temp))
             wrapper = root / "tools/setup_cli/launch.sh"
             result = subprocess.run(
@@ -1292,9 +1288,7 @@ class BootstrapScriptTests(unittest.TestCase):
             root = base / "repo"
             self._make_repository(root)
             call_log = base / "uname calls"
-            self._platform_script(
-                root, "Darwin", "arm64", call_log=call_log
-            )
+            self._platform_script(root, "Darwin", "arm64", call_log=call_log)
             (root / "tools/setup_cli/uv.lock").unlink()
             result = subprocess.run(
                 [
@@ -1320,9 +1314,7 @@ class BootstrapScriptTests(unittest.TestCase):
             root = base / "repo"
             self._make_repository(root)
             call_log = base / "uname calls"
-            self._platform_script(
-                root, "Darwin", "arm64", call_log=call_log
-            )
+            self._platform_script(root, "Darwin", "arm64", call_log=call_log)
             result = subprocess.run(
                 [
                     "/bin/bash",
@@ -5108,9 +5100,7 @@ class BootstrapScriptTests(unittest.TestCase):
         if system:
             lines = ["#!/bin/sh"]
             if call_log is not None:
-                lines.append(
-                    f"printf '%s\\n' \"$1\" >> {shlex.quote(str(call_log))}"
-                )
+                lines.append(f"printf '%s\\n' \"$1\" >> {shlex.quote(str(call_log))}")
             lines.append('case "$1" in')
             for option, value in (
                 ("-s", system),
@@ -5135,7 +5125,9 @@ class BootstrapScriptTests(unittest.TestCase):
         quoted_fake_uname = shlex.quote(str(fake_uname))
         patched_source = source.replace(original_uname, quoted_fake_uname)
         if original_uname in patched_source or quoted_fake_uname not in patched_source:
-            raise AssertionError("Bootstrap uname fixture substitution was not isolated")
+            raise AssertionError(
+                "Bootstrap uname fixture substitution was not isolated"
+            )
         if isolate_path_dir is not None:
             path_searches = (
                 "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
@@ -5184,7 +5176,9 @@ class BootstrapScriptTests(unittest.TestCase):
         )
         for original, replacement in substitutions:
             if original not in source:
-                raise AssertionError(f"Linux host fixture substitution missed: {original}")
+                raise AssertionError(
+                    f"Linux host fixture substitution missed: {original}"
+                )
             source = source.replace(original, replacement)
         bootstrap.write_text(source, encoding="utf-8")
 

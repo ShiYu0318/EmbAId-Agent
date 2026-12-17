@@ -101,13 +101,17 @@ def _patch_linux_host(
     )
     for original, replacement in substitutions:
         if original not in source:
-            raise AssertionError(f"Linux bootstrap fixture substitution missed: {original}")
+            raise AssertionError(
+                f"Linux bootstrap fixture substitution missed: {original}"
+            )
         source = source.replace(original, replacement)
     if isolate_path_dir is not None:
         original = "for path_entry in /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do"
         if original not in source:
             raise AssertionError("Linux PATH fixture substitution missed")
-        source = source.replace(original, f"for path_entry in {shlex.quote(str(isolate_path_dir))}; do")
+        source = source.replace(
+            original, f"for path_entry in {shlex.quote(str(isolate_path_dir))}; do"
+        )
     script.write_text(source, encoding="utf-8")
     return root / "tools/setup_cli/setup.sh"
 
@@ -144,7 +148,9 @@ class LinuxBootstrapScriptTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-            self.assertIn("Interactive Launcher supports macOS Apple Silicon only", proc.stderr)
+            self.assertIn(
+                "Interactive Launcher supports macOS Apple Silicon only", proc.stderr
+            )
             self.assertFalse((root / ".setup").exists())
             self.assertNotIn("Downloading pinned uv", proc.stdout)
 
@@ -412,7 +418,9 @@ class LinuxBootstrapScriptTests(unittest.TestCase):
             source = implementation.read_text(encoding="utf-8")
             original_checksum = 'LINUX_UV_BOOTSTRAP_SHA256="f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9"'
             if original_checksum not in source or "/usr/bin/curl" not in source:
-                raise AssertionError("Linux checksum/download fixture substitution missed")
+                raise AssertionError(
+                    "Linux checksum/download fixture substitution missed"
+                )
             source = source.replace(
                 original_checksum, f'LINUX_UV_BOOTSTRAP_SHA256="{checksum}"'
             )
