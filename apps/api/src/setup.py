@@ -61,7 +61,7 @@ PRESETS: dict[str, Preset] = {
             ("OPENAI_API_KEY", "https://platform.openai.com/api-keys"),
         ],
         chat_model_choices=[
-            ("Claude Sonnet 5.5 (default)"),
+            ("claude-sonnet-5-5", "Claude Sonnet 5.5 (default)"),
             ("claude-sonnet-5", "Claude Sonnet 5"),
         ],
     ),
