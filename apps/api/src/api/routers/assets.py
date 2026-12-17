@@ -9,7 +9,7 @@ from fastapi import APIRouter, File, Response, UploadFile, status
 from ...config import get_settings
 from ...storage import StorageKeyError, get_storage
 from ..deps import CurrentUser, SessionDep, owned_project
-from ..errors import ApiError, NotFound
+from ..errors import ApiError, EmptyFile, NotFound
 
 router = APIRouter(prefix="/v1", tags=["assets"])
 
@@ -80,7 +80,7 @@ async def upload_asset(
     await owned_project(session, user, project_id)
     data = await _read_capped(file)
     if not data:
-        raise ApiError("uploaded file is empty")
+        raise EmptyFile("uploaded file is empty")
     kind = image_kind(data)
     if kind is None:
         raise UnsupportedAsset()

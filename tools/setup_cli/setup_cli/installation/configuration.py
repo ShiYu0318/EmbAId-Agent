@@ -1194,9 +1194,14 @@ class ConfigurationManager:
         try:
             if not self._repository_identity_matches():
                 return None
+            api_dir_info = api_dir.lstat()
             if (
                 any(item.is_symlink() for item in (api_dir, api_dir.parent))
-                or not api_dir.is_dir()
+                or not stat.S_ISDIR(api_dir_info.st_mode)
+                or (
+                    hasattr(os, "geteuid")
+                    and api_dir_info.st_uid != os.geteuid()
+                )
             ):
                 return None
             if path.is_symlink():
@@ -1208,7 +1213,11 @@ class ConfigurationManager:
             return _Snapshot(
                 path, False, hashlib.sha256(b"").hexdigest(), None, b"", values
             )
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or (hasattr(os, "geteuid") and info.st_uid != os.geteuid())
+        ):
             return None
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(path, flags)
@@ -1217,6 +1226,7 @@ class ConfigurationManager:
             if (
                 not stat.S_ISREG(opened.st_mode)
                 or opened.st_nlink != 1
+                or (hasattr(os, "geteuid") and opened.st_uid != os.geteuid())
                 or _parse_identity(info) != _parse_identity(opened)
             ):
                 raise OSError("configuration changed while being inspected")
@@ -1267,7 +1277,7 @@ class ConfigurationManager:
             if (
                 not stat.S_ISDIR(info.st_mode)
                 or (os.name == "posix" and stat.S_IMODE(info.st_mode) != 0o700)
-                or (hasattr(os, "getuid") and info.st_uid != os.getuid())
+                or (hasattr(os, "geteuid") and info.st_uid != os.geteuid())
             ):
                 raise OSError("unsafe backup directory")
 

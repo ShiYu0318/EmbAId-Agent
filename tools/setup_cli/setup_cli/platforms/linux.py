@@ -1,5 +1,6 @@
 import os
 import platform
+from collections.abc import Mapping
 from pathlib import Path
 
 from setup_cli.core.models import CheckResult, Status
@@ -9,6 +10,26 @@ SUPPORTED_LINUX_DISTRIBUTIONS: dict[str, frozenset[str]] = {
     "ubuntu": frozenset({"22.04", "24.04"}),
 }
 SUPPORTED_LINUX_ARCHITECTURES = frozenset({"x86_64", "amd64"})
+
+
+def is_supported_linux_platform(platform_info: Mapping[str, str | bool]) -> bool:
+    """Return whether platform metadata matches the supported native Linux profile."""
+    if (
+        platform_info.get("supported") is not True
+        or platform_info.get("operating_system") != "Linux"
+        or platform_info.get("wsl") is True
+    ):
+        return False
+    distro = str(platform_info.get("distribution", "")).strip().lower()
+    version = str(platform_info.get("distribution_version", "")).strip()
+    arch = str(platform_info.get("architecture", "")).strip().lower()
+    python_arch = str(platform_info.get("python_architecture", "64bit")).strip()
+    return (
+        distro in SUPPORTED_LINUX_DISTRIBUTIONS
+        and version in SUPPORTED_LINUX_DISTRIBUTIONS[distro]
+        and arch in SUPPORTED_LINUX_ARCHITECTURES
+        and python_arch == "64bit"
+    )
 
 
 def _read_os_release() -> dict[str, str]:

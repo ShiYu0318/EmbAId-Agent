@@ -1,8 +1,8 @@
 import asyncio
 import hashlib
 import re
-from collections import deque
-from collections.abc import Awaitable, Callable
+from collections import Counter, deque
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -66,12 +66,14 @@ _CONTACT_LINE = re.compile(
 # id or class naming it counts as much as the <footer> element does.
 _FOOTER_SELECTORS = ("footer", "[role=contentinfo]", "[id*=footer i]", "[class*=footer i]")
 
-# CMS themes (the NCU one among them) build menus and breadcrumbs from divs and lists, often
-# inside <main>, so no <nav> marks them and every page repeats the whole site menu. A block
-# counts as one only when its class or id says so and it is mostly link text, so a list of
-# links that is the page's own content stays.
+# CMS themes (the NCU one among them) build menus from divs and lists, often inside <main>,
+# so no <nav> marks them and every page repeats the whole site menu. A block looks like one
+# when its class or id says so and it is mostly link text. That still matches content built
+# from the same component (NCU's 教學 page lists every department in one), so only a crawl,
+# which sees the same block on other pages, drops it.
 _MENU_NAME = re.compile(r"menu|navbar|navigation|breadcrumb|dropdown", re.IGNORECASE)
 _MENU_LINK_SHARE = 0.6
+_REPEATED_ON_PAGES = 2
 # Accessibility anchors ("::: ") that Taiwanese government and school sites put before each
 # region for keyboard users.
 _REGION_ANCHOR = ":::"
@@ -101,6 +103,10 @@ class FetchedPage:
     title: str
     text: str
     links: list[str] = field(default_factory=list)
+    # Fingerprints of the menu-like blocks the text still holds, and the HTML they came from,
+    # so a crawl can drop the ones every page repeats. Empty once the crawl has decided.
+    menus: tuple[str, ...] = ()
+    html: str = ""
 
 
 class PageFetcher(Protocol):
@@ -206,7 +212,9 @@ def _is_crawlable(url: str) -> bool:
     return not parts.path.lower().endswith(_SKIP_SUFFIXES)
 
 
-def extract_readable(html: str, url: str = "") -> FetchedPage:
+def extract_readable(
+    html: str, url: str = "", boilerplate: Collection[str] = frozenset()
+) -> FetchedPage:
     # The HTTP layer already decoded the response. Ignore stale charset declarations.
     try:
         doc = document_fromstring(
@@ -232,25 +240,31 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
 
     contact = []
     for el in doc.xpath("//footer|//*[@role='contentinfo' or @id or @class]"):
-        if el.tag == "footer" or el.get("role") == "contentinfo" or "footer" in (
-            (el.get("id") or "") + (el.get("class") or "")
-        ).lower():
+        if (
+            el.tag == "footer"
+            or el.get("role") == "contentinfo"
+            or "footer" in ((el.get("id") or "") + (el.get("class") or "")).lower()
+        ):
             fragment = BeautifulSoup(etree.tostring(el, encoding="unicode", method="html"), "lxml")
             contact.extend(_footer_contact_lines(fragment))
+    for element in reversed(doc.xpath(_CHROME)):
+        if element is doc:
+            return FetchedPage(url, title or url or "Untitled", "", list(links))
+        element.drop_tree()
+    menus: list[str] = []
     for el in doc.xpath("//a|//*[@id or @class]"):
         if el.getparent() is None:
             continue
         if el.tag == "a" and el.text_content().strip() == _REGION_ANCHOR:
             el.drop_tree()
         elif _MENU_NAME.search((el.get("id") or "") + " " + (el.get("class") or "")):
-            size = len("".join(el.text_content().split()))
+            fingerprint = "".join(el.text_content().split())
             linked = sum(len("".join(a.text_content().split())) for a in el.iterdescendants("a"))
-            if not size or linked / size >= _MENU_LINK_SHARE:
-                el.drop_tree()
-    for element in reversed(doc.xpath(_CHROME)):
-        if element is doc:
-            return FetchedPage(url, title or url or "Untitled", "", list(links))
-        element.drop_tree()
+            if fingerprint and linked / len(fingerprint) >= _MENU_LINK_SHARE:
+                if fingerprint in boilerplate:
+                    el.drop_tree()
+                else:
+                    menus.append(fingerprint)
 
     if not title:
         title = doc.xpath("normalize-space((//h1)[1])")
@@ -264,7 +278,14 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
         selected = Selector(root=doc).css(css)
         body = _collapse("\n".join(node.get_all_text(strip=True) for node in selected))
         if body:
-            return FetchedPage(url, title or url or "Untitled", body, list(links))
+            return FetchedPage(
+                url,
+                title or url or "Untitled",
+                body,
+                list(links),
+                tuple(menus),
+                html if menus else "",
+            )
 
     roots = doc.xpath("//main[not(ancestor::main)]") or doc.xpath(
         "//article[not(ancestor::article)]"
@@ -275,7 +296,22 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
         "\n".join(node for root in roots for node in root.xpath(".//text()", smart_strings=False))
     )
     text = "\n".join([text, *(line for line in dict.fromkeys(contact) if line not in text)]).strip()
-    return FetchedPage(url, title or url or "Untitled", text, list(links))
+    return FetchedPage(
+        url, title or url or "Untitled", text, list(links), tuple(menus), html if menus else ""
+    )
+
+
+def drop_repeated_menus(pages: list[FetchedPage]) -> list[FetchedPage]:
+    """Re-extracts pages without the menu blocks that two or more of them share."""
+    counts = Counter(menu for page in pages for menu in set(page.menus))
+    boilerplate = {menu for menu, seen in counts.items() if seen >= _REPEATED_ON_PAGES}
+    cleaned: list[FetchedPage] = []
+    for page in pages:
+        text = page.text
+        if boilerplate.intersection(page.menus):
+            text = extract_readable(page.html, page.url, boilerplate).text
+        cleaned.append(FetchedPage(url=page.url, title=page.title, text=text, links=page.links))
+    return cleaned
 
 
 _BLOCK_TAGS = (
@@ -591,7 +627,7 @@ async def crawl_site(
         # Keep the successful page count accurate. The last diagnostic travels
         # with the run so even an asynchronous indexer knows discovery stopped.
         await on_progress(len(pages), 0, "Discovery was incomplete. Previous pages were kept.")
-    return pages
+    return await asyncio.to_thread(drop_repeated_menus, pages)
 
 
 async def expand_sitemap(

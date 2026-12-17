@@ -14,6 +14,22 @@ class UnsafeUrl(ApiError):
     code = "unsafe_url"
 
 
+class WrongPassword(ApiError):
+    """The current password given to change it does not match."""
+
+    code = "wrong_password"
+
+
+class EmptyFile(ApiError):
+    code = "empty_file"
+
+
+class InvalidWebhookUrl(ApiError):
+    """Not an absolute public http(s) address, or not https in production."""
+
+    code = "invalid_webhook_url"
+
+
 class NotFound(ApiError):
     code = "not_found"
 
@@ -47,6 +63,15 @@ class RateLimited(ApiError):
 
     def __init__(self, message: str = "rate limit exceeded") -> None:
         super().__init__(message, status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class ModelFailure(ApiError):
+    """A model call failed. ``code`` names the cause without exposing provider details."""
+
+    def __init__(self, code: str, message: str, status_code: int) -> None:
+        self.code = code
+        self.message = message
+        super().__init__(message, status_code)
 
 
 class ProviderUnavailable(ApiError):

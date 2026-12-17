@@ -4,6 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, NetworkError } from "@/lib/api/errors";
 import type { TranslateFn } from "@/lib/i18n";
 
+// Errors an admin can cause by ordinary input: the API explains them in English for
+// API clients, the dashboard in the admin's own language.
+const LOCALIZED_CODES = new Set(["unsafe_url", "wrong_password", "empty_file", "invalid_webhook_url"]);
+
 export function errorMessage(t: TranslateFn, error: unknown): string {
   if (error instanceof ApiError) {
     const known = new Set([
@@ -14,8 +18,7 @@ export function errorMessage(t: TranslateFn, error: unknown): string {
       "rate_limited",
       "provider_unavailable",
     ]);
-    // Refused addresses get a localized explanation instead of the API's English detail.
-    if (error.code === "unsafe_url") return t("errors.unsafeUrl");
+    if (LOCALIZED_CODES.has(error.code)) return t(`errors.${camelize(error.code)}`);
     if (error.message) return error.message;
     if (known.has(error.code)) return t(`errors.${camelize(error.code)}`);
     return t("errors.generic");

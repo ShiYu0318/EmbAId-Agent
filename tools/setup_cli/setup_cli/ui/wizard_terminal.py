@@ -532,7 +532,11 @@ class RichWizardInteraction:
             in {"node.install", "uv.install", "api_python.install", "ollama.install"}
             for action in planning.plan.actions
         ):
-            self.console.print(Text(msg["wizard.homebrew_warning"]))
+            target_platform = planning.plan.target_platform.casefold()
+            if target_platform.startswith("darwin/"):
+                self.console.print(Text(msg["wizard.homebrew_warning"]))
+            elif target_platform.startswith("linux/"):
+                self.console.print(Text(msg["wizard.linux_runtime_note"]))
         if any(
             key
             in {

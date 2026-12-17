@@ -6,7 +6,12 @@ from setup_cli.installation.executor import (
     execute_installation,
     planning_fingerprint,
 )
+from setup_cli.installation.factory import (
+    UnsupportedInstallerAdapter,
+    default_installer_adapter,
+)
 from setup_cli.installation.interfaces import InstallerAdapter
+from setup_cli.installation.linux import LinuxInstallerAdapter
 from setup_cli.installation.models import (
     ActionCondition,
     ActionResult,
@@ -57,13 +62,16 @@ __all__ = [
     "InstallationResult",
     "InstallationStatus",
     "InstallerAdapter",
+    "LinuxInstallerAdapter",
     "OwnedResource",
     "PlanIssue",
     "PlannerOptions",
     "PlanningResult",
     "ProgressEvent",
     "SetupMode",
+    "UnsupportedInstallerAdapter",
     "WizardExitCode",
+    "default_installer_adapter",
     "execute_installation",
     "plan_installation",
     "planning_fingerprint",

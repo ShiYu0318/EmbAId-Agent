@@ -428,8 +428,7 @@ class MacOSInstallerAdapter(InstallerAdapter):
         if not _dependency_requirement_matches(action, context.repo_root):
             return _result(action, False, "installer.repository_requirement_mismatch")
         if action.action_id == "platform.verify":
-            _, check = DarwinPlatformAdapter().identify()
-            return _check_result(action, check)
+            return _check_result(action, self._verify_platform_check())
         if action.action_id == "bootstrap.verify":
             ready = _bootstrap_ready(context)
             return ActionResult(
@@ -769,7 +768,7 @@ class MacOSInstallerAdapter(InstallerAdapter):
             or parsed.port < 1
         ):
             return _result(action, False, "installer.ollama_start_unsupported")
-        executable = _selected_tool(context, "ollama")
+        executable = self._resolve_tool(context, "ollama")
         if (
             executable is None
             or _inspect_tool("ollama.installed", "ollama", executable, context).status
@@ -967,14 +966,7 @@ class MacOSInstallerAdapter(InstallerAdapter):
             return _result(action, False, "installer.final_verification_failed")
         if cancellation.is_cancelled:
             return _result(action, False, "installer.cancelled", cancelled=True)
-        if (
-            not isinstance(observed_platform, dict)
-            or observed_platform.get("operating_system") != "Darwin"
-            or observed_platform.get("architecture") not in {"arm64", "aarch64"}
-            or observed_platform.get("supported") is not True
-            or platform.system() != "Darwin"
-            or platform.machine() not in {"arm64", "aarch64"}
-        ):
+        if not self._final_platform_supported(observed_platform):
             return _result(action, False, "installer.final_verification_failed")
         required_doctor_ids = set(CHECK_IDS)
         observed: dict[str, CheckResult] = {}
@@ -1220,7 +1212,7 @@ class MacOSInstallerAdapter(InstallerAdapter):
         if not _action_requirement_matches(action, tool, context.repo_root):
             return _result(action, False, "installer.repository_requirement_mismatch")
         try:
-            executable = _selected_tool(context, tool)
+            executable = self._resolve_tool(context, tool)
         except (OSError, ValueError):
             return _result(action, False, "installer.runtime_path_unsafe")
         if install:
@@ -1250,7 +1242,7 @@ class MacOSInstallerAdapter(InstallerAdapter):
             )
             if installed is not None:
                 return installed
-            executable = _selected_tool(context, tool)
+            executable = self._resolve_tool(context, tool)
         check = _inspect_tool(check_id, tool, executable, context)
         update = (
             _tool_context_update(action, tool, executable, context)
@@ -1571,7 +1563,7 @@ class MacOSInstallerAdapter(InstallerAdapter):
         venv = api_root / ".venv"
         if context.api_venv_path is not None and context.api_venv_path != venv:
             return _result(action, False, "installer.api_venv_invalid")
-        if not _safe_api_sync_target(context.repo_root, venv):
+        if not self._check_api_sync_target(context.repo_root, venv):
             return _result(action, False, "installer.api_venv_invalid")
         existing_python = _api_venv_python(context.repo_root, None, venv)
         venv_exists = venv.exists() or venv.is_symlink()
@@ -1624,7 +1616,7 @@ class MacOSInstallerAdapter(InstallerAdapter):
         failed = _command_failure(action, outcome)
         if failed:
             return failed
-        if not _safe_api_sync_target(context.repo_root, venv):
+        if not self._check_api_sync_target(context.repo_root, venv):
             return _result(action, False, "installer.api_venv_invalid")
         python = _api_venv_python(context.repo_root, None, venv)
         if python is None:
@@ -1699,6 +1691,30 @@ class MacOSInstallerAdapter(InstallerAdapter):
             "executor.action.succeeded",
             satisfied_verification_ids=("widget.bundle",),
         )
+
+    def _verify_platform_check(self) -> CheckResult:
+        _, check = DarwinPlatformAdapter().identify()
+        return check
+
+    def _final_platform_supported(
+        self, observed_platform: dict[str, str | bool] | object
+    ) -> bool:
+        return (
+            isinstance(observed_platform, dict)
+            and observed_platform.get("operating_system") == "Darwin"
+            and observed_platform.get("architecture") in {"arm64", "aarch64"}
+            and observed_platform.get("supported") is True
+            and platform.system() == "Darwin"
+            and platform.machine() in {"arm64", "aarch64"}
+        )
+
+    def _resolve_tool(
+        self, context: ExecutionContext, tool: str | None
+    ) -> Path | None:
+        return _selected_tool(context, tool)
+
+    def _check_api_sync_target(self, root: Path, venv: Path) -> bool:
+        return _safe_api_sync_target(root, venv)
 
 
 def _validated_pnpm_entrypoint(

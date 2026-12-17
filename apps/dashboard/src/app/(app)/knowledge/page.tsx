@@ -706,13 +706,13 @@ function DocRow({
             checked={doc.enabled}
             disabled={busy}
             onChange={onToggle}
-            ariaLabel={doc.enabled ? t("knowledge.disableDocument") : t("knowledge.enableDocument")}
+            ariaLabel={t("knowledge.enableNamed", { title: doc.title })}
           />
           <button
             type="button"
             className="kb-icon-btn"
             title={t("knowledge.manageDocumentTags")}
-            aria-label={t("knowledge.manageDocumentTags")}
+            aria-label={t("knowledge.rowAction", { action: t("knowledge.manageDocumentTags"), title: doc.title })}
             onClick={onManageTags}
           >
             <IconTag size={16} />
@@ -721,7 +721,7 @@ function DocRow({
             type="button"
             className="kb-icon-btn"
             title={t("knowledge.viewContent")}
-            aria-label={t("knowledge.viewContent")}
+            aria-label={t("knowledge.rowAction", { action: t("knowledge.viewContent"), title: doc.title })}
             disabled={doc.chunk_count === 0}
             onClick={onView}
           >
@@ -731,7 +731,7 @@ function DocRow({
             type="button"
             className="kb-icon-btn"
             title={t("knowledge.rename")}
-            aria-label={t("knowledge.rename")}
+            aria-label={t("knowledge.rowAction", { action: t("knowledge.rename"), title: doc.title })}
             onClick={onRename}
           >
             <IconPencil size={16} />
@@ -740,7 +740,7 @@ function DocRow({
             type="button"
             className="kb-icon-btn is-danger"
             title={t("common.delete")}
-            aria-label={t("common.delete")}
+            aria-label={t("knowledge.rowAction", { action: t("common.delete"), title: doc.title })}
             disabled={busy}
             onClick={onDelete}
           >
@@ -790,6 +790,8 @@ function SourceRow({
   const tokenTotal = childDocs.reduce((sum, d) => sum + d.token_count, 0);
   const address = sourceAddress(source);
   const typeLabel = sourceTypeLabel(source.type, t);
+  // What screen readers hear for this row's controls: the site address, or the type when there is none.
+  const sourceName = address ? `${address.host}${address.path}` : typeLabel;
 
   return (
     <tr className="kb-folder-row">
@@ -799,7 +801,10 @@ function SourceRow({
             type="button"
             className="kb-expand"
             aria-expanded={expanded}
-            aria-label={expanded ? t("knowledge.collapseFolder") : t("knowledge.expandFolder")}
+            aria-label={t("knowledge.rowAction", {
+              action: expanded ? t("knowledge.collapseFolder") : t("knowledge.expandFolder"),
+              title: sourceName,
+            })}
             onClick={onToggleExpand}
           >
             {expanded ? <IconChevronDown size={16} /> : <IconChevronRight size={16} />}
@@ -852,7 +857,7 @@ function SourceRow({
             type="button"
             className="kb-icon-btn"
             title={t("knowledge.reindex")}
-            aria-label={t("knowledge.reindex")}
+            aria-label={t("knowledge.rowAction", { action: t("knowledge.reindex"), title: sourceName })}
             disabled={busy || (source.type === "url_crawl" && isPending(source.status))}
             onClick={onReindex}
           >
@@ -862,7 +867,7 @@ function SourceRow({
             type="button"
             className="kb-icon-btn is-danger"
             title={t("common.delete")}
-            aria-label={t("common.delete")}
+            aria-label={t("knowledge.rowAction", { action: t("common.delete"), title: sourceName })}
             disabled={busy}
             onClick={onDelete}
           >
@@ -1026,6 +1031,12 @@ function KnowledgeBase({
     }
   }
 
+  // One click away from losing an upload or an approved answer, so ask first (#229).
+  function deleteDocument(doc: DocumentSummary) {
+    if (!window.confirm(t("knowledge.deleteDocumentConfirm", { title: doc.title }))) return;
+    void withBusy(doc.id, () => api.documents.remove(doc.id));
+  }
+
   function deleteSource(source: Source) {
     if (!window.confirm(t("knowledge.deleteSourceConfirm"))) return;
     void withBusy(source.id, () => api.sources.remove(source.id));
@@ -1147,9 +1158,7 @@ function KnowledgeBase({
                                       api.documents.update(doc.id, { enabled: !doc.enabled }),
                                     )
                                   }
-                                  onDelete={() =>
-                                    void withBusy(doc.id, () => api.documents.remove(doc.id))
-                                  }
+                                  onDelete={() => deleteDocument(doc)}
                                 />
                               ))
                             : []),
@@ -1171,7 +1180,7 @@ function KnowledgeBase({
                               api.documents.update(doc.id, { enabled: !doc.enabled }),
                             )
                           }
-                          onDelete={() => void withBusy(doc.id, () => api.documents.remove(doc.id))}
+                          onDelete={() => deleteDocument(doc)}
                         />
                       ))}
                     </tbody>

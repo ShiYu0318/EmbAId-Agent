@@ -38,6 +38,10 @@ from setup_cli.installation.models import (
     validate_installation_capabilities,
 )
 from setup_cli.installation.planner import CHECK_IDS, PlanningResult
+from setup_cli.platforms.linux import (
+    LinuxPlatformAdapter,
+    is_supported_linux_platform,
+)
 
 _MUTATING_TYPES = frozenset(
     {
@@ -98,10 +102,15 @@ _SAFE_INSTALLER_ERRORS = frozenset(
         "installer.api_venv_invalid",
         "installer.api_python_invalid",
         "installer.action_contract_invalid",
+        "installer.archive_extractor_unavailable",
+        "installer.archive_invalid",
         "installer.bootstrap_not_ready",
         "installer.cancelled",
+        "installer.checksum_mismatch",
         "installer.command_failed",
         "installer.command_timeout",
+        "installer.download_failed",
+        "installer.download_timeout",
         "installer.executable_unavailable",
         "installer.frontend_tools_missing",
         "installer.frontend_tools_invalid",
@@ -148,6 +157,7 @@ _SAFE_INSTALLER_ERRORS = frozenset(
         "installer.runner_setup_failed",
         "installer.runtime_path_unsafe",
         "installer.unsupported_action",
+        "installer.uv_required",
         "installer.validation_failed",
         "installer.widget_bundle_invalid",
         "installer.working_directory_invalid",
@@ -505,10 +515,45 @@ def _target_platform_matches(
     plan: InstallationPlan, actual: dict[str, str | bool]
 ) -> bool:
     target = plan.target_platform.casefold().replace(" ", "")
-    return target in {
-        f"darwin/{str(actual['architecture']).casefold()}",
-        "darwin/arm64",
-        "darwin/aarch64",
+    operating_system = str(actual.get("operating_system", ""))
+    architecture = str(actual.get("architecture", "")).casefold()
+    if operating_system == "Darwin":
+        return target in {
+            f"darwin/{architecture}",
+            "darwin/arm64",
+            "darwin/aarch64",
+        }
+    if operating_system == "Linux":
+        return target in {
+            f"linux/{architecture}",
+            "linux/x86_64",
+            "linux/amd64",
+        }
+    return False
+
+
+def _runtime_platform_info() -> dict[str, str | bool]:
+    system = platform.system()
+    machine = platform.machine().lower()
+    if system == "Darwin":
+        return {
+            "operating_system": system,
+            "architecture": machine,
+            "supported": machine in {"arm64", "aarch64"},
+        }
+    if system == "Linux":
+        details, _ = LinuxPlatformAdapter().identify()
+        actual = dict(details)
+        actual["operating_system"] = system
+        actual["architecture"] = machine
+        actual["supported"] = is_supported_linux_platform(
+            {**actual, "supported": True}
+        )
+        return actual
+    return {
+        "operating_system": system,
+        "architecture": machine,
+        "supported": False,
     }
 
 
@@ -532,13 +577,7 @@ def _preflight_error(
     ):
         return "target_unsupported", "executor.target.unsupported"
 
-    system = platform.system()
-    machine = platform.machine().lower()
-    actual = {
-        "operating_system": system,
-        "architecture": machine,
-        "supported": system == "Darwin" and machine in {"arm64", "aarch64"},
-    }
+    actual = _runtime_platform_info()
     if not actual["supported"] or not _target_platform_matches(plan, actual):
         return "target_unsupported", "executor.target.unsupported"
     try:

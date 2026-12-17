@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -24,7 +25,8 @@ from ...guest.index import MAX_PAGES_PER_SITE, GuestIndex, Passage, make_passage
 from ...guest.tokens import issue_device_token, verify_device_token
 from ...providers.registry import build_chat_model
 from ...security.rate_limit import SlidingWindowLimiter
-from ..errors import ApiError, ProviderUnavailable, RateLimited, Unauthorized
+from ..errors import ApiError, ModelFailure, RateLimited, Unauthorized
+from ..model_failures import EmptyAnswer, classify_model_failure
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/guest", tags=["guest"])
@@ -232,6 +234,20 @@ def _prompt(question: str, sources: list[Passage]) -> list[SystemMessage | Human
     ]
 
 
+def _failed(exc: BaseException, provider: str, model_name: str, started: float) -> ModelFailure:
+    """Classify and log a failed model call. Provider errors can quote the submitted text,
+    so only the cause code reaches clients and logs; the message and traceback never do."""
+    failure = classify_model_failure(exc, MODEL_TIMEOUT_SECONDS)
+    logger.warning(
+        "guest answer failed: code=%s provider=%s model=%s elapsed_ms=%d",
+        failure.code,
+        provider,
+        model_name,
+        (time.monotonic() - started) * 1000,
+    )
+    return failure
+
+
 @router.post("/chat")
 async def guest_chat(request: Request) -> StreamingResponse:
     _enabled()
@@ -256,18 +272,17 @@ async def guest_chat(request: Request) -> StreamingResponse:
     sources = gather_sources(
         device, site, payload.message, payload.page_url, payload.page_title, payload.page_text
     )
+    provider = settings.guest_chat_provider or settings.default_chat_provider
+    model_name = settings.guest_chat_model or settings.default_chat_model
     try:
-        model = build_chat_model(
-            settings.guest_chat_provider or settings.default_chat_provider,
-            settings.guest_chat_model or settings.default_chat_model,
-            streaming=True,
-        )
-    except Exception:
-        raise ProviderUnavailable("guest answers are not configured on this server") from None
+        model = build_chat_model(provider, model_name, streaming=True)
+    except Exception as exc:
+        raise _failed(exc, provider, model_name, time.monotonic()) from None
 
     async def events() -> AsyncIterator[str]:
         yield _frame("status", {"stage": "retrieve", "sources": len(sources)})
         answered = False
+        started = time.monotonic()
         try:
             async with asyncio.timeout(MODEL_TIMEOUT_SECONDS):
                 async for chunk in model.astream(_prompt(payload.message, sources)):
@@ -275,10 +290,12 @@ async def guest_chat(request: Request) -> StreamingResponse:
                     if text:
                         answered = True
                         yield _frame("token", {"text": text})
-        except Exception:
-            # Provider errors can quote the submitted text; keep it out of logs and clients.
-            logger.warning("guest answer failed")
-            yield _frame("error", {"message": "The model could not answer. Try again."})
+            if not answered:
+                raise EmptyAnswer
+        except Exception as exc:
+            # The stream has already started, so the cause travels in the error event.
+            failure = _failed(exc, provider, model_name, started)
+            yield _frame("error", {"code": failure.code, "message": failure.message})
             return
         yield _frame("citations", {"items": citations(sources)})
         yield _frame(

@@ -1,7 +1,10 @@
+import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
+import httpx
 import pytest
 from httpx import AsyncClient
 from langchain_core.messages import AIMessageChunk
@@ -13,6 +16,7 @@ from src.db.models import Conversation, Message
 from src.db.session import session_scope
 from src.guest.index import GuestIndex, chunk_text, make_passages, rank, tokenize
 from src.guest.tokens import issue_device_token, verify_device_token
+from src.providers.registry import ProviderNotConfiguredError
 
 SITE = "https://csie.example.edu"
 PAGE = {
@@ -24,17 +28,27 @@ PAGE = {
 
 
 class FakeModel:
-    def __init__(self, reply: str = "電話是 03-4227151 分機 35201。", fail: bool = False) -> None:
+    def __init__(
+        self,
+        reply: str = "電話是 03-4227151 分機 35201。",
+        fail: bool = False,
+        error: BaseException | None = None,
+        delay: float = 0,
+    ) -> None:
         self.reply = reply
-        self.fail = fail
+        self.error = error or (RuntimeError("provider said: 系辦電話是多少？") if fail else None)
+        self.delay = delay
         self.prompts: list[Any] = []
 
     async def astream(self, messages: Any) -> AsyncIterator[AIMessageChunk]:
         self.prompts.append(messages)
-        if self.fail:
-            raise RuntimeError("provider said: 系辦電話是多少？")
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.error:
+            raise self.error
         for piece in (self.reply[:4], self.reply[4:]):
-            yield AIMessageChunk(content=piece)
+            if piece:
+                yield AIMessageChunk(content=piece)
 
 
 @pytest.fixture(autouse=True)
@@ -266,3 +280,90 @@ async def test_a_guest_can_forget_a_site(client: AsyncClient, model: FakeModel) 
 def test_the_answer_language_is_named_last() -> None:
     assert "繁體中文" in guest.answer_language("系辦電話是多少？")
     assert "same language" in guest.answer_language("Where is the office?")
+
+
+SECRET = "secret material from the page"
+
+
+class ProviderStatusError(Exception):
+    """Stands in for an SDK error that carries an HTTP status, like openai.APIStatusError."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"{status_code} {SECRET}")
+        self.status_code = status_code
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (ProviderStatusError(401), "provider_auth_failed"),
+        (ProviderStatusError(403), "provider_auth_failed"),
+        (ProviderStatusError(429), "provider_rate_limited"),
+        (ProviderStatusError(404), "model_not_found"),
+        (httpx.ConnectError(SECRET), "provider_unreachable"),
+        (httpx.ReadTimeout(SECRET), "model_timeout"),
+        (ValueError(SECRET), "provider_error"),
+    ],
+)
+async def test_guest_chat_names_the_model_failure_cause(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error: Exception,
+    code: str,
+) -> None:
+    monkeypatch.setattr(
+        "src.api.routers.guest.build_chat_model", lambda *a, **k: FakeModel(error=error)
+    )
+    with caplog.at_level(logging.WARNING, logger="src.api.routers.guest"):
+        response = await client.post("/v1/guest/chat", headers=await device(client), json=PAGE)
+
+    event, payload = frames(response.text)[-1]
+    assert event == "error"
+    assert payload["code"] == code
+    assert payload["message"]
+    for leaked in (SECRET, PAGE["page_text"], PAGE["message"]):
+        assert leaked not in response.text.split("event: error")[1]
+        assert leaked not in caplog.text
+    assert f"code={code}" in caplog.text
+
+
+async def test_guest_chat_reports_a_timeout(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("src.api.routers.guest.MODEL_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(
+        "src.api.routers.guest.build_chat_model", lambda *a, **k: FakeModel(delay=1)
+    )
+    response = await client.post("/v1/guest/chat", headers=await device(client), json=PAGE)
+
+    assert frames(response.text)[-1] == (
+        "error",
+        {"code": "model_timeout", "message": "The model did not answer within 0.01 seconds."},
+    )
+
+
+async def test_guest_chat_reports_an_empty_answer(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "src.api.routers.guest.build_chat_model", lambda *a, **k: FakeModel(reply="")
+    )
+    response = await client.post("/v1/guest/chat", headers=await device(client), json=PAGE)
+
+    event, payload = frames(response.text)[-1]
+    assert (event, payload["code"]) == ("error", "empty_answer")
+
+
+async def test_guest_chat_reports_an_unconfigured_provider(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unconfigured(*_args: object, **_kwargs: object) -> None:
+        raise ProviderNotConfiguredError(SECRET)
+
+    monkeypatch.setattr("src.api.routers.guest.build_chat_model", unconfigured)
+    response = await client.post("/v1/guest/chat", headers=await device(client), json=PAGE)
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "provider_not_configured"
+    assert SECRET not in response.text

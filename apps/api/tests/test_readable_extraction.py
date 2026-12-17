@@ -102,15 +102,26 @@ CMS_MENU_PAGE = """
 """
 
 
-def test_cms_menus_and_breadcrumbs_inside_main_are_dropped() -> None:
-    # The NCU theme builds its menus from divs and lists inside <main>, so no <nav> marks them.
+def test_a_single_page_keeps_menu_like_blocks_but_not_region_anchors() -> None:
+    # One page alone cannot tell the site menu from a list that is the page's content
+    # (NCU's 教學 page lists every department in the same menu component), so it keeps both.
+    # The crawl drops the blocks that repeat across pages.
     page = extract_readable(CMS_MENU_PAGE, "https://www.ncu.edu.tw/")
 
-    for menu_item in ("校史沿革", "辦學願景", "中大校曆", "首頁", ":::"):
-        assert menu_item not in page.text
-    assert "交通方式" in page.text
+    assert ":::" not in page.text
+    assert "校史沿革" in page.text
     assert "轉乘 132 號公車 即可抵達校區" in " ".join(page.text.split())
-    # A list of links that is the page's own content stays.
-    assert "寒假宿舍開放申請" in page.text
+    assert page.menus
     # The menu's links are still followed by the crawler.
     assert "https://www.ncu.edu.tw/b" in page.links
+
+
+def test_menu_blocks_known_to_repeat_are_dropped() -> None:
+    first = extract_readable(CMS_MENU_PAGE, "https://www.ncu.edu.tw/")
+    page = extract_readable(CMS_MENU_PAGE, "https://www.ncu.edu.tw/", boilerplate=set(first.menus))
+
+    for menu_item in ("校史沿革", "辦學願景", "中大校曆", ":::"):
+        assert menu_item not in page.text
+    assert "交通方式" in page.text
+    # A list of links that is the page's own content stays.
+    assert "寒假宿舍開放申請" in page.text

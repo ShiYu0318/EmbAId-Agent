@@ -95,6 +95,8 @@ async def test_rejects_files_that_are_not_safe_images(
     )
 
     assert upload.status_code == status
+    if status == 400:
+        assert upload.json()["detail"]["code"] == "empty_file"
     assert storage.objects == {}
 
 
