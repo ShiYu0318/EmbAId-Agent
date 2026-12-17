@@ -70,6 +70,7 @@ class ModelFailure(ApiError):
 
     def __init__(self, code: str, message: str, status_code: int) -> None:
         self.code = code
+        self.message = message
         super().__init__(message, status_code)
 
 
