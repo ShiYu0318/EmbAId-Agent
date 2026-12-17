@@ -208,7 +208,9 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
             digest = content_digest(text)
             unchanged = not force and previous_status == "ready" and document.content_hash == digest
             if not unchanged:
-                chunks = await asyncio.to_thread(chunk_text, text)
+                chunks = await asyncio.to_thread(
+                    chunk_text, text, strategy=get_settings().chunk_strategy
+                )
                 if not chunks:
                     raise CrawlFailure(status.EMPTY)
                 await enter("embed")

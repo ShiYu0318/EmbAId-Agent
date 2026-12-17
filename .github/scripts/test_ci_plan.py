@@ -11,6 +11,7 @@ class CIPlanTests(unittest.TestCase):
     def test_representative_change_routes(self):
         cases = {
             "README.md": set(),
+            "tools/embaid_mcp/server.py": {"api"},
             "apps/api/src/rag/rewrite.py": {"api", "api_image"},
             "apps/api/src/config.py": {"api", "api_image", "doctor"},
             "apps/api/uv.lock": {"api", "api_image", "doctor"},

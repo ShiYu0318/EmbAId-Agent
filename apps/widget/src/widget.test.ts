@@ -464,3 +464,105 @@ describe("appearance", () => {
     expect(root.querySelector(".resize-handle")).toBeNull();
   });
 });
+
+describe("WebMCP question drafts", () => {
+  type Tool = {
+    execute(input: { question: string }, options?: { signal: AbortSignal }): Promise<string>;
+  };
+
+  function install() {
+    const registerTool = vi.fn<(_tool: Tool, _options: { signal: AbortSignal }) => Promise<void>>()
+      .mockResolvedValue(undefined);
+    Object.defineProperty(document, "modelContext", { configurable: true, value: { registerTool } });
+    return registerTool;
+  }
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, "modelContext");
+  });
+
+  it("registers only on opt-in and stages an editable draft until the visitor submits", async () => {
+    const register = install();
+    await mount();
+    expect(register).not.toHaveBeenCalled();
+    const transport = vi.fn<Transport>(async () => undefined);
+    const { root } = await mount(transport, { mode: "floating", webMcp: true });
+    const [tool] = register.mock.calls[0]!;
+    expect(tool).toMatchObject({ name: "embaid_draft_question" });
+    const input = root.querySelector("textarea")!;
+    await tool.execute({ question: "課程如何加選？" });
+    expect(root.querySelector(".panel")?.getAttribute("data-open")).toBe("true");
+    expect(input.value).toBe("課程如何加選？");
+    expect(transport).not.toHaveBeenCalled();
+    input.value = "visitor edit";
+    await tool.execute({ question: "replacement" });
+    expect(input.value).toBe("visitor edit");
+    expect(transport).not.toHaveBeenCalled();
+    click(root, ".send");
+    expect(transport.mock.calls[0]?.[0]).toBe("visitor edit");
+  });
+
+  it("handles cancellation, invalid text, rerenders and cleanup without leaking drafts", async () => {
+    const register = install();
+    const { widget, root } = await mount(undefined, { webMcp: true });
+    const [tool, { signal }] = register.mock.calls[0]!;
+    const abort = new AbortController();
+    abort.abort();
+    await tool.execute({ question: "cancelled" }, { signal: abort.signal });
+    await tool.execute({ question: "  " });
+    await tool.execute({ question: "x".repeat(4001) });
+    expect(root.querySelector("textarea")!.value).toBe("");
+    widget.reset();
+    const input = root.querySelector("textarea")!;
+    input.value = " ";
+    expect(await tool.execute({ question: "replacement" })).not.toContain("replacement");
+    expect(input.value).toBe(" ");
+    input.value = "";
+    await tool.execute({ question: "new" });
+    expect(input.value).toBe("new");
+    expect(register).toHaveBeenCalledTimes(1);
+    widget.destroy();
+    expect(signal.aborted).toBe(true);
+    input.value = "";
+    await tool.execute({ question: "stale" });
+    expect(input.value).toBe("");
+  });
+
+  it("does not revive a widget destroyed while loading configuration", async () => {
+    const register = install();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false }));
+    const widget = new ChatWidget({
+      apiKey: "pub_test", projectId: "test", apiUrl: "https://example.test", webMcp: true,
+    });
+    const pending = widget.mount(document.body);
+    widget.destroy();
+    await pending;
+    expect(widget.element.isConnected).toBe(false);
+    expect(register).not.toHaveBeenCalled();
+  });
+
+  it("leaves the composer untouched during an active reply", async () => {
+    const register = install();
+    let complete!: () => void;
+    const { widget, root } = await mount(
+      () => new Promise<void>((resolve) => { complete = resolve; }),
+      { webMcp: true },
+    );
+    const pending = widget.ask("sent by the visitor");
+    const [tool] = register.mock.calls[0]!;
+    await tool.execute({ question: "another" });
+    expect(root.querySelector("textarea")!.value).toBe("");
+    complete();
+    await pending;
+  });
+
+  it("leaves normal chat available when unsupported or registration is rejected", async () => {
+    const unsupported = await mount(undefined, { webMcp: true });
+    expect(unsupported.root.querySelector("textarea")).toBeTruthy();
+    install().mockRejectedValueOnce(new Error("already registered"));
+    const transport = vi.fn<Transport>(async () => undefined);
+    const { widget } = await mount(transport, { webMcp: true });
+    await widget.ask("manual");
+    expect(transport.mock.calls[0]?.[0]).toBe("manual");
+  });
+});

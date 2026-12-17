@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
 
     database_url: str = "sqlite+aiosqlite:///./data/embaid.sqlite"
-    search_backend: Literal["sqlite_faiss", "postgres", "qdrant"] = "sqlite_faiss"
+    search_backend: Literal["sqlite_faiss", "sqlite_vec", "postgres", "qdrant"] = "sqlite_faiss"
     faiss_index_dir: str = "./data/indices"
     # SEARCH_BACKEND=qdrant (uv sync --extra qdrant); ":memory:" runs it in-process
     qdrant_url: str = "http://localhost:6333"
@@ -48,10 +48,13 @@ class Settings(BaseSettings):
     # silently drops the start of a longer prompt, which holds the answering rules and the
     # best-ranked passage; a grounded prompt with six passages needs about 3000-5000.
     ollama_num_ctx: int = Field(default=8192, ge=2048, le=131072)
+    ollama_reasoning: bool | None = None
+    ollama_temperature: float | None = Field(default=None, ge=0.0, le=2.0)
     # OpenAI-compatible services (see providers/registry.py)
     openrouter_api_key: str | None = None
     groq_api_key: str | None = None
     gemini_api_key: str | None = None
+    mistral_api_key: str | None = None
     deepseek_api_key: str | None = None
     openai_compatible_base_url: str | None = None
     openai_compatible_api_key: str | None = None
@@ -72,6 +75,10 @@ class Settings(BaseSettings):
         "groq",
         "gemini",
         "deepseek",
+        "mistral",
+        "azure_openai",
+        "bedrock",
+        "vertex",
         "openai_compatible",
     ] = "anthropic"
     default_chat_model: str = "claude-sonnet-5"
@@ -86,10 +93,11 @@ class Settings(BaseSettings):
     # is always kept so the confidence gate still decides. 0 keeps every passage.
     rerank_min_score: float = Field(default=0.0, ge=0.0, le=1.0)
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
-    # local: the cross-encoder above (needs the rerank extra); cohere / jina: hosted APIs
-    rerank_provider: Literal["local", "cohere", "jina"] = "local"
+    # local: the cross-encoder above (needs the rerank extra); cohere / jina / voyage: hosted APIs
+    rerank_provider: Literal["local", "cohere", "jina", "voyage"] = "local"
     rerank_api_model: str | None = None
     cohere_api_key: str | None = None
+    voyage_api_key: str | None = None
     jina_api_key: str | None = None
     retrieval_candidates: int = 30
     retrieval_top_k: int = 6
@@ -103,6 +111,8 @@ class Settings(BaseSettings):
     adaptive_retrieval_enabled: bool = False
     max_retrieval_rounds: int = 2
     contextual_embedding_enabled: bool = True
+    context_compression_enabled: bool = False
+    chunk_strategy: Literal["recursive", "adaptive"] = "recursive"
     # OCR for PDF pages without a text layer: a vision-capable chat model transcribes them.
     # Empty provider and model reuse the project's chat model. Needs the 'ocr' extra.
     ocr_enabled: bool = False
@@ -137,6 +147,27 @@ class Settings(BaseSettings):
     # targets. Enable only when the knowledge base lives on a trusted intranet.
     allow_private_network_targets: bool = False
     crawl_max_response_bytes: int = 5_000_000
+    crawl_content_selectors: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("crawl_content_selectors")
+    @classmethod
+    def _validate_selectors(cls, rules: dict[str, str]) -> dict[str, str]:
+        if not rules:
+            return {}
+        try:
+            from cssselect import SelectorError
+            from scrapling import Selector
+        except ImportError as exc:
+            raise ValueError("CRAWL_CONTENT_SELECTORS requires uv sync --extra scrapling") from exc
+        probe = Selector("<main>sample</main>")
+        for host, css in rules.items():
+            if not host.strip() or not css.strip() or "::" in css:
+                raise ValueError("Expected a hostname and an element selector")
+            try:
+                probe.css(css)
+            except (SelectorError, ValueError) as exc:
+                raise ValueError(f"Invalid content selector for {host}") from exc
+        return {host.strip().lower(): css for host, css in rules.items()}
 
     google_client_id: str | None = None
     google_client_secret: str | None = None

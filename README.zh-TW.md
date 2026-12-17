@@ -475,6 +475,17 @@ flowchart LR
 
 ---
 
+## 工具操作與評測
+
+[本機 MCP 服務](tools/embaid_mcp/README.md)可供代理查詢指定專案的文件、標籤與爬取狀態。
+寫入筆記或啟動爬取需要管理者啟用，並由使用者逐次確認。
+[WebMCP](apps/widget/WEBMCP.md) 讓支援的瀏覽器打開客服視窗並填寫草稿，送出前可編輯。
+
+[爬蟲比較](tools/crawler_comparison/README.md)記錄三套引擎在中央大學網頁重播的結果。
+[檢索評測](tools/retrieval_eval/README.md)涵蓋 BEIR、向量資料庫與混合排序。
+[中大雙語問答](tools/ncu_eval/README.md)另測來源、必要事實與拒答。
+更換嵌入模型或搜尋後端前，請先安排重建索引。
+
 ## 研發路線：Agentic 檢索
 
 目前的 Agent 走的是固定且有界的路徑。已上線的第一步是選用的查詢路由與自適應檢索：Agent 會略過閒聊的檢索，
@@ -773,6 +784,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `openrouter` | `OPENROUTER_API_KEY` | 可 | 否 | `anthropic/claude-sonnet-5`（一把金鑰就能用上百種模型） |
 | `groq` | `GROQ_API_KEY` | 可 | 否 | `llama-3.3-70b-versatile`（速度很快） |
 | `gemini` | `GEMINI_API_KEY` | 可 | 可 | `gemini-3.8-flash`、`gemini-embedding-001` |
+| `mistral` | `MISTRAL_API_KEY` | 可 | 否 | `mistral-small-latest` |
 | `deepseek` | `DEEPSEEK_API_KEY` | 可 | 否 | `deepseek-flash` |
 | `openai_compatible` | `OPENAI_COMPATIBLE_BASE_URL`，`OPENAI_COMPATIBLE_API_KEY` 可不填 | 可 | 可 | 你的伺服器上的模型：vLLM、LM Studio、Together、Mistral、API 閘道 |
 
@@ -797,7 +809,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | 設定 | 預設值 | 作用 |
 | --- | --- | --- |
 | `DATABASE_URL` | `apps/api/data` 裡的 SQLite 檔 | 改成 `postgresql+asyncpg://…` 就會使用 Postgres。 |
-| `SEARCH_BACKEND` | `sqlite_faiss` | `postgres` 會在同一個資料庫裡使用 pgvector 加全文檢索。`qdrant` 把向量和關鍵字搜尋都放在 [Qdrant](https://qdrant.tech)（需要 `uv sync --extra qdrant`）。 |
+| `SEARCH_BACKEND` | `sqlite_faiss` | `sqlite_vec` 使用單檔交易式索引（`uv sync --extra sqlite-vec`）。`postgres` 會在同一個資料庫裡使用 pgvector 加全文檢索。`qdrant` 把向量和關鍵字搜尋都放在 [Qdrant](https://qdrant.tech)（需要 `uv sync --extra qdrant`）。 |
 | `QDRANT_URL`、`QDRANT_API_KEY`、`QDRANT_COLLECTION_PREFIX` | `http://localhost:6333` | 搭配 `SEARCH_BACKEND=qdrant` 使用。可以用 `docker run -p 6333:6333 qdrant/qdrant` 啟動伺服器、使用 Qdrant Cloud，或設成 `:memory:` 直接在 API 程序裡執行。Collection 會依第一次寫入的向量長度建立，向量維度不同的專案要用不同的前綴。 |
 | `QUEUE_ENABLED` | `false` | `true` 會把匯入工作送到 Redis，交給獨立的 worker 處理（`uv run arq src.tasks.worker.WorkerSettings`）。Redis 連不上時，API 會改成自己執行。 |
 | `REDIS_URL` | `redis://localhost:6379` | 開啟佇列時使用。 |
@@ -826,8 +838,12 @@ API 與 worker 啟動時會自動套用資料庫 schema migration（Alembic，�
 | `RERANK_ENABLED` | Cross-encoder 重排序。需要 `rerank` 選用功能，沒有安裝時會略過。 |
 | `RERANK_MODEL` | 重排序使用的 Cross-encoder（預設為多語模型）。 |
 | `RERANK_MIN_SCORE` | `0` 保留所有檢索到的段落。大於 `0` 時，重排序分數低於它的段落不會放進提示與引用，所以只用到一頁的答案只會引用那一頁，而不是整個 top-k。分數最高的段落一定保留，信心門檻仍照常決定要不要回答。沒有重排序時不起作用。 |
-| `RERANK_PROVIDER` | `local`（上面的 Cross-encoder），或用 `cohere`／`jina` 的託管重排序 API，搭配 `COHERE_API_KEY`／`JINA_API_KEY`。託管版不用額外安裝，但每次提問的候選段落都會送到該服務。 |
-| `RERANK_API_MODEL` | 託管重排序使用的模型，預設為 `rerank-v3.5`（Cohere）或 `jina-reranker-v2-base-multilingual`（Jina）。 |
+| `RERANK_PROVIDER` | `local`（上面的 Cross-encoder），或用 `cohere`／`jina`／`voyage` 的託管重排序 API，搭配 `COHERE_API_KEY`／`JINA_API_KEY`／`VOYAGE_API_KEY`。託管版不用額外安裝，但每次提問的候選段落都會送到該服務。 |
+| `RERANK_API_MODEL` | 託管重排序使用的模型，預設為 `rerank-v3.5`（Cohere）或 `jina-reranker-v2-base-multilingual`（Jina）或 `rerank-2.5-lite`（Voyage）。 |
+| `OLLAMA_REASONING`、`OLLAMA_TEMPERATURE` | 省略時保留模型預設。請先確認模型支援推理開關。 |
+| `CRAWL_CONTENT_SELECTORS` | 主機名稱對應正文 CSS 選取器的 JSON，需安裝 `scrapling` extra。 |
+| `CHUNK_STRATEGY` | 預設 `recursive`。選用 `adaptive` 會保留 Markdown 章節標題。 |
+| `CONTEXT_COMPRESSION_ENABLED` | 在提示中引用重複的來源資訊。預設關閉。 |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | 建立索引時由 LLM 為每段寫一句定位說明。檢索更準，但每段都要呼叫一次模型。 |
 | `OCR_ENABLED` | 用能讀圖的聊天模型辨識沒有文字層的 PDF 頁面（掃描檔），每頁呼叫一次模型。預設關閉，需要 `ocr` extra。關閉時，整份都是掃描頁的 PDF 會失敗並說明原因。 |
 | `OCR_PROVIDER`、`OCR_MODEL` | OCR 使用的聊天供應商與模型，留空就沿用專案的聊天模型。模型必須能讀圖，掃描頁會傳給該供應商。 |

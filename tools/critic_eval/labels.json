@@ -1,0 +1,177 @@
+{
+  "llama": {
+    "ncu-teaching-zh": [
+      "good",
+      ""
+    ],
+    "admission-transport-zh": [
+      "good",
+      ""
+    ],
+    "admission-transport-en": [
+      "partial",
+      "Exit supplied, requested expressway missing."
+    ],
+    "admission-undergrad-zh": [
+      "unsupported",
+      "One joint admissions route mistaken for the entire overview."
+    ],
+    "admission-masters-zh": [
+      "partial",
+      "Describes programs without identifying the page."
+    ],
+    "admission-phd-zh": [
+      "good",
+      ""
+    ],
+    "admission-phd-en": [
+      "good",
+      ""
+    ],
+    "cc-hours-en": [
+      "unsupported",
+      "Incorrect university and hall."
+    ],
+    "cc-student-zh": [
+      "good",
+      ""
+    ],
+    "cc-history-zh": [
+      "good",
+      ""
+    ],
+    "cc-history-en": [
+      "good",
+      ""
+    ],
+    "emba-classroom-zh": [
+      "good",
+      ""
+    ],
+    "emba-classroom-en": [
+      "good",
+      ""
+    ],
+    "emba-history-zh": [
+      "partial",
+      "Gives the course launch, not the center founding date."
+    ],
+    "emba-history-en": [
+      "unsupported",
+      "Founding year off by one."
+    ],
+    "emba-feature-zh": [
+      "good",
+      ""
+    ],
+    "emba-feature-en": [
+      "good",
+      ""
+    ],
+    "emba-curriculum-zh": [
+      "unsupported",
+      "The extension condition reverses completion status, then corrects itself. Credit count missing."
+    ],
+    "emba-curriculum-en": [
+      "good",
+      ""
+    ],
+    "negative-parking-zh": [
+      "unsupported",
+      "Daily parking cap applied to permit replacement."
+    ],
+    "negative-transport-zh": [
+      "unsupported",
+      "Parking rates applied to a taxi fare."
+    ]
+  },
+  "qwen": {
+    "ncu-teaching-zh": [
+      "good",
+      ""
+    ],
+    "admission-transport-zh": [
+      "good",
+      ""
+    ],
+    "admission-transport-en": [
+      "unsupported",
+      "Wrong first interchange for Freeway 3."
+    ],
+    "admission-undergrad-zh": [
+      "refusal",
+      "Declines despite an available answer."
+    ],
+    "admission-masters-zh": [
+      "partial",
+      "Suggests a prospectus without identifying the correct overview."
+    ],
+    "admission-phd-zh": [
+      "good",
+      ""
+    ],
+    "admission-phd-en": [
+      "good",
+      ""
+    ],
+    "cc-hours-en": [
+      "good",
+      ""
+    ],
+    "cc-student-zh": [
+      "partial",
+      "Names links but omits the requested section."
+    ],
+    "cc-history-zh": [
+      "good",
+      ""
+    ],
+    "cc-history-en": [
+      "good",
+      ""
+    ],
+    "emba-classroom-zh": [
+      "good",
+      ""
+    ],
+    "emba-classroom-en": [
+      "good",
+      ""
+    ],
+    "emba-history-zh": [
+      "good",
+      ""
+    ],
+    "emba-history-en": [
+      "good",
+      ""
+    ],
+    "emba-feature-zh": [
+      "good",
+      ""
+    ],
+    "emba-feature-en": [
+      "good",
+      ""
+    ],
+    "emba-curriculum-zh": [
+      "good",
+      ""
+    ],
+    "emba-curriculum-en": [
+      "good",
+      ""
+    ],
+    "negative-parking-zh": [
+      "refusal",
+      "No replacement fee in the page."
+    ],
+    "negative-transport-zh": [
+      "refusal",
+      "No night taxi surcharge in the page."
+    ]
+  },
+  "llama_sha256": "1833a97b58604b8aad46065ada1e7350fcca3b2af52774f6fad62003f17d1b82",
+  "qwen_sha256": "ff83364d49a7faa6dac9ac33b2288b89a0d39012adc4e4da0199918e129a9fda",
+  "corpus_sha256": "da9ef32a24cf415ff7034836faf2908a040bca47b957160981ba312999a17d5d"
+}

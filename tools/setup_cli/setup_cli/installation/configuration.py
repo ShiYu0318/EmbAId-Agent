@@ -53,6 +53,10 @@ _CHAT_PROVIDERS = frozenset(
         "groq",
         "gemini",
         "deepseek",
+        "mistral",
+        "azure_openai",
+        "bedrock",
+        "vertex",
         "openai_compatible",
     }
 )

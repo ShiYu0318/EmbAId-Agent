@@ -19,6 +19,7 @@ export const CHAT_PROVIDER_OPTIONS: ProviderOption<ChatProvider>[] = [
   { id: "openrouter", label: "OpenRouter", example: "anthropic/claude-sonnet-5" },
   { id: "groq", label: "Groq", example: "llama-3.3-70b-versatile" },
   { id: "gemini", label: "Google Gemini", example: "gemini-3.8-flash" },
+  { id: "mistral", label: "Mistral AI", example: "mistral-small-latest" },
   { id: "deepseek", label: "DeepSeek", example: "deepseek-flash" },
   { id: "openai_compatible", label: null, example: "my-model" },
   { id: "azure_openai", label: "Azure OpenAI", example: "your-deployment-name" },

@@ -1,0 +1,74 @@
+{
+  "survey-credits": {
+    "zh": "2022 年 Cheers 調查在北部排名第二的中央大學班別，畢業要修幾學分？",
+    "en": "How many credits are required for the NCU program ranked second in northern Taiwan in the 2022 Cheers survey?",
+    "answer": "EMBA，36 學分",
+    "evidence": {"emba-feature":["Cheers","北部地區第2名"],"emba-curriculum":["應修學分：36學分"]}
+  },
+  "room-degree": {
+    "zh": "主要在管理二館二樓、有三間研究討論室的班別，論文口試通過並修完規定後拿什麼學位？",
+    "en": "Which degree does the program with three discussion rooms on Management Building II's second floor award after all coursework and the oral defense?",
+    "answer": "EMBA，管理學碩士",
+    "evidence": {"emba-classroom":["管理二館二樓","三間EMBA研究討論室"],"emba-curriculum":["本校授予「管理學碩士」學位"]}
+  },
+  "founder-floor": {
+    "zh": "民國八十四年二月成立的管理學術研究中心後來開辦的高階主管企管碩士班，研究討論室在哪一棟哪一層？",
+    "en": "Where are the discussion rooms for the executive degree program launched by the management research center founded in February 1995?",
+    "answer": "EMBA，管理二館二樓",
+    "evidence": {"emba-history":["民國八十四年二月","開辦「高階主管企管碩士班」"],"emba-classroom":["管理二館二樓","三間EMBA研究討論室"]}
+  },
+  "student-help": {
+    "zh": "新生啟用帳號的入口在哪個服務專區？該單位的人工服務櫃台平日幾點關門？",
+    "en": "Which section offers new student account activation and when does that unit's service desk close on weekdays?",
+    "answer": "電算中心學生專區，17:00",
+    "evidence": {"cc-student":["學生專區","新生帳號啟動介面"],"cc-hours":["ServiceDesk服務櫃台","週一至週五08:00-17:00"]}
+  },
+  "ibm-building": {
+    "zh": "早年租用 IBM 370/125 的校內中心叫什麼？它的服務櫃台現在位於哪一棟？",
+    "en": "Which university center once rented an IBM 370/125, and in which building is its service desk located?",
+    "answer": "電子計算機中心，志希館",
+    "evidence": {"cc-history":["電子計算機中心設立","租用IBM370/125"],"cc-hours":["志希館1F"]}
+  },
+  "visitor-lab": {
+    "zh": "電算中心訪客專區有列出哪個終端機空間？那個空間在學期中平日開放到幾點？",
+    "en": "Which terminal facility does the computing center visitor page list and how late does it stay open on term-time weekdays?",
+    "answer": "終端機室，22:00",
+    "evidence": {"cc-visitor":["訪客專區","終端機室使用"],"cc-hours":["學期間:週一至週五08:00-22:00"]}
+  },
+  "green-programs": {
+    "zh": "TIGP 所在招生總覽也列出哪個綠能研究學院？教學單位名錄中該學院的三項學位學程為何？",
+    "en": "Which green energy college appears on the admissions overview that lists TIGP and which three programs does the teaching directory list for it?",
+    "answer": "永續與綠能科技研究學院，永續領導力、永續去碳科技、永續綠能科技",
+    "evidence": {"admission-phd":["TIGP","永續與綠能科技研究學院"],"ncu-teaching":["永續領導力碩/博士學位學程","永續去碳科技碩/博士學位學程","永續綠能科技碩/博士學位學程"]}
+  },
+  "part-time-college": {
+    "zh": "同時列出在職與產業專班的招生頁提到哪個綠能學院？教學名錄中該院的領導力學程有哪些學位層級？",
+    "en": "What green energy college is named on the admissions page with industry and part-time tracks, and what degrees does its leadership program offer?",
+    "answer": "永續與綠能科技研究學院，碩士與博士",
+    "evidence": {"admission-masters":["產業碩士專班","碩士在職專班","永續與綠能科技研究學院"],"ncu-teaching":["永續領導力碩/博士學位學程"]}
+  },
+  "compare-origin": {
+    "zh": "電算中心與管理學術研究中心哪個設立得較早？兩者成立的民國年份相差多少？",
+    "en": "Which was established earlier, the computing center or the management research center, and how far apart are their founding years?",
+    "answer": "電算中心，民國64年與84年相差20年",
+    "evidence": {"cc-history":["設立於民國六十四年"],"emba-history":["成立於民國八十四年二月"]}
+  },
+  "compare-admission": {
+    "zh": "116 學年度碩士班甄試與博士班甄試第二梯次錄取名單，是否同一天公告？各是哪天？",
+    "en": "Were the second-round master's and doctoral screening results for academic year 116 posted on the same day? Give both dates.",
+    "answer": "是，皆為2026-11-20",
+    "evidence": {"admission-phd":["2026-11-20【博士班】116學年度博士班甄試入學第二梯次錄取名單"],"admission-masters":["2026-11-20【碩士班】116學年度碩士班甄試入學第二梯次錄取名單"]}
+  },
+  "compare-application": {
+    "zh": "116 學年度學士班特殊選才與碩士班考試入學的招生簡章是否同一天公告？兩則日期各為何？",
+    "en": "Do the 116 academic year undergraduate special selection and master's entrance exam prospectuses have the same publication date? Give both dates.",
+    "answer": "是，皆為2026-09-09",
+    "evidence": {"admission-undergrad":["2026-09-09【學士班】116學年度學士班特殊選才入學招生簡章"],"admission-masters":["2026-09-09【碩士班】116學年度碩士班考試入學招生簡章"]}
+  },
+  "compare-offices": {
+    "zh": "去電算中心服務櫃台與去 EMBA 研究討論室，要去同一棟嗎？各在幾樓？",
+    "en": "Are the computing help desk and EMBA discussion rooms in the same building? Give the location and floor for each.",
+    "answer": "否，志希館1樓及管理二館2樓",
+    "evidence": {"cc-hours":["志希館1F"],"emba-classroom":["管理二館二樓","三間EMBA研究討論室"]}
+  }
+}

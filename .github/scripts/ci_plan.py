@@ -68,6 +68,8 @@ def checks_for_path(path):
         return set()
     if path.startswith("tools/setup_cli/"):
         return {"doctor"}
+    if path.startswith("tools/embaid_mcp/"):
+        return {"api"}
     if path.startswith("apps/api/"):
         checks = {"api", "api_image"}
         if path in API_DOCTOR_INPUTS:

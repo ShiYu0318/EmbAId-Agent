@@ -12,6 +12,10 @@ def get_search_backend() -> SearchBackend:
             from .postgres import PostgresBackend
 
             _backend = PostgresBackend()
+        elif backend == "sqlite_vec":
+            from .sqlite_vec import SqliteVecBackend
+
+            _backend = SqliteVecBackend()
         elif backend == "qdrant":
             try:
                 from .qdrant import QdrantBackend

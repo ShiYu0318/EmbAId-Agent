@@ -195,3 +195,14 @@ def test_ollama_chat_models_ask_for_a_context_window_that_fits_the_prompt(
     assert build_chat_model("ollama", "llama3").num_ctx == 8192
     settings.ollama_num_ctx = 16384
     assert build_chat_model("ollama", "llama3").num_ctx == 16384
+
+
+def test_ollama_generation_controls_preserve_model_defaults(settings: Settings) -> None:
+    model = build_chat_model("ollama", "llama3")
+    assert model.reasoning is None
+    assert model.temperature is None
+    settings.ollama_reasoning = False
+    settings.ollama_temperature = 0.0
+    model = build_chat_model("ollama", "qwen3.5:4b")
+    assert model.reasoning is False
+    assert model.temperature == 0.0

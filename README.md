@@ -602,6 +602,17 @@ vectors, so a crawl can be cleanly undone in one action.
 
 ---
 
+## Tools and evaluation
+
+The [local MCP server](tools/embaid_mcp/README.md) exposes project documents, tags and crawl progress.
+Note uploads and new crawls require operator opt-in and individual user approval.
+[WebMCP](apps/widget/WEBMCP.md) lets a supported browser open a chat and stage an editable draft.
+
+See the [crawler replay](tools/crawler_comparison/README.md) for the three-engine comparison,
+[retrieval ablations](tools/retrieval_eval/README.md) for BEIR and vector backends, and
+[bilingual NCU evaluation](tools/ncu_eval/README.md) for source, fact and refusal checks.
+Plan a reindex when changing embedding models or search backends.
+
 ## Roadmap: agentic retrieval
 
 The current agent follows a fixed, bounded path. The first step has shipped as optional query
@@ -930,6 +941,7 @@ Many services speak the OpenAI API at their own address. Set the key, then use t
 | `openrouter` | `OPENROUTER_API_KEY` | yes | no | `anthropic/claude-sonnet-5` (hundreds of models behind one key) |
 | `groq` | `GROQ_API_KEY` | yes | no | `llama-3.3-70b-versatile` (very fast) |
 | `gemini` | `GEMINI_API_KEY` | yes | yes | `gemini-3.8-flash`, `gemini-embedding-001` |
+| `mistral` | `MISTRAL_API_KEY` | yes | no | `mistral-small-latest` |
 | `deepseek` | `DEEPSEEK_API_KEY` | yes | no | `deepseek-flash` |
 | `openai_compatible` | `OPENAI_COMPATIBLE_BASE_URL`, optional `OPENAI_COMPATIBLE_API_KEY` | yes | yes | whatever your server runs: vLLM, LM Studio, Together, Mistral, a gateway |
 
@@ -956,7 +968,7 @@ the new size when the API restarts.
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `DATABASE_URL` | SQLite file in `apps/api/data` | Use `postgresql+asyncpg://…` for Postgres. |
-| `SEARCH_BACKEND` | `sqlite_faiss` | `postgres` uses pgvector plus full-text search in the same database. `qdrant` keeps vectors and keyword search in [Qdrant](https://qdrant.tech) (`uv sync --extra qdrant`). |
+| `SEARCH_BACKEND` | `sqlite_faiss` | `sqlite_vec` stores vectors and FTS in a single file with transactional updates (`uv sync --extra sqlite-vec`). `postgres` uses pgvector plus full-text search in the same database. `qdrant` keeps vectors and keyword search in [Qdrant](https://qdrant.tech) (`uv sync --extra qdrant`). |
 | `QDRANT_URL`, `QDRANT_API_KEY`, `QDRANT_COLLECTION_PREFIX` | `http://localhost:6333` | Used with `SEARCH_BACKEND=qdrant`. Start a server with `docker run -p 6333:6333 qdrant/qdrant`, use Qdrant Cloud, or set `:memory:` to run it in-process. Collections are sized from the first vectors written, so mixed embedding sizes need separate prefixes. |
 | `QUEUE_ENABLED` | `false` | `true` sends ingestion to Redis for a separate worker (`uv run arq src.tasks.worker.WorkerSettings`). If Redis is unreachable the API falls back to running jobs itself. |
 | `REDIS_URL` | `redis://localhost:6379` | Used when the queue is on. |
@@ -986,8 +998,12 @@ values live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `RERANK_ENABLED` | Cross-encoder reranking. Requires the `rerank` extra; skipped without it. |
 | `RERANK_MODEL` | Cross-encoder used for reranking (multilingual by default). |
 | `RERANK_MIN_SCORE` | `0` keeps every retrieved passage. Above `0`, reranked passages scoring below it are left out of the prompt and the citations, so an answer drawn from one page cites that page instead of the whole top-k. The best passage is always kept, so the confidence gate still decides whether to answer. Has no effect without reranking. |
-| `RERANK_PROVIDER` | `local` (the cross-encoder above), or `cohere` / `jina` for their hosted rerank APIs with `COHERE_API_KEY` / `JINA_API_KEY`. Hosted reranking needs no extra install, but sends each question's candidate passages to that service. |
-| `RERANK_API_MODEL` | Model for the hosted reranker; defaults to `rerank-v3.5` (Cohere) or `jina-reranker-v2-base-multilingual` (Jina). |
+| `RERANK_PROVIDER` | `local` (the cross-encoder above), or `cohere` / `jina` / `voyage` for their hosted rerank APIs with `COHERE_API_KEY` / `JINA_API_KEY` / `VOYAGE_API_KEY`. Hosted reranking needs no extra install, but sends each question's candidate passages to that service. |
+| `RERANK_API_MODEL` | Model for the hosted reranker; defaults to `rerank-v3.5` (Cohere) or `jina-reranker-v2-base-multilingual` (Jina), or `rerank-2.5-lite` (Voyage). |
+| `OLLAMA_REASONING`, `OLLAMA_TEMPERATURE` | Omit for model defaults. Check model support before toggling reasoning. |
+| `CRAWL_CONTENT_SELECTORS` | JSON mapping exact hosts to content CSS selectors. Requires the `scrapling` extra. |
+| `CHUNK_STRATEGY` | Defaults to `recursive`. Use `adaptive` to preserve Markdown headings. |
+| `CONTEXT_COMPRESSION_ENABLED` | Reuse repeated source metadata in prompts. Off by default. |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | LLM-written locating sentence per chunk at index time: better retrieval, one model call per chunk. |
 | `OCR_ENABLED` | Transcribe PDF pages without a text layer (scanned PDFs) with a vision-capable chat model, one model call per page. Off by default; needs the `ocr` extra. When off, a fully scanned PDF fails with an explanation. |
 | `OCR_PROVIDER`, `OCR_MODEL` | Chat provider and model used for OCR; empty reuses the project's chat model. The model must accept images. Scanned pages are sent to that provider. |

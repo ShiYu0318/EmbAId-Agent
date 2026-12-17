@@ -5,6 +5,7 @@ export type ChatProvider =
   | "openrouter"
   | "groq"
   | "gemini"
+  | "mistral"
   | "deepseek"
   | "openai_compatible"
   | "azure_openai"

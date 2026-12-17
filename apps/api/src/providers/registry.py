@@ -32,6 +32,7 @@ COMPATIBLE_PROVIDERS: dict[str, CompatibleProvider] = {
     "gemini": CompatibleProvider(
         "https://generativelanguage.googleapis.com/v1beta/openai/", "gemini_api_key", True
     ),
+    "mistral": CompatibleProvider("https://api.mistral.ai/v1", "mistral_api_key", False),
     "deepseek": CompatibleProvider("https://api.deepseek.com", "deepseek_api_key", False),
     # Anything else with an OpenAI-style API: vLLM, LM Studio, Together, Mistral, a gateway...
     "openai_compatible": CompatibleProvider(
@@ -149,7 +150,11 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
         from langchain_ollama import ChatOllama
 
         return ChatOllama(
-            model=model, base_url=settings.ollama_base_url, num_ctx=settings.ollama_num_ctx
+            model=model,
+            base_url=settings.ollama_base_url,
+            num_ctx=settings.ollama_num_ctx,
+            reasoning=settings.ollama_reasoning,
+            temperature=settings.ollama_temperature,
         )
 
     if provider in COMPATIBLE_PROVIDERS:
