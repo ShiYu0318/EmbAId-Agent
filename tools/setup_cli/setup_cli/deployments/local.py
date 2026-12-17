@@ -164,7 +164,7 @@ def _tool(
         if executable
         else command
     )
-    options = {"timeout": 10 if os.name == "nt" else 3}
+    options = {"timeout": 6 if os.name == "nt" else 3}
     if cwd is not None:
         options["cwd"] = cwd
     if environment is not None:
@@ -867,7 +867,7 @@ def _frontend_dependencies(
         ]
     )
     command = [str(node_path) if node_path else "node", "-e", script, payload]
-    options = {"timeout": 15 if os.name == "nt" else 5, "cwd": root}
+    options = {"timeout": 10 if os.name == "nt" else 5, "cwd": root}
     if environment is not None:
         options["env"] = environment
     result = run_command(command, **options)
