@@ -11,10 +11,12 @@ const state = vi.hoisted(() => ({
   tested: false,
   live: false,
   reload: vi.fn(),
+  refresh: vi.fn(),
 }));
 
 vi.mock("next/navigation", () => ({ usePathname: () => state.pathname }));
 vi.mock("@/lib/launch", () => ({
+  refreshLaunchStatus: state.refresh,
   useLaunchStatus: () => ({
     data: {
       hasDocuments: state.hasDocuments,
@@ -100,6 +102,7 @@ describe("OnboardingBar", () => {
     rerender(bar());
     await flushFrame();
     expect(screen.getByText("第 1 / 3 步完成")).toBeInTheDocument();
+    expect(state.refresh).toHaveBeenCalledWith("proj_test");
     state.reload.mockClear();
     await act(async () => {
       vi.advanceTimersByTime(8000);

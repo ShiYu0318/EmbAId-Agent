@@ -8,7 +8,7 @@ import { IconArrowRight, IconCheck, IconX } from "@/components/icons";
 import { StepCelebration, type Celebration } from "@/components/step-celebration";
 import { usePoll } from "@/lib/hooks";
 import { useI18n, type TranslateFn } from "@/lib/i18n";
-import { useLaunchStatus, type LaunchStatus } from "@/lib/launch";
+import { refreshLaunchStatus, useLaunchStatus, type LaunchStatus } from "@/lib/launch";
 import { SETUP_STEPS, setupHref, stepDone, type SetupStep } from "@/lib/setup";
 
 interface LaunchStep {
@@ -69,13 +69,15 @@ export function OnboardingBar({ projectId }: { projectId: string }) {
     if (!before) return;
     const finished = steps.filter((step) => step.done && !before.has(step.n));
     if (!finished.length) return;
+    // The setup page keeps its own copy of this status; bring it level with the moment.
+    refreshLaunchStatus(projectId);
     const latest = finished[finished.length - 1];
     const next = steps.find((step) => !step.done);
     const frame = window.requestAnimationFrame(() =>
       setCelebration({ id: Date.now(), step: latest.n, total: steps.length, title: latest.title, next: next?.title ?? null }),
     );
     return () => window.cancelAnimationFrame(frame);
-  }, [steps]);
+  }, [steps, projectId]);
 
   const clearCelebration = useCallback(() => setCelebration(null), []);
   const moment = <StepCelebration celebration={celebration} onDone={clearCelebration} />;

@@ -15,9 +15,10 @@ import { useAuth } from "@/lib/auth/context";
 import { errorMessage, useAsyncData, useCopy } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { refreshLaunchStatus, type LaunchStatus } from "@/lib/launch";
-import { UPLOAD_ACCEPT, activeCrawl, buildSnippet, crawlOrigin, normalizeSiteUrl, setupHref, siteOrigin, templateInUse, withTemplate } from "@/lib/setup";
+import { UPLOAD_ACCEPT, activeCrawl, buildSnippet, failedImport, crawlOrigin, normalizeSiteUrl, setupHref, siteOrigin, templateInUse, withTemplate } from "@/lib/setup";
 import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 import { ColorField } from "../widget/appearance-fields";
+import { formatSourceError } from "../knowledge/crawl-error-messages";
 import { CrawlProgress, DEFAULT_CRAWL_PAGES } from "../knowledge/crawl-progress";
 import { useSetupKey } from "./use-setup-key";
 import styles from "./setup.module.css";
@@ -51,11 +52,14 @@ export function SourceStep({
   sources: Source[];
   onChanged: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { api } = useAuth();
   const router = useRouter();
   const fileInput = useRef<HTMLInputElement>(null);
-  const [url, setUrl] = useState("");
+  const failed = failedImport(sources, status.hasDocuments);
+  const failedUrl = typeof failed?.config.url === "string" ? failed.config.url : "";
+  // A blocked address comes back ready to edit, so trying another page is one change away.
+  const [url, setUrl] = useState(failedUrl);
   const [busy, setBusy] = useState<"crawl" | "upload" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const origin = siteOrigin(url);
@@ -113,6 +117,15 @@ export function SourceStep({
               <IconArrowRight size={14} />
             </Link>
           </div>
+        ) : null}
+
+        {failed ? (
+          <InlineError>
+            <b>{t("setup.importFailed", { url: failedUrl })}</b>
+            {failed.last_error ? ` ${formatSourceError(failed.last_error, locale)}` : ""}
+            <br />
+            {t("setup.importFailedHint")}
+          </InlineError>
         ) : null}
 
         <form
@@ -288,7 +301,14 @@ export function TryStep({ projectId, status, sources }: { projectId: string; sta
         <CardHeader title={t("setup.previewTitle")} subtitle={t("setup.previewSubtitle")} />
         <CardBody>
           <CrawlStatus sources={sources} />
-          {!status.indexed ? <InlineNotice>{t("setup.indexingNote")}</InlineNotice> : null}
+          {status.hasDocuments || activeCrawl(sources) ? (
+            !status.indexed ? <InlineNotice>{t("setup.indexingNote")}</InlineNotice> : null
+          ) : (
+            <InlineNotice>
+              {t(failedImport(sources, false) ? "setup.importFailedShort" : "setup.noContentYet")}{" "}
+              <Link href={setupHref(1)} className="text-link">{t("setup.backToSource")}</Link>
+            </InlineNotice>
+          )}
           <div className={styles.preview} ref={preview} aria-busy={!key} />
         </CardBody>
       </Card>
