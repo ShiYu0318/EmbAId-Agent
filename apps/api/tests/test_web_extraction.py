@@ -97,3 +97,29 @@ def test_selector_configuration(monkeypatch):
     monkeypatch.setenv("CRAWL_CONTENT_SELECTORS", '{"Example.org":"["}')
     with pytest.raises(ValueError, match="Invalid content selector"):
         Settings()
+
+
+def test_structured_extraction_feeds_headings_and_table_rows_to_chunking(monkeypatch):
+    pytest.importorskip("scrapling")
+    pytest.importorskip("markdownify")
+    from src.ingestion.chunking import chunk_text
+
+    monkeypatch.setattr(web.get_settings(), "crawl_structured_content", True)
+    html = """
+    <nav><a href="/next">導覽</a></nav>
+    <main><h2>申請指南</h2><ul><li>物理學系</li><li>中國文學系</li></ul>
+    <table><tr><th>系所</th><th>截止日</th></tr>
+    <tr><td>物理學系</td><td>12 月 31 日</td></tr></table>
+    <a href="/form">申請表</a><p hidden>隱藏資料</p></main>
+    <footer><p>電話 03-4227151</p></footer>
+    """
+    page = web.extract_readable(html, HOME)
+    assert page.links == [HOME + "/next", HOME + "/form"]
+    assert "## 申請指南" in page.text
+    assert "* 物理學系" in page.text
+    assert "| 系所 | 截止日 |" in page.text
+    assert "| 物理學系 | 12 月 31 日 |" in page.text
+    assert "電話 03-4227151" in page.text
+    assert "/form" not in page.text
+    assert "隱藏資料" not in page.text
+    assert chunk_text(page.text, 80, 5)[0].startswith("## 申請指南")

@@ -842,6 +842,7 @@ API 與 worker 啟動時會自動套用資料庫 schema migration（Alembic，�
 | `RERANK_API_MODEL` | 託管重排序使用的模型，預設為 `rerank-v3.5`（Cohere）或 `jina-reranker-v2-base-multilingual`（Jina）或 `rerank-2.5-lite`（Voyage）。 |
 | `OLLAMA_REASONING`、`OLLAMA_TEMPERATURE` | `qwen3.5:4b` 預設關閉推理、溫度設為 0。其他 Ollama 模型在省略這兩項時採用模型自己的設定。 |
 | `CRAWL_CONTENT_SELECTORS` | 主機名稱對應正文 CSS 選取器的 JSON，需安裝 `scrapling` extra。 |
+| `CRAWL_STRUCTURED_CONTENT` | 用 Scrapling 擷取網頁正文並保留 Markdown 標題、列表與表格。API 和 worker 需先安裝 `uv sync --extra scrapling`，再為網站建立新索引。預設關閉。 |
 | `CHUNK_STRATEGY` | 預設 `auto`。辨識到 Markdown 標題時按章節切塊，純文字則遞迴切塊。兩種策略也可手動指定。 |
 | `CONTEXT_COMPRESSION_ENABLED` | 在提示中引用重複的來源資訊。預設開啟。 |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | 建立索引時由 LLM 為每段寫一句定位說明。檢索更準，但每段都要呼叫一次模型。 |

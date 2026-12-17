@@ -601,7 +601,14 @@ def _campus_page(title: str, body: str) -> str:
     return f"<html><title>{title}</title><main>{_SITE_MENU}{body}</main></html>"
 
 
-async def test_crawl_drops_the_menu_every_page_repeats_but_keeps_one_page_lists() -> None:
+@pytest.mark.parametrize("structured", [False, True])
+async def test_crawl_drops_the_menu_every_page_repeats_but_keeps_one_page_lists(
+    monkeypatch: pytest.MonkeyPatch, structured: bool
+) -> None:
+    if structured:
+        pytest.importorskip("scrapling")
+        pytest.importorskip("markdownify")
+    monkeypatch.setattr(web.get_settings(), "crawl_structured_content", structured)
     departments = (
         '<div class="module module-menu"><ul class="cgmenu">'
         '<li><a href="/chinese">中國文學系</a></li><li><a href="/physics">物理學系</a></li>'
@@ -628,6 +635,8 @@ async def test_crawl_drops_the_menu_every_page_repeats_but_keeps_one_page_lists(
         assert "聯絡我們" not in text
     assert "中國文學系" in by_title["教學"]
     assert "物理學系" in by_title["教學"]
+    if structured:
+        assert "## 教學單位" in by_title["教學"]
     assert "創校於 1915 年" in by_title["認識中大"]
     # The pages' raw HTML is only needed while the crawl runs.
     assert all(not page.html for page in pages)

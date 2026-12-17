@@ -65,6 +65,7 @@ sqlite-vec = [
 ]
 scrapling = [
     "scrapling>=0.5.4,<0.6",
+    "markdownify>=1.2.4,<2",
 ]
 
 [build-system]

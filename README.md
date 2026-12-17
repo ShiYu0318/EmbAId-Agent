@@ -1002,6 +1002,7 @@ values live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `RERANK_API_MODEL` | Model for the hosted reranker; defaults to `rerank-v3.5` (Cohere) or `jina-reranker-v2-base-multilingual` (Jina), or `rerank-2.5-lite` (Voyage). |
 | `OLLAMA_REASONING`, `OLLAMA_TEMPERATURE` | For `qwen3.5:4b`, defaults are reasoning off and temperature 0. Other Ollama models use their own settings when these variables are omitted. |
 | `CRAWL_CONTENT_SELECTORS` | JSON mapping exact hosts to content CSS selectors. Requires the `scrapling` extra. |
+| `CRAWL_STRUCTURED_CONTENT` | Enable the optional Scrapling and Markdown extractor for web ingestion. Install `uv sync --extra scrapling` on the API and worker, then reindex the website to apply the new format. Off by default. |
 | `CHUNK_STRATEGY` | Defaults to `auto`. Recognized Markdown headings use section-aware splitting. Plain text uses recursive splitting. Both strategies can be selected explicitly. |
 | `CONTEXT_COMPRESSION_ENABLED` | Reuse repeated source metadata in prompts. On by default. |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | LLM-written locating sentence per chunk at index time: better retrieval, one model call per chunk. |

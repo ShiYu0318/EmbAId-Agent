@@ -107,6 +107,11 @@ class FetchedPage:
     # so a crawl can drop the ones every page repeats. Empty once the crawl has decided.
     menus: tuple[str, ...] = ()
     html: str = ""
+    _visible_chars: int | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def visible_chars(self) -> int:
+        return len(self.text) if self._visible_chars is None else self._visible_chars
 
 
 class PageFetcher(Protocol):
@@ -269,35 +274,61 @@ def extract_readable(
     if not title:
         title = doc.xpath("normalize-space((//h1)[1])")
 
-    # Only the cleaned DOM crosses into Scrapling. Transport, robots and link
-    # discovery stay identical even if a site's configured selector stops matching.
-    rules = get_settings().crawl_content_selectors
-    if rules and (css := rules.get(urlsplit(url).hostname or "")):
-        from scrapling import Selector
-
-        selected = Selector(root=doc).css(css)
-        body = _collapse("\n".join(node.get_all_text(strip=True) for node in selected))
-        if body:
-            return FetchedPage(
-                url,
-                title or url or "Untitled",
-                body,
-                list(links),
-                tuple(menus),
-                html if menus else "",
-            )
-
     roots = doc.xpath("//main[not(ancestor::main)]") or doc.xpath(
         "//article[not(ancestor::article)]"
     )
     if not roots and doc.body is not None:
         roots = [doc.body]
-    text = _collapse(
-        "\n".join(node for root in roots for node in root.xpath(".//text()", smart_strings=False))
-    )
+
+    # Discover links and remove repeated menus before selecting what enters the index.
+    settings = get_settings()
+    css = settings.crawl_content_selectors.get(urlsplit(url).hostname or "")
+    text = ""
+    visible_chars = None
+    if css or settings.crawl_structured_content:
+        from scrapling import Selector
+
+        selected = Selector(root=doc).css(css) if css else []
+        if settings.crawl_structured_content:
+            from markdownify import markdownify
+
+            selected = selected or [Selector(root=root) for root in roots]
+            visible_chars = len(
+                _collapse(
+                    "\n".join(node.get_all_text(separator="\n", strip=False) for node in selected)
+                )
+            )
+            text = "\n\n".join(
+                markdownify(node.html_content, heading_style="ATX", strip=["a", "img"]).strip()
+                for node in selected
+            ).strip()
+        elif selected:
+            body = _collapse("\n".join(node.get_all_text(strip=True) for node in selected))
+            if body:
+                return FetchedPage(
+                    url,
+                    title or url or "Untitled",
+                    body,
+                    list(links),
+                    tuple(menus),
+                    html if menus else "",
+                )
+
+    if not text:
+        text = _collapse(
+            "\n".join(
+                node for root in roots for node in root.xpath(".//text()", smart_strings=False)
+            )
+        )
     text = "\n".join([text, *(line for line in dict.fromkeys(contact) if line not in text)]).strip()
     return FetchedPage(
-        url, title or url or "Untitled", text, list(links), tuple(menus), html if menus else ""
+        url,
+        title or url or "Untitled",
+        text,
+        list(links),
+        tuple(menus),
+        html if menus else "",
+        _visible_chars=visible_chars if text and visible_chars else None,
     )
 
 
@@ -442,7 +473,7 @@ async def fetch_page(
     if on_step is not None:
         await on_step("parse")
     page = await asyncio.to_thread(extract_readable, html, url)
-    if allow_render and len(page.text) < MIN_STATIC_TEXT_CHARS:
+    if allow_render and page.visible_chars < MIN_STATIC_TEXT_CHARS:
         if on_step is not None:
             await on_step("fetch")
         rendered = await render_with_playwright(url)
@@ -450,7 +481,7 @@ async def fetch_page(
             await on_step("parse")
         if rendered:
             candidate = await asyncio.to_thread(extract_readable, rendered, url)
-            if len(candidate.text) > len(page.text):
+            if candidate.visible_chars > page.visible_chars:
                 return candidate
     return page
 

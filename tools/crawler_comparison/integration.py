@@ -23,8 +23,14 @@ def measure(folder):
         for key, entry in manifest.items()
         if key in sites
     }
-    for rules in [{}, RULES, {**RULES, "www.cc.ncu.edu.tw": ".breadcrumb .active, .mpgdetail"}]:
+    for rules, structured in (
+        ({}, False),
+        (RULES, False),
+        ({**RULES, "www.cc.ncu.edu.tw": ".breadcrumb .active, .mpgdetail"}, False),
+        ({}, True),
+    ):
         get_settings().crawl_content_selectors = rules
+        get_settings().crawl_structured_content = structured
         times = []
         for _ in range(22):
             start = perf_counter()
@@ -40,6 +46,7 @@ def measure(folder):
             json.dumps(
                 {
                     "rules": rules,
+                    "structured": structured,
                     "median_ms": median(times[1:]),
                     "misses": misses,
                     "characters": sum(len("".join(p.text.split())) for p in pages.values()),
