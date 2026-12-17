@@ -9,6 +9,10 @@ import { useProjectKey } from "@/lib/project-key";
 
 export const OPEN_DASHBOARD_BOT_EVENT = "embaid:open-dashboard-bot";
 
+// The sidebar runs down the left edge and its account buttons sit in the bottom-left
+// corner, so a launcher placed there for the website would cover them here.
+export const DASHBOARD_BOT_CONFIG = { position: "bottom-right" } as const;
+
 /**
  * Floating test bot pinned to the dashboard. Once the project is deployed it
  * is the real embeddable widget, talking to the API with the deployed key, so it looks
@@ -26,7 +30,7 @@ export function DashboardBot({ projectId }: { projectId: string }) {
   const widget = useChatWidget(
     key ? { apiKey: key, projectId, apiUrl: apiBaseUrl(), persist: false } : null,
     () => document.body,
-    undefined,
+    DASHBOARD_BOT_CONFIG,
     (instance) => {
       if (openWhenMounted.current) {
         openWhenMounted.current = false;

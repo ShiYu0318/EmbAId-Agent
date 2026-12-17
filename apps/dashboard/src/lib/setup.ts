@@ -72,6 +72,18 @@ export function activeCrawl(sources: Source[]): Source | null {
 }
 
 /**
+ * The website import that failed and left the project with nothing to answer from, or null.
+ * Once any content exists, a failed re-crawl is the knowledge base's business, not setup's.
+ */
+export function failedImport(sources: Source[], hasDocuments: boolean): Source | null {
+  if (hasDocuments || activeCrawl(sources)) return null;
+  const crawls = sources
+    .filter((source) => source.type === "url_crawl")
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return crawls[0]?.status === "failed" ? crawls[0] : null;
+}
+
+/**
  * Template fields a persona controls. Starter questions already in the list were written
  * from this site, so a generic template set only fills an empty list.
  */
@@ -85,6 +97,12 @@ export function withTemplate(config: WidgetConfig, template: ProjectTemplate): W
       ? config.suggested_questions
       : [...template.suggested_questions],
   };
+}
+
+// The template whose voice the widget still uses, so the picker can show it as chosen.
+export function templateInUse(config: WidgetConfig, templates: readonly ProjectTemplate[]): string | null {
+  const match = templates.find((t) => t.bot_name === config.bot_name && t.persona === config.persona);
+  return match?.key ?? null;
 }
 
 // The snippet points at this install's own API, which serves the widget at /widget.js.

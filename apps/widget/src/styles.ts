@@ -116,26 +116,30 @@ export const STYLES = `
   .launcher.mascot:hover { transform: translateY(-4px) rotate(-2deg); box-shadow: none; }
 }
 
-/* The grip sits on the panel corner away from the launcher. */
+/* The grip sits on the panel corner away from the launcher. It stays invisible until the
+   pointer finds the corner (the cursor already says "resize"), then shows as an arc that
+   follows the panel's own rounded corner rather than a square bracket. */
 .resize-handle {
   position: absolute;
   z-index: 3;
-  width: 18px;
-  height: 18px;
+  width: 22px;
+  height: 22px;
   touch-action: none;
-  opacity: 0.45;
-  transition: opacity 150ms ease;
+  opacity: 0;
+  transition: opacity 160ms ease;
 }
 .resize-handle::before {
   content: "";
   position: absolute;
-  inset: 4px;
-  border: solid var(--paw-faint);
-  border-width: 2px 0 0 2px;
-  border-radius: 3px 0 0 0;
+  inset: 3px auto auto 3px;
+  width: 16px;
+  height: 16px;
+  border: solid var(--paw-primary);
+  border-width: 2.5px 0 0 2.5px;
+  border-top-left-radius: calc(var(--paw-radius) - 3px);
 }
-.resize-handle:hover, .resize-handle:focus-visible, .panel[data-resizing] .resize-handle { opacity: 1; }
-.resize-handle:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: -2px; border-radius: 6px; }
+.resize-handle:hover, .resize-handle:focus-visible, .panel[data-resizing] .resize-handle { opacity: 0.7; }
+.resize-handle:focus-visible { outline: none; opacity: 1; }
 .root[data-position="bottom-right"] .resize-handle { top: 0; left: 0; cursor: nwse-resize; }
 .root[data-position="bottom-left"] .resize-handle { top: 0; right: 0; cursor: nesw-resize; transform: scaleX(-1); }
 .root[data-position="top-right"] .resize-handle { bottom: 0; left: 0; cursor: nesw-resize; transform: scaleY(-1); }

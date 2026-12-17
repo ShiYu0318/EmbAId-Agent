@@ -16,6 +16,7 @@ from ..db.models import (
     CrawlProgress,
     Document,
     DocumentChunk,
+    DocumentTag,
     IngestionSource,
     Project,
     WebhookDelivery,
@@ -440,6 +441,7 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 legacy_limit = configured_limit.strip().lstrip("0")
                 if re.fullmatch(r"[0-9]{1,3}", legacy_limit):
                     configured_limit = int(legacy_limit)
+            excluded: list[str] = []
             pages = await crawl_site(
                 str(url),
                 max_pages=crawl_page_limit(configured_limit),
@@ -448,6 +450,7 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 respect_robots=bool(config.get("respect_robots", True)),
                 on_progress=report,
                 on_step=enter,
+                on_excluded=excluded.append,
             )
             await crawl_progress.fetched(run_id, len(pages), failed, page_error)
             await enter("parse")
@@ -461,6 +464,7 @@ async def _ingest_crawl_source(ctx: dict[str, Any], source_id: str) -> dict[str,
                 document_ids = await _store_crawled_pages(
                     ctx, session, project_id, source_id, pages
                 )
+                await _remove_excluded_pages(ctx, session, project_id, source_id, excluded)
                 await crawl_progress.start_indexing(session, source_id, run_id, document_ids)
     except asyncio.CancelledError:
         await crawl_progress.fail(run_id, "The crawl stopped before it could finish.")
@@ -517,6 +521,39 @@ async def _store_crawled_pages(
     return document_ids
 
 
+async def _remove_documents(
+    ctx: dict[str, Any], session: AsyncSession, project_id: str, document_ids: list[str]
+) -> None:
+    """Delete documents with their chunks, tags and index entries."""
+    if not document_ids:
+        return
+    backend = runtime.search_backend(ctx)
+    for document_id in document_ids:
+        await backend.delete_document(project_id, document_id)
+    # Bulk deletes skip ORM cascades, so remove the dependent rows by hand.
+    await session.execute(delete(DocumentTag).where(DocumentTag.document_id.in_(document_ids)))
+    await session.execute(delete(DocumentChunk).where(DocumentChunk.document_id.in_(document_ids)))
+    await session.execute(delete(Document).where(Document.id.in_(document_ids)))
+
+
+async def _remove_excluded_pages(
+    ctx: dict[str, Any], session: AsyncSession, project_id: str, source_id: str, urls: list[str]
+) -> None:
+    """Drop pages whose link now leads off the site: that is known, even when a crawl is capped."""
+    if not urls:
+        return
+    gone = (
+        await session.scalars(
+            select(Document.id).where(
+                Document.project_id == project_id,
+                Document.source_id == source_id,
+                Document.url.in_(urls),
+            )
+        )
+    ).all()
+    await _remove_documents(ctx, session, project_id, list(gone))
+
+
 async def _prune_missing_pages(
     ctx: dict[str, Any], project_id: str, source_id: str, run_id: str
 ) -> None:
@@ -568,11 +605,7 @@ async def _prune_missing_pages(
         ).all()
         if not stale:
             return
-        backend = runtime.search_backend(ctx)
-        for document_id in stale:
-            await backend.delete_document(project_id, document_id)
-        await session.execute(delete(DocumentChunk).where(DocumentChunk.document_id.in_(stale)))
-        await session.execute(delete(Document).where(Document.id.in_(stale)))
+        await _remove_documents(ctx, session, project_id, list(stale))
     logger.info("Crawl %s removed %d pages no longer on the site", source_id, len(stale))
 
 

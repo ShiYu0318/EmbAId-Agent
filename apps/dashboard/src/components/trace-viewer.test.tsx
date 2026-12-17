@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { TraceViewer } from "@/components/trace-viewer";
 import { I18nProvider } from "@/lib/i18n";
-import type { RetrievalTrace } from "@/lib/api/types";
+import type { RetrievalTrace, TraceChunk } from "@/lib/api/types";
 
 const baseTrace: RetrievalTrace = {
   original_query: "退貨政策是什麼",
@@ -30,17 +30,26 @@ const baseTrace: RetrievalTrace = {
   timings_ms: { embed: 12.4, rerank: 30.1 },
 };
 
-function renderTrace(trace: RetrievalTrace) {
+function renderTrace(trace: RetrievalTrace, chunks: Record<string, TraceChunk> = {}) {
   // The assertions read the Traditional Chinese copy; pin it instead of following the browser.
   window.localStorage.setItem("embaid.locale", "zh-TW");
   return render(
     <I18nProvider>
-      <TraceViewer trace={trace} />
+      <TraceViewer trace={trace} chunks={chunks} />
     </I18nProvider>,
   );
 }
 
 describe("TraceViewer", () => {
+  it("names each passage by its page and opening words, keeping the id for unknown ones", () => {
+    renderTrace(baseTrace, { chunk_a: { document_title: "退貨說明", excerpt: "七天內可申請退貨。" } });
+    expect(screen.getAllByText("退貨說明").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("七天內可申請退貨。").length).toBeGreaterThan(0);
+    expect(screen.queryByText("chunk_a")).not.toBeInTheDocument();
+    // chunk_b was deleted by a later crawl: show what we have.
+    expect(screen.getByText("chunk_b")).toBeInTheDocument();
+  });
+
   it("renders the original and rewritten queries", () => {
     renderTrace(baseTrace);
     expect(screen.getByText("退貨政策是什麼")).toBeInTheDocument();
@@ -78,7 +87,7 @@ describe("TraceViewer", () => {
     });
     expect(screen.getByText("已回答")).toBeInTheDocument();
     expect(screen.getByText("閒聊，未查詢知識庫")).toBeInTheDocument();
-    expect(screen.getByText("路由方式: rule")).toBeInTheDocument();
+    expect(screen.getByText("路由方式: 規則判斷")).toBeInTheDocument();
     expect(screen.queryByText("高於門檻")).not.toBeInTheDocument();
   });
 
@@ -118,5 +127,14 @@ describe("TraceViewer", () => {
       expect(row.textContent).not.toMatch(/(^|\D)2(\D|$)/);
     }
     expect(screen.getAllByRole("cell", { name: "1" }).length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("labelOf", () => {
+  it("names known trace values in the reader's language and passes newer ones through", async () => {
+    const { labelOf } = await import("./trace-viewer");
+    const t = (key: string) => `<${key}>`;
+    expect(labelOf(t, { default: "trace.routeByDefault" }, "default")).toBe("<trace.routeByDefault>");
+    expect(labelOf(t, { default: "trace.routeByDefault" }, "embedding")).toBe("embedding");
   });
 });

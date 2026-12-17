@@ -5,10 +5,12 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
@@ -17,6 +19,7 @@ import {
   IconBook,
   IconChart,
   IconChat,
+  IconChevronUp,
   IconFlag,
   IconGap,
   IconGrid,
@@ -35,9 +38,10 @@ import { OnboardingBar } from "@/components/onboarding-bar";
 import { NEW_PROJECT_EVENT } from "@/components/page";
 import { ProjectSwitcher } from "@/components/project-switcher";
 import { ProjectWizard } from "@/components/project-wizard";
-import { IconButton, LoadingBlock } from "@/components/ui";
+import { LoadingBlock } from "@/components/ui";
+import { useAnchoredStyle } from "@/lib/anchored";
 import { useAuth } from "@/lib/auth/context";
-import { LOCALES, useI18n } from "@/lib/i18n";
+import { LOCALE_LABELS, LOCALES, useI18n } from "@/lib/i18n";
 import { isNavItemActive } from "@/lib/nav";
 import { useProjects } from "@/lib/project-context";
 import { useTheme } from "@/lib/theme";
@@ -88,39 +92,97 @@ function proportionalWidth(): number {
 }
 const COLLAPSED_KEY = "embaid.sidebar.collapsed";
 
-function AccountBlock({ onLogout }: { onLogout: () => void }) {
+function AccountMenu({ collapsed, onLogout }: { collapsed: boolean; onLogout: () => void }) {
   const { user } = useAuth();
   const { t, locale, setLocale } = useI18n();
   const { theme, toggle } = useTheme();
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const panelStyle = useAnchoredStyle(trigger, open, collapsed ? "beside" : "above", 220);
 
   const name = user?.display_name?.trim() || user?.email || "";
   const initial = (name.charAt(0) || "?").toUpperCase();
   const avatar = user?.avatar_url ?? null;
+
+  useEffect(() => {
+    if (!open) return;
+    root.current?.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+    const onPointer = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
 
   const cycleLocale = () => {
     const index = LOCALES.indexOf(locale);
     setLocale(LOCALES[(index + 1) % LOCALES.length]);
   };
 
+  // Arrow keys move between items, as in any menu.
+  const onMenuKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>("[role=menuitem]")];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    items[(at + step + items.length) % items.length]?.focus();
+  };
+
   return (
-    <div className="app-account">
-      <span className="app-account__avatar" aria-hidden>
-        {avatar ? <img src={avatar} alt="" referrerPolicy="no-referrer" /> : initial}
-      </span>
-      <span className="app-account__name" title={name}>
-        {name}
-      </span>
-      <div className="app-account__actions">
-        <IconButton label={t("nav.theme")} onClick={toggle}>
-          {theme === "dark" ? <IconSun size={16} /> : <IconMoon size={16} />}
-        </IconButton>
-        <IconButton label={t("nav.language")} onClick={cycleLocale}>
-          <IconTranslate size={16} />
-        </IconButton>
-        <IconButton label={t("auth.logout")} onClick={onLogout}>
-          <IconLogOut size={16} />
-        </IconButton>
-      </div>
+    <div className="app-account" ref={root}>
+      <button
+        ref={trigger}
+        type="button"
+        className="app-account__trigger"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        aria-label={t("nav.account")}
+        title={collapsed ? name : undefined}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="app-account__avatar" aria-hidden>
+          {avatar ? <img src={avatar} alt="" referrerPolicy="no-referrer" /> : initial}
+        </span>
+        <span className="app-account__name">{name}</span>
+        <IconChevronUp className="app-account__chevron" size={14} aria-hidden />
+      </button>
+
+      {open && (
+        <div id={menuId} className="app-account__menu" role="menu" style={panelStyle} onKeyDown={onMenuKey}>
+          <div className="app-account__who" aria-hidden>
+            <b>{user?.display_name?.trim() || name}</b>
+            {user?.display_name?.trim() ? <small>{user.email}</small> : null}
+          </div>
+          <button type="button" role="menuitem" className="app-account__item" onClick={toggle}>
+            {theme === "dark" ? <IconSun size={16} /> : <IconMoon size={16} />}
+            <span>{t("nav.theme")}</span>
+            <em>{theme === "dark" ? t("nav.themeDark") : t("nav.themeLight")}</em>
+          </button>
+          <button type="button" role="menuitem" className="app-account__item" onClick={cycleLocale}>
+            <IconTranslate size={16} />
+            <span>{t("nav.language")}</span>
+            <em>{LOCALE_LABELS[locale]}</em>
+          </button>
+          <hr />
+          <button type="button" role="menuitem" className="app-account__item" onClick={onLogout}>
+            <IconLogOut size={16} />
+            <span>{t("auth.logout")}</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -297,7 +359,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             <span className="app-brand-sub">Agent</span>
           </div>
 
-          <ProjectSwitcher onNew={() => setWizardOpen(true)} />
+          <ProjectSwitcher collapsed={collapsed} onNew={() => setWizardOpen(true)} />
 
           <button type="button" className="app-search" onClick={() => setPaletteOpen(true)}>
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
@@ -311,7 +373,9 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           <nav className="app-nav">
             {NAV.map((section) => (
               <div key={section.sectionKey} className="app-nav-section">
-                <span className="app-nav-heading">{t(section.sectionKey)}</span>
+                <span className="app-nav-heading">
+                  <span className="app-nav-heading-label">{t(section.sectionKey)}</span>
+                </span>
                 {section.items.map((item) => {
                   const active = isNavItemActive(pathname, item.href);
                   return (
@@ -331,7 +395,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             ))}
           </nav>
 
-          <AccountBlock onLogout={() => {
+          <AccountMenu collapsed={collapsed} onLogout={() => {
             signedOut.current = true;
             logout();
           }} />

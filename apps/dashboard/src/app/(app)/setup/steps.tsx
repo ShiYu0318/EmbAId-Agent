@@ -15,9 +15,10 @@ import { useAuth } from "@/lib/auth/context";
 import { errorMessage, useAsyncData, useCopy } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { refreshLaunchStatus, type LaunchStatus } from "@/lib/launch";
-import { UPLOAD_ACCEPT, activeCrawl, buildSnippet, crawlOrigin, normalizeSiteUrl, setupHref, siteOrigin, withTemplate } from "@/lib/setup";
+import { UPLOAD_ACCEPT, activeCrawl, buildSnippet, failedImport, crawlOrigin, normalizeSiteUrl, setupHref, siteOrigin, templateInUse, withTemplate } from "@/lib/setup";
 import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
 import { ColorField } from "../widget/appearance-fields";
+import { formatSourceError } from "../knowledge/crawl-error-messages";
 import { CrawlProgress, DEFAULT_CRAWL_PAGES } from "../knowledge/crawl-progress";
 import { useSetupKey } from "./use-setup-key";
 import styles from "./setup.module.css";
@@ -51,11 +52,14 @@ export function SourceStep({
   sources: Source[];
   onChanged: () => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { api } = useAuth();
   const router = useRouter();
   const fileInput = useRef<HTMLInputElement>(null);
-  const [url, setUrl] = useState("");
+  const failed = failedImport(sources, status.hasDocuments);
+  const failedUrl = typeof failed?.config.url === "string" ? failed.config.url : "";
+  // A blocked address comes back ready to edit, so trying another page is one change away.
+  const [url, setUrl] = useState(failedUrl);
   const [busy, setBusy] = useState<"crawl" | "upload" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const origin = siteOrigin(url);
@@ -115,6 +119,15 @@ export function SourceStep({
           </div>
         ) : null}
 
+        {failed ? (
+          <InlineError>
+            <b>{t("setup.importFailed", { url: failedUrl })}</b>
+            {failed.last_error ? ` ${formatSourceError(failed.last_error, locale)}` : ""}
+            <br />
+            {t("setup.importFailedHint")}
+          </InlineError>
+        ) : null}
+
         <form
           className={styles.sourceForm}
           onSubmit={(event) => {
@@ -169,7 +182,6 @@ export function TryStep({ projectId, status, sources }: { projectId: string; sta
   const loaded = useAsyncData(() => api.projects.getWidgetConfig(projectId), [projectId]);
   const templates = useAsyncData<ProjectTemplate[]>(() => api.projects.templates(), []);
   const [config, setConfig] = useState<WidgetConfig | null>(null);
-  const [picked, setPicked] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const saveTimer = useRef<number | null>(null);
   const origin = crawlOrigin(sources);
@@ -215,7 +227,6 @@ export function TryStep({ projectId, status, sources }: { projectId: string; sta
     if (!config) return;
     const next = withTemplate(config, template);
     setConfig(next);
-    setPicked(template.key);
     save(next, template.system_prompt);
   }
 
@@ -225,6 +236,15 @@ export function TryStep({ projectId, status, sources }: { projectId: string; sta
     setConfig(next);
     save(next);
   }
+
+  function repaint(value: string | null) {
+    if (!config) return;
+    const next = { ...config, panel_background: value };
+    setConfig(next);
+    save(next);
+  }
+
+  const picked = config ? templateInUse(config, templates.data ?? []) : null;
 
   return (
     <SplitPane id="setup-try" label={t("common.resizePanes")} initial={0.42}>
@@ -250,7 +270,17 @@ export function TryStep({ projectId, status, sources }: { projectId: string; sta
                   </button>
                 ))}
               </fieldset>
-              <ColorField label={t("widget.accentColor")} value={config.accent_color} onChange={recolor} t={t} />
+              <div className={styles.colors}>
+                <ColorField label={t("widget.accentColor")} value={config.accent_color} onChange={recolor} t={t} />
+                <ColorField
+                  label={t("widget.panelBackground")}
+                  value={config.panel_background}
+                  fallback="#ffffff"
+                  onChange={repaint}
+                  clearLabel={t("widget.followTheme")}
+                  t={t}
+                />
+              </div>
             </div>
           )}
           {error ? <InlineError>{error}</InlineError> : null}
@@ -271,7 +301,14 @@ export function TryStep({ projectId, status, sources }: { projectId: string; sta
         <CardHeader title={t("setup.previewTitle")} subtitle={t("setup.previewSubtitle")} />
         <CardBody>
           <CrawlStatus sources={sources} />
-          {!status.indexed ? <InlineNotice>{t("setup.indexingNote")}</InlineNotice> : null}
+          {status.hasDocuments || activeCrawl(sources) ? (
+            !status.indexed ? <InlineNotice>{t("setup.indexingNote")}</InlineNotice> : null
+          ) : (
+            <InlineNotice>
+              {t(failedImport(sources, false) ? "setup.importFailedShort" : "setup.noContentYet")}{" "}
+              <Link href={setupHref(1)} className="text-link">{t("setup.backToSource")}</Link>
+            </InlineNotice>
+          )}
           <div className={styles.preview} ref={preview} aria-busy={!key} />
         </CardBody>
       </Card>

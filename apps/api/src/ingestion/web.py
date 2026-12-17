@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import re
 from collections import deque
 from collections.abc import Awaitable, Callable
 from contextlib import aclosing, suppress
@@ -8,7 +9,7 @@ from typing import Any, Protocol
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from lxml import etree
 from lxml.html import HTMLParser, document_fromstring
 
@@ -51,6 +52,29 @@ _CHROME = (
     "self::template or @role='navigation' or @role='banner' or @role='contentinfo' "
     "or @role='search' or @aria-hidden='true' or @hidden]"
 )
+
+# A site footer is mostly links, but it is often the only place the address
+# and phone number appear. Lines that look like contact details are kept.
+_CONTACT_LINE = re.compile(
+    r"[\w.+-]+@[\w-]+\.[\w.-]+"
+    r"|\d{2,4}[-\s)]\d{3,4}[-\s]?\d{3,4}"
+    r"|(?:tel|fax|phone|e-?mail|address)\b"
+    r"|電話|傳真|地址|信箱|\d+\s*號",
+    re.IGNORECASE,
+)
+# Many CMS themes build the footer from divs (id="footer", class="site-footer", ...), so the
+# id or class naming it counts as much as the <footer> element does.
+_FOOTER_SELECTORS = ("footer", "[role=contentinfo]", "[id*=footer i]", "[class*=footer i]")
+
+# CMS themes (the NCU one among them) build menus and breadcrumbs from divs and lists, often
+# inside <main>, so no <nav> marks them and every page repeats the whole site menu. A block
+# counts as one only when its class or id says so and it is mostly link text, so a list of
+# links that is the page's own content stays.
+_MENU_NAME = re.compile(r"menu|navbar|navigation|breadcrumb|dropdown", re.IGNORECASE)
+_MENU_LINK_SHARE = 0.6
+# Accessibility anchors ("::: ") that Taiwanese government and school sites put before each
+# region for keyboard users.
+_REGION_ANCHOR = ":::"
 
 _SKIP_SUFFIXES = (
     ".pdf",
@@ -206,6 +230,23 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
                 if _is_crawlable(candidate):
                     links[candidate] = None
 
+    contact = []
+    for el in doc.xpath("//footer|//*[@role='contentinfo' or @id or @class]"):
+        if el.tag == "footer" or el.get("role") == "contentinfo" or "footer" in (
+            (el.get("id") or "") + (el.get("class") or "")
+        ).lower():
+            fragment = BeautifulSoup(etree.tostring(el, encoding="unicode", method="html"), "lxml")
+            contact.extend(_footer_contact_lines(fragment))
+    for el in doc.xpath("//a|//*[@id or @class]"):
+        if el.getparent() is None:
+            continue
+        if el.tag == "a" and el.text_content().strip() == _REGION_ANCHOR:
+            el.drop_tree()
+        elif _MENU_NAME.search((el.get("id") or "") + " " + (el.get("class") or "")):
+            size = len("".join(el.text_content().split()))
+            linked = sum(len("".join(a.text_content().split())) for a in el.iterdescendants("a"))
+            if not size or linked / size >= _MENU_LINK_SHARE:
+                el.drop_tree()
     for element in reversed(doc.xpath(_CHROME)):
         if element is doc:
             return FetchedPage(url, title or url or "Untitled", "", list(links))
@@ -233,7 +274,54 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
     text = _collapse(
         "\n".join(node for root in roots for node in root.xpath(".//text()", smart_strings=False))
     )
+    text = "\n".join([text, *(line for line in dict.fromkeys(contact) if line not in text)]).strip()
     return FetchedPage(url, title or url or "Untitled", text, list(links))
+
+
+_BLOCK_TAGS = (
+    "address",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "li",
+    "ol",
+    "p",
+    "section",
+    "table",
+    "td",
+    "th",
+    "tr",
+    "ul",
+)
+
+
+def _block_lines(node: Tag) -> list[str]:
+    """Text split where the page breaks lines, keeping inline pieces (a <strong> label and
+    the number after it) together on one line."""
+    fragment = BeautifulSoup(str(node), "html.parser")
+    for br in fragment.find_all("br"):
+        br.replace_with("\n")
+    for block in fragment.find_all(_BLOCK_TAGS):
+        block.insert_before("\n")
+        block.insert_after("\n")
+    return [" ".join(line.split()) for line in fragment.get_text("").split("\n")]
+
+
+def _footer_contact_lines(soup: BeautifulSoup) -> list[str]:
+    lines: list[str] = []
+    for selector in _FOOTER_SELECTORS:
+        for footer in soup.select(selector):
+            lines.extend(
+                line for line in _block_lines(footer) if line and _CONTACT_LINE.search(line)
+            )
+    return list(dict.fromkeys(lines))
 
 
 def _collapse(text: str) -> str:
@@ -381,6 +469,7 @@ async def crawl_site(
     allow_render: bool = True,
     on_progress: Callable[[int, int, str | None], Awaitable[None]] | None = None,
     on_step: Callable[[str], Awaitable[None]] | None = None,
+    on_excluded: Callable[[str], None] | None = None,
 ) -> list[FetchedPage]:
     if max_pages <= 0:
         return []
@@ -396,6 +485,7 @@ async def crawl_site(
                 allow_render,
                 on_progress,
                 on_step,
+                on_excluded,
             )
     start = normalize_url(start_url)
     robots = (
@@ -409,6 +499,8 @@ async def crawl_site(
 
     async def check_redirect(target: str) -> None:
         if url != start and not same_origin(start, target):
+            if on_excluded:
+                on_excluded(url)
             raise CrawlFailure("Redirect outside the crawl site.")
         if not respect_robots:
             return
@@ -469,7 +561,8 @@ async def crawl_site(
             if url != start:
                 # A link that redirects off the site (ad and news redirectors do) is not this
                 # site's content, even though its first address was.
-                truncated = True
+                if on_excluded:
+                    on_excluded(url)
                 continue
             # The start page moved to its canonical host (apex to www): crawl that site instead.
             await check_redirect(page.url)

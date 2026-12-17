@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import get_settings
 from ..db.models import FlaggedQuestion, Project
 from ..search.base import SearchBackend
+from .injection import overrides_instructions
 from .prompt import (
     build_citations,
     build_direct_messages,
@@ -44,16 +45,26 @@ StageCallback = Callable[[str, dict[str, object]], Awaitable[None]]
 REFUSALS = {
     "zh": (
         "抱歉，目前的知識庫裡沒有足夠的資料可以回答這個問題，我不想給你不確定的答案。"
-        "我已經把這個問題記錄下來，請稍後再試或聯繫真人客服。"
+        "我已經把這個問題記下來，網站管理員補上資料後就能回答。"
     ),
     "en": (
         "I could not find enough information in the knowledge base to answer that "
-        "confidently, so I would rather not guess. I have logged the question for a "
-        "human to follow up."
+        "confidently, so I would rather not guess. I have noted the question so the "
+        "site team can add the missing information."
     ),
     "ja": (
         "申し訳ありませんが、現在のナレッジベースにはこの質問に答えるための十分な情報がありません。"
-        "この質問は記録しましたので、後ほどお試しいただくか、担当者にお問い合わせください。"
+        "この質問は記録しましたので、サイト管理者が情報を追加すればお答えできるようになります。"
+    ),
+}
+
+# For questions deliberately not logged as gaps, so promise no follow-up.
+OFF_SCOPE_REFUSALS = {
+    "zh": "抱歉，這個問題我沒辦法回答。我只根據這個網站的資料回答相關問題。",
+    "en": "Sorry, I can't help with that. I only answer questions using this site's content.",
+    "ja": (
+        "申し訳ありませんが、その質問にはお答えできません。"
+        "このサイトの情報に基づく質問のみお答えします。"
     ),
 }
 
@@ -79,9 +90,11 @@ def retrieval_params(project: Project) -> RetrievalParams:
     )
 
 
-def refusal_text(locale: str) -> str:
+def refusal_text(locale: str, *, logged: bool = True) -> str:
+    """The refusal copy; only a logged question may promise that someone follows up."""
+    texts = REFUSALS if logged else OFF_SCOPE_REFUSALS
     language = locale.split("-")[0].lower()
-    return REFUSALS.get(language, REFUSALS["zh"])
+    return texts.get(language, texts["zh"])
 
 
 @dataclass(slots=True)
@@ -472,13 +485,18 @@ async def prepare(
             threshold=project.confidence_threshold,
         )
         trace.answered = False
-        trace.refusal_reason = "low_confidence"
-        # A follow-up such as "那要準備哪些文件？" means nothing on the gaps page; the
-        # rewritten query carries the topic it was about (the rewrite only runs on follow-ups).
-        await flag_question(session, project, rewritten.strip() or question)
+        logged = not overrides_instructions(question)
+        if not logged:
+            # Refused the same way, but there is no answer to add, so it is not a gap.
+            trace.refusal_reason = "instruction_override"
+        else:
+            trace.refusal_reason = "low_confidence"
+            # A follow-up such as "那要準備哪些文件？" means nothing on the gaps page; the
+            # rewritten query carries the topic it was about (the rewrite only runs on follow-ups).
+            await flag_question(session, project, rewritten.strip() or question)
         return prepared(
             chunks=chunks,
-            answer=refusal_text(resolved_locale),
+            answer=refusal_text(resolved_locale, logged=logged),
             confidence=confidence,
         )
 

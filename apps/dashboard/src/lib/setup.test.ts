@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { ProjectTemplate, Source } from "@/lib/api/types";
 import type { LaunchStatus } from "@/lib/launch";
 import { DEFAULT_WIDGET_CONFIG } from "@/lib/widget-config";
-import { activeCrawl, crawlOrigin, firstOpenStep, normalizeSiteUrl, parseStep, siteOrigin, stepDone, withTemplate } from "./setup";
+import { activeCrawl, crawlOrigin, failedImport, firstOpenStep, normalizeSiteUrl, parseStep, siteOrigin, stepDone, templateInUse, withTemplate } from "./setup";
 
 const blank: LaunchStatus = {
   hasDocuments: false,
@@ -84,6 +84,19 @@ describe("site origin", () => {
     expect(activeCrawl([source({}), running])).toBe(running);
     expect(activeCrawl([source({})])).toBeNull();
   });
+
+  it("reports the latest website import that failed while nothing else was imported", () => {
+    const blocked = source({ id: "new", status: "failed", last_error: "The website returned 403 Forbidden.", created_at: "2026-12-02T00:00:00Z" });
+    expect(failedImport([source({ status: "failed" }), blocked], false)).toBe(blocked);
+  });
+
+  it("stays quiet once content exists, while a retry runs, or when the latest import worked", () => {
+    const blocked = source({ status: "failed" });
+    expect(failedImport([blocked], true)).toBeNull();
+    const retry = source({ id: "retry", created_at: "2026-12-02T00:00:00Z", progress: { phase: "crawling", pages_fetched: 0, pages_failed: 0, documents_total: 0, documents_indexed: 0, documents_failed: 0 } });
+    expect(failedImport([blocked, retry], false)).toBeNull();
+    expect(failedImport([blocked, source({ id: "ok", created_at: "2026-12-02T00:00:00Z" })], false)).toBeNull();
+  });
 });
 
 describe("withTemplate", () => {
@@ -108,5 +121,28 @@ describe("withTemplate", () => {
   it("fills an empty list from the template", () => {
     const next = withTemplate({ ...DEFAULT_WIDGET_CONFIG, suggested_questions: [" "] }, template);
     expect(next.suggested_questions).toEqual(["Template question?"]);
+  });
+});
+
+describe("templateInUse", () => {
+  const template: ProjectTemplate = {
+    key: "docs",
+    name: "Docs assistant",
+    description: "",
+    system_prompt: "",
+    greeting: "Hi",
+    suggested_questions: [],
+    bot_name: "Docs",
+    persona: "Precise",
+  };
+
+  it("finds the template a new project was created with", () => {
+    const config = withTemplate(DEFAULT_WIDGET_CONFIG, template);
+    expect(templateInUse(config, [template])).toBe("docs");
+  });
+
+  it("finds none once the owner renamed the bot", () => {
+    const config = { ...withTemplate(DEFAULT_WIDGET_CONFIG, template), bot_name: "系辦小幫手" };
+    expect(templateInUse(config, [template])).toBeNull();
   });
 });

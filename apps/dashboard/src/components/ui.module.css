@@ -806,3 +806,124 @@
     transition: none;
   }
 }
+
+/* Password field: reveal switch inside the box, Caps Lock note and strength meter under it. */
+.password {
+  display: grid;
+  gap: 8px;
+}
+
+.passwordBox {
+  position: relative;
+}
+
+.passwordInput {
+  padding-right: 44px;
+}
+
+.passwordInput::-ms-reveal {
+  display: none;
+}
+
+.passwordReveal {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-faint);
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.passwordReveal:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.passwordReveal:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.passwordReveal[aria-pressed="true"] {
+  color: var(--accent-text);
+}
+
+.passwordCaps {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--warning-soft, rgba(245, 158, 11, 0.12));
+  color: var(--warning, #b45309);
+  font-size: 12px;
+  font-weight: 500;
+  animation: password-note-in 0.18s var(--ease-out);
+}
+
+.passwordMeter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  --meter: var(--danger);
+}
+
+.passwordMeter[data-strength="weak"] {
+  --meter: var(--warning, #d97706);
+}
+
+.passwordMeter[data-strength="fair"] {
+  --meter: var(--accent);
+}
+
+.passwordMeter[data-strength="strong"] {
+  --meter: var(--success);
+}
+
+.passwordBars {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.passwordBars i {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-3);
+  transition: background-color 0.25s ease;
+}
+
+.passwordBars i[data-on] {
+  background: var(--meter);
+}
+
+.passwordLabel {
+  min-width: 4.5em;
+  color: var(--meter);
+  font-size: 12px;
+  font-weight: 550;
+  text-align: right;
+}
+
+@keyframes password-note-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .passwordCaps {
+    animation: none;
+  }
+}
