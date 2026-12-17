@@ -1,5 +1,7 @@
 import asyncio
 import json
+import logging
+import time
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -8,9 +10,11 @@ from pydantic import BaseModel, HttpUrl, StringConstraints, ValidationError
 
 from ...providers.registry import build_chat_model
 from ..deps import KeyDep
-from ..errors import Forbidden, ProviderUnavailable
+from ..errors import Forbidden
+from ..model_failures import EmptyAnswer, classify_model_failure
 
 router = APIRouter(prefix="/v1", tags=["page-chat"])
+logger = logging.getLogger(__name__)
 
 # Accommodate escaped Unicode and control characters without buffering arbitrary bodies.
 MAX_BODY_BYTES = 100_000
@@ -68,6 +72,7 @@ async def page_chat(request: Request, response: Response, context: KeyDep) -> Pa
 
     payload = await read_page_request(request)
     project = context.project
+    started = time.monotonic()
     try:
         model = build_chat_model(project.chat_provider, project.chat_model, streaming=False)
         messages = [
@@ -82,10 +87,19 @@ async def page_chat(request: Request, response: Response, context: KeyDep) -> Pa
         async with asyncio.timeout(MODEL_TIMEOUT_SECONDS):
             answer = (await model.ainvoke(messages)).text.strip()
         if not answer:
-            raise ValueError("empty answer")
-    except Exception:
-        # A provider error can include submitted text. Keep it out of responses and logs.
-        raise ProviderUnavailable("The model could not answer this page question") from None
+            raise EmptyAnswer
+    except Exception as exc:
+        # A provider error can include submitted text. Only the cause code reaches responses
+        # and logs; the exception message and traceback stay out of both.
+        failure = classify_model_failure(exc, MODEL_TIMEOUT_SECONDS)
+        logger.warning(
+            "page chat model call failed: code=%s provider=%s model=%s elapsed_ms=%d",
+            failure.code,
+            project.chat_provider,
+            project.chat_model,
+            (time.monotonic() - started) * 1000,
+        )
+        raise failure from None
 
     response.headers["Cache-Control"] = "no-store"
     source_url = HttpUrl.build(
