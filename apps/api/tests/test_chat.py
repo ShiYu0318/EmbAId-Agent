@@ -375,6 +375,8 @@ async def test_an_attempt_to_override_instructions_is_refused_but_not_logged_as_
     assert events["done"]["answered"] is False
     assert events["done"]["flagged"] is False
     assert events["trace"]["refusal_reason"] == "instruction_override"
+    assert "我只根據這個網站的資料" in response.text
+    assert "記下來" not in response.text
 
     from sqlalchemy import select
 
@@ -458,6 +460,21 @@ async def test_disabled_document_is_excluded_from_retrieval(
 
 async def test_refusal_text_is_locale_aware() -> None:
     assert pipeline.refusal_text("zh-TW") != pipeline.refusal_text("en")
+
+
+@pytest.mark.parametrize("locale", ["zh-TW", "en", "ja"])
+async def test_refusal_text_promises_follow_up_only_when_the_question_was_logged(
+    locale: str,
+) -> None:
+    logged = pipeline.refusal_text(locale)
+    not_logged = pipeline.refusal_text(locale, logged=False)
+
+    assert logged != not_logged
+    for word in ("記錄", "記下", "logged", "noted", "記録"):
+        assert word not in not_logged
+    # No promise of a human agent the site may not have.
+    for word in ("真人客服", "human", "担当者"):
+        assert word not in logged
 
 
 async def test_public_widget_config_maps_to_widget_shape(authed_client: AsyncClient) -> None:
