@@ -201,8 +201,11 @@ def test_ollama_generation_controls_preserve_model_defaults(settings: Settings) 
     model = build_chat_model("ollama", "llama3")
     assert model.reasoning is None
     assert model.temperature is None
-    settings.ollama_reasoning = False
-    settings.ollama_temperature = 0.0
     model = build_chat_model("ollama", "qwen3.5:4b")
     assert model.reasoning is False
     assert model.temperature == 0.0
+    settings.ollama_reasoning = True
+    settings.ollama_temperature = 0.2
+    model = build_chat_model("ollama", "qwen3.5:4b")
+    assert model.reasoning is True
+    assert model.temperature == 0.2

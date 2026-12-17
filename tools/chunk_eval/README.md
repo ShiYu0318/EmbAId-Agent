@@ -1,8 +1,9 @@
 # Section-aware chunking evaluation
 
-Keep `CHUNK_STRATEGY=recursive` (default) for general use. Try `CHUNK_STRATEGY=adaptive`
-on handbooks that repeat the same terminology across different sections. Set it in the API
-and worker environments, restart both and force re-ingestion of existing documents.
+The default `CHUNK_STRATEGY=auto` uses section-aware splitting for documents with
+recognized Markdown headings and recursive splitting for plain text. To switch
+strategies on an existing index, set the strategy in the API and worker environments,
+restart both and force re-ingestion of existing documents.
 The content hash still describes the source text, so an unchanged crawl may skip re-indexing.
 Inspect the resulting chunks and budget for additional embedding inputs and contextual model calls.
 

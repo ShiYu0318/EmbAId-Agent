@@ -613,13 +613,13 @@ uv run python -m src.setup                    # 或加上 --preset ollama | anth
 - 模型。**方式 A** 先下載兩個模型，再把預設值改成 Ollama：
 
   ```bash
-  ollama pull llama3              # 對話模型
+  ollama pull qwen3.5:4b              # 對話模型
   ollama pull nomic-embed-text    # 向量模型
   ```
 
   ```bash
   DEFAULT_CHAT_PROVIDER=ollama
-  DEFAULT_CHAT_MODEL=llama3
+  DEFAULT_CHAT_MODEL=qwen3.5:4b
   DEFAULT_EMBEDDING_PROVIDER=ollama
   DEFAULT_EMBEDDING_MODEL=nomic-embed-text
   EMBEDDING_DIMENSIONS=768
@@ -682,7 +682,7 @@ widget。
 
 - **Ollama：** 容器透過 `host.docker.internal` 連到你電腦上的 Ollama。想把 Ollama 也放進 Docker，加上
   `--profile ollama`，設定 `OLLAMA_BASE_URL=http://ollama:11434`，再用
-  `docker compose -f docker/docker-compose.yml exec ollama ollama pull llama3` 把模型下載進去。
+  `docker compose -f docker/docker-compose.yml exec ollama ollama pull qwen3.5:4b` 把模型下載進去。
 - **port 被佔用：** 用 `API_PORT`、`DASHBOARD_PORT`、`POSTGRES_PORT`、`REDIS_PORT` 改掉，例如
   `POSTGRES_PORT=5433 docker compose -f docker/docker-compose.yml up --build`。
 - **對外開放的範圍：** Postgres、Redis、Qdrant 與 Ollama 只發佈在 `127.0.0.1`，因為它們使用預設密碼或沒有驗證。
@@ -756,7 +756,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | 設定 | 選項 | 說明 |
 | --- | --- | --- |
 | `DEFAULT_CHAT_PROVIDER` | `anthropic`、`openai`、`ollama`、[OpenAI 相容服務](#openai-相容服務)或[企業雲](#企業雲) | 負責寫出回答。 |
-| `DEFAULT_CHAT_MODEL` | 該供應商的任一模型名稱 | 例如 `claude-sonnet-5`（預設）、`claude-sonnet-5-5`（較新的 Sonnet，同價位）、`llama3` |
+| `DEFAULT_CHAT_MODEL` | 該供應商的任一模型名稱 | 例如 `claude-sonnet-5-5`（預設）、`claude-sonnet-5`、`qwen3.5:4b` |
 | `DEFAULT_EMBEDDING_PROVIDER` | `openai`、`ollama`、`gemini`、`openai_compatible`、`azure_openai`、`bedrock`、`vertex` | 把文字轉成搜尋用的向量。 |
 | `DEFAULT_EMBEDDING_MODEL` | 該供應商的任一向量模型 | 見下表 |
 | `EMBEDDING_DIMENSIONS` | 數字 | 必須和向量模型完全一致。 |
@@ -840,10 +840,10 @@ API 與 worker 啟動時會自動套用資料庫 schema migration（Alembic，�
 | `RERANK_MIN_SCORE` | `0` 保留所有檢索到的段落。大於 `0` 時，重排序分數低於它的段落不會放進提示與引用，所以只用到一頁的答案只會引用那一頁，而不是整個 top-k。分數最高的段落一定保留，信心門檻仍照常決定要不要回答。沒有重排序時不起作用。 |
 | `RERANK_PROVIDER` | `local`（上面的 Cross-encoder），或用 `cohere`／`jina`／`voyage` 的託管重排序 API，搭配 `COHERE_API_KEY`／`JINA_API_KEY`／`VOYAGE_API_KEY`。託管版不用額外安裝，但每次提問的候選段落都會送到該服務。 |
 | `RERANK_API_MODEL` | 託管重排序使用的模型，預設為 `rerank-v3.5`（Cohere）或 `jina-reranker-v2-base-multilingual`（Jina）或 `rerank-2.5-lite`（Voyage）。 |
-| `OLLAMA_REASONING`、`OLLAMA_TEMPERATURE` | 省略時保留模型預設。請先確認模型支援推理開關。 |
+| `OLLAMA_REASONING`、`OLLAMA_TEMPERATURE` | `qwen3.5:4b` 預設關閉推理、溫度設為 0。其他 Ollama 模型在省略這兩項時採用模型自己的設定。 |
 | `CRAWL_CONTENT_SELECTORS` | 主機名稱對應正文 CSS 選取器的 JSON，需安裝 `scrapling` extra。 |
-| `CHUNK_STRATEGY` | 預設 `recursive`。選用 `adaptive` 會保留 Markdown 章節標題。 |
-| `CONTEXT_COMPRESSION_ENABLED` | 在提示中引用重複的來源資訊。預設關閉。 |
+| `CHUNK_STRATEGY` | 預設 `auto`。辨識到 Markdown 標題時按章節切塊，純文字則遞迴切塊。兩種策略也可手動指定。 |
+| `CONTEXT_COMPRESSION_ENABLED` | 在提示中引用重複的來源資訊。預設開啟。 |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | 建立索引時由 LLM 為每段寫一句定位說明。檢索更準，但每段都要呼叫一次模型。 |
 | `OCR_ENABLED` | 用能讀圖的聊天模型辨識沒有文字層的 PDF 頁面（掃描檔），每頁呼叫一次模型。預設關閉，需要 `ocr` extra。關閉時，整份都是掃描頁的 PDF 會失敗並說明原因。 |
 | `OCR_PROVIDER`、`OCR_MODEL` | OCR 使用的聊天供應商與模型，留空就沿用專案的聊天模型。模型必須能讀圖，掃描頁會傳給該供應商。 |

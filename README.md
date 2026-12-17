@@ -751,13 +751,13 @@ only two things are required.
 - The models. For **path A**, pull two models and switch the defaults to Ollama:
 
   ```bash
-  ollama pull llama3              # chat model
+  ollama pull qwen3.5:4b              # chat model
   ollama pull nomic-embed-text    # embedding model
   ```
 
   ```bash
   DEFAULT_CHAT_PROVIDER=ollama
-  DEFAULT_CHAT_MODEL=llama3
+  DEFAULT_CHAT_MODEL=qwen3.5:4b
   DEFAULT_EMBEDDING_PROVIDER=ollama
   DEFAULT_EMBEDDING_MODEL=nomic-embed-text
   EMBEDDING_DIMENSIONS=768
@@ -827,7 +827,7 @@ the widget.
 - **Ollama:** the containers reach an Ollama running on your machine through
   `host.docker.internal`. To run Ollama in Docker instead, add `--profile ollama`, set
   `OLLAMA_BASE_URL=http://ollama:11434`, and pull the models into it with
-  `docker compose -f docker/docker-compose.yml exec ollama ollama pull llama3`.
+  `docker compose -f docker/docker-compose.yml exec ollama ollama pull qwen3.5:4b`.
 - **Ports in use:** move them with `API_PORT`, `DASHBOARD_PORT`, `POSTGRES_PORT`, or `REDIS_PORT`,
   e.g. `POSTGRES_PORT=5433 docker compose -f docker/docker-compose.yml up --build`.
 - **Network exposure:** Postgres, Redis, Qdrant and Ollama are published on `127.0.0.1` only,
@@ -913,7 +913,7 @@ Every setting in `apps/api/.env` can also be passed as an environment variable o
 | Setting | Options | Notes |
 | --- | --- | --- |
 | `DEFAULT_CHAT_PROVIDER` | `anthropic`, `openai`, `ollama`, an [OpenAI-compatible service](#openai-compatible-services), or an [enterprise cloud](#enterprise-clouds) | Writes the answers. |
-| `DEFAULT_CHAT_MODEL` | any model name of that provider | e.g. `claude-sonnet-5` (default), `claude-sonnet-5-5` (newer Sonnet, same price), `llama3` |
+| `DEFAULT_CHAT_MODEL` | any model name of that provider | e.g. `claude-sonnet-5-5` (default), `claude-sonnet-5`, `qwen3.5:4b` |
 | `DEFAULT_EMBEDDING_PROVIDER` | `openai`, `ollama`, `gemini`, `openai_compatible`, `azure_openai`, `bedrock`, `vertex` | Turns text into vectors for search. |
 | `DEFAULT_EMBEDDING_MODEL` | any embedding model of that provider | see the table below |
 | `EMBEDDING_DIMENSIONS` | a number | Must match the embedding model exactly. |
@@ -1000,10 +1000,10 @@ values live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `RERANK_MIN_SCORE` | `0` keeps every retrieved passage. Above `0`, reranked passages scoring below it are left out of the prompt and the citations, so an answer drawn from one page cites that page instead of the whole top-k. The best passage is always kept, so the confidence gate still decides whether to answer. Has no effect without reranking. |
 | `RERANK_PROVIDER` | `local` (the cross-encoder above), or `cohere` / `jina` / `voyage` for their hosted rerank APIs with `COHERE_API_KEY` / `JINA_API_KEY` / `VOYAGE_API_KEY`. Hosted reranking needs no extra install, but sends each question's candidate passages to that service. |
 | `RERANK_API_MODEL` | Model for the hosted reranker; defaults to `rerank-v3.5` (Cohere) or `jina-reranker-v2-base-multilingual` (Jina), or `rerank-2.5-lite` (Voyage). |
-| `OLLAMA_REASONING`, `OLLAMA_TEMPERATURE` | Omit for model defaults. Check model support before toggling reasoning. |
+| `OLLAMA_REASONING`, `OLLAMA_TEMPERATURE` | For `qwen3.5:4b`, defaults are reasoning off and temperature 0. Other Ollama models use their own settings when these variables are omitted. |
 | `CRAWL_CONTENT_SELECTORS` | JSON mapping exact hosts to content CSS selectors. Requires the `scrapling` extra. |
-| `CHUNK_STRATEGY` | Defaults to `recursive`. Use `adaptive` to preserve Markdown headings. |
-| `CONTEXT_COMPRESSION_ENABLED` | Reuse repeated source metadata in prompts. Off by default. |
+| `CHUNK_STRATEGY` | Defaults to `auto`. Recognized Markdown headings use section-aware splitting. Plain text uses recursive splitting. Both strategies can be selected explicitly. |
+| `CONTEXT_COMPRESSION_ENABLED` | Reuse repeated source metadata in prompts. On by default. |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | LLM-written locating sentence per chunk at index time: better retrieval, one model call per chunk. |
 | `OCR_ENABLED` | Transcribe PDF pages without a text layer (scanned PDFs) with a vision-capable chat model, one model call per page. Off by default; needs the `ocr` extra. When off, a fully scanned PDF fails with an explanation. |
 | `OCR_PROVIDER`, `OCR_MODEL` | Chat provider and model used for OCR; empty reuses the project's chat model. The model must accept images. Scanned pages are sent to that provider. |

@@ -2885,7 +2885,7 @@ class OllamaPreparationTests(unittest.TestCase):
                         "tool.python": "3.13.0",
                     }.get(check_id),
                     model_name=(
-                        "llama3"
+                        "qwen3.5:4b"
                         if check_id == "ollama.chat_model"
                         else "nomic-embed-text"
                         if check_id == "ollama.embedding_model"
@@ -2930,12 +2930,16 @@ class OllamaPreparationTests(unittest.TestCase):
                     (action_id, preview.snapshot_id) for action_id in config_action_ids
                 ),
             )
+            class DefaultModelOllama(FakeOllama):
+                def tags(self, _endpoint):
+                    return OllamaResponse("present", ("qwen3.5:4b", "nomic-embed-text:latest"))
+
             production = MacOSInstallerAdapter(
                 configuration_manager=manager,
                 configuration_preview=preview,
                 planning_result=planning,
                 authorization=authorization,
-                ollama_client=FakeOllama(),
+                ollama_client=DefaultModelOllama(),
                 diagnostics=lambda _context: (platform_info, final_checks),
             )
             production_action_ids = {

@@ -1,7 +1,7 @@
 # Reversible context compression
 
-Set `CONTEXT_COMPRESSION_ENABLED=true` on the API and restart to try this option.
-It changes prompt serialization only. The default remains off. No re-indexing is needed.
+The API enables context compression by default. Set `CONTEXT_COMPRESSION_ENABLED=false`
+and restart to compare the original serialization. No re-indexing is needed.
 A later passage may refer to the first passage with matching document ID, title, URL and
 freshness via `same_document_as`. A fully identical sanitized passage from that same
 document may also use `same_text_as`. References point to the original occurrence.
@@ -36,6 +36,12 @@ The measured reduction was 6.15% across the two sets, entirely from metadata. No
 passage repeated in these results. The overlap column totals the longest exact suffix
 and prefix match of 20–120 characters per adjacent chunk pair retrieved together, summed
 over queries. These characters were left intact. All 20 prompts passed reconstruction.
-This verifies evidence preservation only. Model behavior with references, especially
-on small local models, still needs evaluation before any default change. Savings depend
-on URL length, tokenizer and how many passages share a document.
+Savings depend on URL length, tokenizer and how many passages share a document.
+
+A separate NCU replay using the 16-page post-#218 snapshot, Qwen3.5 4B, BGE reranking,
+top-k 3, minimum rerank score 0.3 and confidence threshold 0.1 produced the same
+14/24 complete fact matches with the designated URL with compression on and off.
+Both runs automatically detected abstention on 11/12 negative controls and flagged
+the remaining control for review. Returned URL lists matched for all 36 prompts.
+Three answer strings changed. The README token savings above apply to the serialised
+evidence blocks in that fixture and do not predict whole-request savings on NCU.
