@@ -47,7 +47,7 @@ afterEach(() => vi.restoreAllMocks());
 async function clickDelete() {
   render(<I18nProvider><KnowledgePage /></I18nProvider>);
   await screen.findByText("Bus routes");
-  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete: Bus routes" }));
 }
 
 it("asks before deleting a document and keeps it when the answer is no", async () => {
@@ -65,4 +65,15 @@ it("deletes the document once confirmed", async () => {
   await clickDelete();
 
   await waitFor(() => expect(remove).toHaveBeenCalledWith("doc-1"));
+});
+
+it("names each row control after the document it acts on", async () => {
+  render(<I18nProvider><KnowledgePage /></I18nProvider>);
+  await screen.findByText("Bus routes");
+
+  const toggle = screen.getByRole("switch", { name: "Enable “Bus routes”" });
+  expect(toggle).toHaveAttribute("aria-checked", "true");
+  for (const action of ["Manage document tags", "View content", "Rename", "Delete"]) {
+    expect(screen.getByRole("button", { name: `${action}: Bus routes` })).toBeVisible();
+  }
 });
