@@ -25,6 +25,7 @@ from setup_cli.installation.models import (
     validate_installation_capabilities,
 )
 from setup_cli.installation.requirements import read_repository_requirements
+from setup_cli.platforms.linux import is_supported_linux_platform
 
 CHECK_IDS = (
     "platform.support",
@@ -354,11 +355,13 @@ def plan_installation(
     """
     repo_root = Path(os.path.abspath(os.fspath(repo_root)))
     platform = report.platform
-    supported = (
+    is_darwin = (
         platform.get("supported") is True
         and platform.get("operating_system") == "Darwin"
         and platform.get("architecture") in {"arm64", "aarch64"}
     )
+    is_linux = is_supported_linux_platform(platform)
+    supported = is_darwin or is_linux
     target = f"{platform.get('operating_system', 'unknown')}/{platform.get('architecture', 'unknown')}"
     issues: list[PlanIssue] = []
     checks: dict[str, CheckResult] = {}
@@ -528,7 +531,7 @@ def plan_installation(
     for check_id, check in checks.items():
         if check.status == Status.ERROR:
             optional = check_id in {"tool.homebrew", "service.api", "service.frontend"}
-            if check_id == "tool.homebrew" and options.install_homebrew:
+            if check_id == "tool.homebrew" and is_darwin and options.install_homebrew:
                 optional = False
             issues.append(
                 PlanIssue(
@@ -617,7 +620,11 @@ def plan_installation(
     ollama_install_requested = checks["ollama.installed"].status == Status.FAIL and (
         options.mode == SetupMode.QUICK or "ollama" in options.selected_installations
     )
-    if ollama_install_requested and checks["tool.homebrew"].status != Status.PASS:
+    if (
+        is_darwin
+        and ollama_install_requested
+        and checks["tool.homebrew"].status != Status.PASS
+    ):
         brew_missing = (
             checks["tool.homebrew"].status == Status.WARNING
             and checks["tool.homebrew"].message_key == "tool.optional_missing"
@@ -642,11 +649,15 @@ def plan_installation(
     add("bootstrap.verify", ActionType.VERIFY, (), required=True)
     if options.bootstrap_ready is not True:
         issues.append(PlanIssue("bootstrap_unverified", "planner.bootstrap.unverified"))
-    if checks["tool.homebrew"].status == Status.PASS:
+    if is_darwin and checks["tool.homebrew"].status == Status.PASS:
         add("homebrew.reuse", ActionType.REUSE, ("tool.homebrew",), required=False)
 
-    # Optional Homebrew is only planned when explicitly selected.
-    if options.install_homebrew and checks["tool.homebrew"].status != Status.PASS:
+    # Optional Homebrew is only planned on macOS when explicitly selected.
+    if (
+        is_darwin
+        and options.install_homebrew
+        and checks["tool.homebrew"].status != Status.PASS
+    ):
         issues.append(
             PlanIssue(
                 "homebrew_install_route_unselected",
@@ -663,11 +674,15 @@ def plan_installation(
             confirm=ConfirmationType.INDIVIDUAL,
             privilege=True,
         )
-    elif checks["tool.homebrew"].status in {
-        Status.FAIL,
-        Status.WARNING,
-        Status.SKIPPED,
-    }:
+    elif (
+        not is_darwin
+        or checks["tool.homebrew"].status
+        in {
+            Status.FAIL,
+            Status.WARNING,
+            Status.SKIPPED,
+        }
+    ):
         add(
             "homebrew.skip",
             ActionType.SKIP,
@@ -711,6 +726,30 @@ def plan_installation(
                     and key in options.selected_installations
                 ):
                     continue
+        if is_linux and key == "api_python" and status != Status.PASS:
+            uv_dependency = ids.get("uv.reuse") or ids.get("uv.install")
+            if uv_dependency is not None:
+                tool_deps = (uv_dependency,)
+            elif (
+                status == Status.FAIL
+                and (
+                    options.mode == SetupMode.QUICK
+                    or key in options.selected_installations
+                )
+            ) or (
+                status == Status.WARNING
+                and checks[check_id].message_key == "tool.version_mismatch"
+                and options.mode == SetupMode.CUSTOM
+                and key in options.selected_installations
+            ):
+                issues.append(
+                    PlanIssue(
+                        "api_python_uv_gate_missing",
+                        "planner.api_python.uv_required",
+                        check_id,
+                    )
+                )
+                continue
         if key == "pnpm" and status == Status.PASS and not tool_deps:
             add(
                 "pnpm.verify",

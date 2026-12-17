@@ -29,7 +29,8 @@ from setup_cli.installation.executor import (
     execute_installation,
     planning_fingerprint,
 )
-from setup_cli.installation.macos import MacOSInstallerAdapter, _widget_artifact_state
+from setup_cli.installation.factory import default_installer_adapter
+from setup_cli.installation.macos import _widget_artifact_state
 from setup_cli.installation.models import (
     ActionCondition,
     ActionStatus,
@@ -344,7 +345,7 @@ class WizardOrchestrator:
         diagnostics: Callable = run_diagnostics,
         configuration_factory: Callable = ConfigurationManager,
         planner: Callable = plan_installation,
-        adapter_factory: Callable = MacOSInstallerAdapter,
+        adapter_factory: Callable = default_installer_adapter,
         executor: Callable = execute_installation,
         readiness: Callable[[ExecutionContext], bool] = bootstrap_readiness,
         ollama_target_diagnostics: Callable[
@@ -641,7 +642,10 @@ class WizardOrchestrator:
                             == initial_ollama_identity
                         )
                         homebrew_evidence_current = True
-                        if requires_ollama_install:
+                        if (
+                            requires_ollama_install
+                            and platform_info.get("operating_system") == "Darwin"
+                        ):
                             _fresh_platform, fresh_checks = self.diagnostics(
                                 self.root, execution_context=context
                             )
