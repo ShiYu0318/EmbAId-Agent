@@ -877,6 +877,124 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
+    def test_launcher_help_and_invalid_arguments_do_not_probe_platform(self):
+        with tempfile.TemporaryDirectory(prefix="launcher no platform probe ") as temp:
+            base = Path(temp)
+            root = base / "repo"
+            self._make_repository(root)
+            call_log = base / "uname calls"
+            self._platform_script(
+                root, "Linux", "x86_64", call_log=call_log
+            )
+            wrapper = root / "tools/setup_cli/launch.sh"
+            help_result = subprocess.run(
+                ["/bin/bash", str(wrapper), "--help"],
+                cwd=base,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(
+                help_result.returncode, 0, help_result.stdout + help_result.stderr
+            )
+            self.assertIn("--no-browser", help_result.stdout)
+            self.assertFalse(call_log.exists())
+
+            invalid_result = subprocess.run(
+                ["/bin/bash", str(wrapper), "--invalid-option"],
+                cwd=base,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            self.assertEqual(
+                invalid_result.returncode,
+                2,
+                invalid_result.stdout + invalid_result.stderr,
+            )
+            self.assertIn("Invalid option", invalid_result.stderr)
+            self.assertFalse(call_log.exists())
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
+    def test_launcher_platform_probe_failure_uses_verification_exit_code(self):
+        for failed_option in ("-s", "-m"):
+            with (
+                self.subTest(option=failed_option),
+                tempfile.TemporaryDirectory(
+                    prefix=f"launcher uname {failed_option[1:]} failure "
+                ) as temp,
+            ):
+                base = Path(temp)
+                root = base / "repo"
+                self._make_repository(root)
+                call_log = base / "uname calls"
+                self._platform_script(
+                    root,
+                    "Darwin",
+                    "arm64",
+                    call_log=call_log,
+                    fail_option=failed_option,
+                )
+                result = subprocess.run(
+                    [
+                        "/bin/bash",
+                        str(root / "tools/setup_cli/launch.sh"),
+                        "--lang",
+                        "en",
+                    ],
+                    cwd=base,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1, output)
+                self.assertIn("Platform cannot be verified", output)
+                self.assertEqual(call_log.read_text().splitlines(), ["-s", "-m"])
+                self.assertFalse((root / ".setup").exists())
+                self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
+    def test_launcher_uses_one_trusted_macos_platform_probe(self):
+        with tempfile.TemporaryDirectory(prefix="launcher single platform probe ") as temp:
+            base = Path(temp)
+            root = base / "repo"
+            self._make_repository(root)
+            call_log = base / "uname calls"
+            self._platform_script(
+                root, "Darwin", "arm64", call_log=call_log
+            )
+            result = subprocess.run(
+                [
+                    "/bin/bash",
+                    str(root / "tools/setup_cli/launch.sh"),
+                    "--lang",
+                    "en",
+                ],
+                cwd=base,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+                env={
+                    **os.environ,
+                    "OS_NAME": "Linux",
+                    "ARCH_NAME": "x86_64",
+                    "PLATFORM_OS": "Linux",
+                    "PLATFORM_ARCH": "x86_64",
+                },
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 2, output)
+            self.assertIn("Bootstrap preflight (macOS Apple Silicon)", output)
+            self.assertNotIn("Interactive Launcher supports macOS Apple Silicon only", output)
+            self.assertEqual(call_log.read_text().splitlines(), ["-s", "-m"])
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
     def test_launcher_dry_run_is_rejected_before_bootstrap_preparation(self):
         with tempfile.TemporaryDirectory(prefix="launcher dry run ") as temp:
             root = Path(temp) / "repo"
@@ -1098,7 +1216,10 @@ class BootstrapScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="bootstrap linux launcher ") as temp:
             root = Path(temp) / "repo"
             self._make_repository(root)
-            self._platform_script(root, "Linux", "x86_64")
+            call_log = Path(temp) / "uname calls"
+            self._platform_script(
+                root, "Linux", "x86_64", call_log=call_log
+            )
             sentinel = _install_fixture_curl_sentinel(root, Path(temp))
             result = subprocess.run(
                 [
@@ -1109,6 +1230,13 @@ class BootstrapScriptTests(unittest.TestCase):
                     "en",
                 ],
                 cwd=temp,
+                env={
+                    **os.environ,
+                    "OS_NAME": "Darwin",
+                    "ARCH_NAME": "arm64",
+                    "PLATFORM_OS": "Darwin",
+                    "PLATFORM_ARCH": "arm64",
+                },
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -1120,17 +1248,28 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
             self.assertFalse(sentinel.exists())
+            self.assertEqual(call_log.read_text().splitlines(), ["-s", "-m"])
 
     def test_public_launcher_rejects_linux_before_bootstrap_or_runtime(self):
         with tempfile.TemporaryDirectory(prefix="public linux launcher ") as temp:
             root = Path(temp) / "repo"
             self._make_repository(root)
-            self._platform_script(root, "Linux", "x86_64")
+            call_log = Path(temp) / "uname calls"
+            self._platform_script(
+                root, "Linux", "x86_64", call_log=call_log
+            )
             sentinel = _install_fixture_curl_sentinel(root, Path(temp))
             wrapper = root / "tools/setup_cli/launch.sh"
             result = subprocess.run(
                 ["/bin/bash", str(wrapper), "--lang", "en"],
                 cwd=temp,
+                env={
+                    **os.environ,
+                    "OS_NAME": "Darwin",
+                    "ARCH_NAME": "arm64",
+                    "PLATFORM_OS": "Darwin",
+                    "PLATFORM_ARCH": "arm64",
+                },
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -1145,6 +1284,99 @@ class BootstrapScriptTests(unittest.TestCase):
             self.assertFalse((root / ".setup").exists())
             self.assertFalse((root / "tools/setup_cli/.venv").exists())
             self.assertFalse(sentinel.exists())
+            self.assertEqual(call_log.read_text().splitlines(), ["-s", "-m"])
+
+    def test_wizard_keeps_repository_validation_before_platform_probe(self):
+        with tempfile.TemporaryDirectory(prefix="wizard validation order ") as temp:
+            base = Path(temp)
+            root = base / "repo"
+            self._make_repository(root)
+            call_log = base / "uname calls"
+            self._platform_script(
+                root, "Darwin", "arm64", call_log=call_log
+            )
+            (root / "tools/setup_cli/uv.lock").unlink()
+            result = subprocess.run(
+                [
+                    "/bin/bash",
+                    str(root / "tools/setup_cli/setup.sh"),
+                    "--dry-run",
+                ],
+                cwd=base,
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, output)
+            self.assertIn("manifest or CLI lockfile is missing or unsafe", output)
+            self.assertFalse(call_log.exists())
+            self.assertFalse((root / ".setup").exists())
+
+    def test_wizard_uses_one_platform_probe_on_macos(self):
+        with tempfile.TemporaryDirectory(prefix="wizard platform probe ") as temp:
+            base = Path(temp)
+            root = base / "repo"
+            self._make_repository(root)
+            call_log = base / "uname calls"
+            self._platform_script(
+                root, "Darwin", "arm64", call_log=call_log
+            )
+            result = subprocess.run(
+                [
+                    "/bin/bash",
+                    str(root / "tools/setup_cli/setup.sh"),
+                    "--dry-run",
+                ],
+                cwd=base,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 2, output)
+            self.assertIn("Bootstrap preflight (macOS Apple Silicon)", output)
+            self.assertEqual(call_log.read_text().splitlines(), ["-s", "-m"])
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
+
+    def test_wizard_keeps_supported_linux_dry_run_profile(self):
+        with tempfile.TemporaryDirectory(prefix="wizard linux platform probe ") as temp:
+            base = Path(temp)
+            root = base / "repo"
+            self._make_repository(root)
+            call_log = base / "uname calls"
+            isolated_path = base / "empty executable path"
+            isolated_path.mkdir()
+            self._linux_platform_script(
+                root, call_log=call_log, isolate_path_dir=isolated_path
+            )
+            result = subprocess.run(
+                [
+                    "/bin/bash",
+                    str(root / "tools/setup_cli/setup.sh"),
+                    "--dry-run",
+                ],
+                cwd=base,
+                env={
+                    **os.environ,
+                    "PATH": str(isolated_path),
+                    "WSL_DISTRO_NAME": "",
+                    "WSL_INTEROP": "",
+                },
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 2, output)
+            self.assertIn("Bootstrap preflight (Linux (ubuntu 24.04, x86_64))", output)
+            self.assertEqual(call_log.read_text().splitlines(), ["-s", "-m", "-r"])
+            self.assertFalse((root / ".setup").exists())
+            self.assertFalse((root / "tools/setup_cli/.venv").exists())
 
     def test_fake_curl_positive_control_creates_sentinel(self):
         with tempfile.TemporaryDirectory(prefix="fake curl positive control ") as temp:
@@ -4861,26 +5093,100 @@ class BootstrapScriptTests(unittest.TestCase):
         )
 
     @staticmethod
-    def _platform_script(root: Path, system: str, machine: str) -> None:
+    def _platform_script(
+        root: Path,
+        system: str,
+        machine: str,
+        *,
+        call_log: Path | None = None,
+        fail_option: str | None = None,
+        kernel_release: str = "6.8.0-generic",
+        isolate_path_dir: Path | None = None,
+    ) -> None:
         source = BOOTSTRAP_SCRIPT.read_text(encoding="utf-8")
         fake_uname = root / "fake-uname"
         if system:
-            fake_uname.write_text(
-                "#!/bin/sh\n"
-                'case "$1" in\n'
-                f'  -s) printf "%s\\n" "{system}" ;;\n'
-                f'  -m) printf "%s\\n" "{machine}" ;;\n'
-                "  *) exit 2 ;;\n"
-                "esac\n",
-                encoding="utf-8",
-            )
+            lines = ["#!/bin/sh"]
+            if call_log is not None:
+                lines.append(
+                    f"printf '%s\\n' \"$1\" >> {shlex.quote(str(call_log))}"
+                )
+            lines.append('case "$1" in')
+            for option, value in (
+                ("-s", system),
+                ("-m", machine),
+                ("-r", kernel_release),
+            ):
+                lines.append(f"  {option})")
+                if fail_option == option:
+                    lines.append("    exit 31")
+                else:
+                    lines.append(f"    printf '%s\\n' {shlex.quote(value)}")
+                lines.append("    ;;")
+            lines.extend(("  *) exit 2 ;;", "esac", ""))
+            fake_uname.write_text("\n".join(lines), encoding="utf-8")
         else:
             fake_uname.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
         fake_uname.chmod(0o755)
         script = root / "tools/setup_cli/bootstrap.sh"
-        script.write_text(
-            source.replace("/usr/bin/uname", f"'{fake_uname}'"), encoding="utf-8"
+        original_uname = "/usr/bin/uname"
+        if original_uname not in source:
+            raise AssertionError("Bootstrap uname fixture substitution missed")
+        quoted_fake_uname = shlex.quote(str(fake_uname))
+        patched_source = source.replace(original_uname, quoted_fake_uname)
+        if original_uname in patched_source or quoted_fake_uname not in patched_source:
+            raise AssertionError("Bootstrap uname fixture substitution was not isolated")
+        if isolate_path_dir is not None:
+            path_searches = (
+                "for path_entry in /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
+                "for path_entry in /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do",
+            )
+            replacement = f"for path_entry in {shlex.quote(str(isolate_path_dir))}; do"
+            for original_path_search in path_searches:
+                if original_path_search not in patched_source:
+                    raise AssertionError(
+                        "Bootstrap executable search fixture was not isolated"
+                    )
+                patched_source = patched_source.replace(
+                    original_path_search, replacement
+                )
+        script.write_text(patched_source, encoding="utf-8")
+
+    @staticmethod
+    def _linux_platform_script(
+        root: Path, *, call_log: Path, isolate_path_dir: Path | None = None
+    ) -> None:
+        BootstrapScriptTests._platform_script(
+            root,
+            "Linux",
+            "x86_64",
+            call_log=call_log,
+            kernel_release="6.8.0-generic",
+            isolate_path_dir=isolate_path_dir,
         )
+        metadata = root.parent / "linux-host-metadata"
+        metadata.mkdir(parents=True, exist_ok=True)
+        os_release = metadata / "os-release"
+        os_release.write_text('ID=ubuntu\nVERSION_ID="24.04"\n', encoding="utf-8")
+        proc_version = metadata / "proc-version"
+        proc_version.write_text("Linux version 6.8.0-generic\n", encoding="utf-8")
+        bootstrap = root / "tools/setup_cli/bootstrap.sh"
+        source = bootstrap.read_text(encoding="utf-8")
+        substitutions = (
+            (
+                'LINUX_OS_RELEASE_PATH="/etc/os-release"',
+                f"LINUX_OS_RELEASE_PATH={shlex.quote(str(os_release))}",
+            ),
+            (
+                'LINUX_PROC_VERSION_PATH="/proc/version"',
+                f"LINUX_PROC_VERSION_PATH={shlex.quote(str(proc_version))}",
+            ),
+        )
+        for original, replacement in substitutions:
+            if original not in source:
+                raise AssertionError(f"Linux host fixture substitution missed: {original}")
+            source = source.replace(original, replacement)
+        bootstrap.write_text(source, encoding="utf-8")
 
     @staticmethod
     def _write_uv(path: Path, log: Path) -> None:

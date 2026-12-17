@@ -20,6 +20,8 @@ LINUX_PROC_VERSION_PATH="/proc/version"
 PLATFORM_FAMILY="darwin"
 PLATFORM_LABEL_EN="macOS Apple Silicon"
 PLATFORM_LABEL_ZH="Apple Silicon macOS"
+PLATFORM_OS=""
+PLATFORM_ARCH=""
 EXIT_SUCCESS=0
 EXIT_FAILED=1
 EXIT_INCOMPLETE=2
@@ -98,6 +100,20 @@ fail() {
     zh=$3
     say "$en" "$zh" >&2
     exit "$code"
+}
+
+detect_platform() {
+    local detected_os detected_arch os_status arch_status
+    detected_os=""
+    detected_arch=""
+    os_status=0
+    arch_status=0
+    detected_os=$(/usr/bin/uname -s 2>/dev/null) || os_status=$?
+    detected_arch=$(/usr/bin/uname -m 2>/dev/null) || arch_status=$?
+    [ "$os_status" -eq 0 ] && [ "$arch_status" -eq 0 ] \
+        || fail "$EXIT_FAILED" "Platform cannot be verified." "無法確認執行平台。"
+    PLATFORM_OS=$detected_os
+    PLATFORM_ARCH=$detected_arch
 }
 
 # The target is a private positional contract from a trusted wrapper. Never
@@ -296,9 +312,8 @@ esac
 # Reject unsupported Launcher hosts before checking target files or any
 # environment prerequisites. Help and argument validation have already run.
 if [ "$BOOTSTRAP_TARGET" = "launcher" ]; then
-    LAUNCHER_OS=$(/usr/bin/uname -s 2>/dev/null || true)
-    LAUNCHER_ARCH=$(/usr/bin/uname -m 2>/dev/null || true)
-    if [ "$LAUNCHER_OS" != "Darwin" ] || [ "$LAUNCHER_ARCH" != "arm64" ]; then
+    detect_platform
+    if [ "$PLATFORM_OS" != "Darwin" ] || [ "$PLATFORM_ARCH" != "arm64" ]; then
         fail "$EXIT_INCOMPLETE" "Unsupported platform. The Interactive Launcher supports macOS Apple Silicon only; no changes were made." "平台不支援。互動式 Launcher 僅支援 Apple Silicon macOS；未執行任何變更。"
     fi
 fi
@@ -468,12 +483,11 @@ if [ -e "$ROOT/.nvmrc" ] || [ -L "$ROOT/.nvmrc" ]; then
         || fail "$EXIT_FAILED" "Repository .nvmrc is not a safe regular file." ".nvmrc 不是安全的一般檔案。"
 fi
 
-OS_NAME=$(/usr/bin/uname -s 2>/dev/null) || fail "$EXIT_FAILED" "Platform cannot be verified." "無法確認執行平台。"
-ARCH_NAME=$(/usr/bin/uname -m 2>/dev/null) || fail "$EXIT_FAILED" "Platform architecture cannot be verified." "無法確認平台架構。"
-if [ "$BOOTSTRAP_TARGET" = "launcher" ] \
-    && { [ "$OS_NAME" != "Darwin" ] || [ "$ARCH_NAME" != "arm64" ]; }; then
-    fail "$EXIT_INCOMPLETE" "Unsupported platform. The Interactive Launcher supports macOS Apple Silicon only; no changes were made." "平台不支援。互動式 Launcher 僅支援 Apple Silicon macOS；未執行任何變更。"
+if [ "$BOOTSTRAP_TARGET" = "wizard" ]; then
+    detect_platform
 fi
+OS_NAME=$PLATFORM_OS
+ARCH_NAME=$PLATFORM_ARCH
 if [ "$OS_NAME" = "Darwin" ] && [ "$ARCH_NAME" = "arm64" ]; then
     PLATFORM_FAMILY="darwin"
     PLATFORM_LABEL_EN="macOS Apple Silicon"

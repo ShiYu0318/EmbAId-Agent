@@ -81,6 +81,7 @@ VALID_ENV = (
     "EMBEDDING_DIMENSIONS=768\n"
     "OLLAMA_BASE_URL=http://localhost:11434\n"
 )
+COMPLETE_ENV = VALID_ENV + "QUEUE_ENABLED=false\n"
 
 
 def _make_repo(root: Path, *, nvmrc: str = "22", env_text: str | None = None) -> None:
@@ -1384,7 +1385,7 @@ class LinuxEndToEndWizardTests(unittest.TestCase):
     ) -> None:
         with tempfile.TemporaryDirectory(prefix="linux-wizard-路徑-") as tmp:
             root = Path(tmp) / "repo"
-            _make_repo(root, env_text=VALID_ENV)
+            _make_repo(root, env_text=COMPLETE_ENV)
             widget = root / "apps/widget/dist/widget.js"
             widget.write_text("console.log('ready');", encoding="utf-8")
             fake_bin = Path(tmp) / "bin"
@@ -1545,7 +1546,9 @@ class LinuxEndToEndWizardTests(unittest.TestCase):
             # Reused healthy models were NOT re-downloaded
             self.assertEqual(fake_ollama.pulls, [])
             # Existing .env was untouched
-            self.assertEqual((root / "apps/api/.env").read_text(encoding="utf-8"), VALID_ENV)
+            self.assertEqual(
+                (root / "apps/api/.env").read_text(encoding="utf-8"), COMPLETE_ENV
+            )
 
 
 if __name__ == "__main__":
