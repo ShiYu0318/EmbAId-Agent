@@ -75,6 +75,16 @@ _CONTACT_LINE = re.compile(
 # id or class naming it counts as much as the <footer> element does.
 _FOOTER_SELECTORS = ("footer", "[role=contentinfo]", "[id*=footer i]", "[class*=footer i]")
 
+# CMS themes (the NCU one among them) build menus and breadcrumbs from divs and lists, often
+# inside <main>, so no <nav> marks them and every page repeats the whole site menu. A block
+# counts as one only when its class or id says so and it is mostly link text, so a list of
+# links that is the page's own content stays.
+_MENU_NAME = re.compile(r"menu|navbar|navigation|breadcrumb|dropdown", re.IGNORECASE)
+_MENU_LINK_SHARE = 0.6
+# Accessibility anchors ("::: ") that Taiwanese government and school sites put before each
+# region for keyboard users.
+_REGION_ANCHOR = ":::"
+
 _SKIP_SUFFIXES = (
     ".pdf",
     ".zip",
@@ -208,6 +218,7 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
     for selector in _CHROME_SELECTORS:
         for element in soup.select(selector):
             element.decompose()
+    _drop_menus(soup)
 
     if not title:
         heading = soup.find("h1")
@@ -226,6 +237,29 @@ def extract_readable(html: str, url: str = "") -> FetchedPage:
         text=text,
         links=list(dict.fromkeys(links)),
     )
+
+
+def _is_menu(element: Tag) -> bool:
+    names = " ".join([*element.get("class", []), element.get("id") or ""])
+    if not _MENU_NAME.search(names):
+        return False
+    text = "".join(element.get_text().split())
+    if not text:
+        return True
+    linked = "".join("".join(a.get_text().split()) for a in element.find_all("a"))
+    return len(linked) / len(text) >= _MENU_LINK_SHARE
+
+
+def _drop_menus(soup: BeautifulSoup) -> None:
+    for anchor in soup.find_all("a"):
+        if anchor.get_text(strip=True) == _REGION_ANCHOR:
+            anchor.decompose()
+    for element in soup.find_all(True):
+        # An outer menu already took this one with it.
+        if element.decomposed:
+            continue
+        if _is_menu(element):
+            element.decompose()
 
 
 _BLOCK_TAGS = (
