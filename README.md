@@ -424,7 +424,7 @@ into confident, cited answers.
 
 | Step | What happens | Notes |
 | --- | --- | --- |
-| Loading | PDF, DOCX, Markdown and text are parsed; web pages are reduced to their readable content; text is decoded as UTF-8, Big5 or GB18030 | 25 MB per file |
+| Loading | PDF, DOCX, PPTX, XLSX, EPUB, Markdown and text are parsed (slides, sheets and chapters become sections, every table row keeps its column names, and speaker notes, hidden slides and hidden sheets are left out); web pages are reduced to their readable content; text is decoded as UTF-8, Big5 or GB18030 | 25 MB per file |
 | Chunking | `CHUNK_STRATEGY=auto` splits documents with recognized Markdown headings by section, keeping the section path as context; other text is split recursively on the largest natural boundary that fits (headings, paragraphs, lines, CJK and Latin sentence punctuation, then words) | 800 characters with 120 overlap |
 | Contextual retrieval | The chat model writes one sentence that locates each chunk in its document, from the document's opening and the text around the chunk; that sentence is embedded with the chunk but never shown in citations | On by default, bounded concurrency |
 | Embedding | Chunks are embedded in batches | — |
@@ -534,7 +534,7 @@ source through its steps, so a large crawl never blocks a request.
 ```mermaid
 flowchart LR
     subgraph sources["Sources"]
-        up["File upload<br/>PDF · DOCX · Markdown · text"]
+        up["File upload<br/>PDF · DOCX · PPTX · XLSX<br/>EPUB · Markdown · text"]
         crawl["Website crawl<br/>same-origin BFS"]
         sm["Sitemap"]
         conn["Notion · Google Docs"]

@@ -394,7 +394,7 @@ Cross-encoder 拿這個問題去比對標題是「聯絡我們 – 國立中央�
 
 | 步驟 | 做了什麼 | 備註 |
 | --- | --- | --- |
-| 載入 | 解析 PDF、DOCX、Markdown 和純文字；網頁縮減成可讀內容；文字以 UTF-8、Big5 或 GB18030 解碼 | 每個檔案 25 MB |
+| 載入 | 解析 PDF、DOCX、PPTX、XLSX、EPUB、Markdown 和純文字（投影片、工作表和章節會變成段落標題，表格每一列都保留欄位名稱；講者備忘稿、隱藏的投影片和工作表不會匯入）；網頁縮減成可讀內容；文字以 UTF-8、Big5 或 GB18030 解碼 | 每個檔案 25 MB |
 | 切塊 | `CHUNK_STRATEGY=auto` 會把有 Markdown 標題的文件依章節切開，保留章節路徑當上下文；其他文字則遞迴地在放得下的最大自然邊界切開（標題、段落、行、中英文句末標點，最後是字詞） | 800 字元，重疊 120 |
 | Contextual Retrieval | 對話模型根據文件開頭和段落前後的文字，為每個段落寫一句話，說明它在文件中的位置；這句話和段落一起嵌入，但不會出現在引用裡 | 預設開啟，並發數有上限 |
 | 嵌入 | 段落分批嵌入 | — |
@@ -484,7 +484,7 @@ abstain  otherwise
 ```mermaid
 flowchart LR
     subgraph sources["來源"]
-        up["上傳檔案<br/>PDF · DOCX · Markdown · 純文字"]
+        up["上傳檔案<br/>PDF · DOCX · PPTX · XLSX<br/>EPUB · Markdown · 純文字"]
         crawl["網站爬取<br/>同源 BFS"]
         sm["Sitemap"]
         conn["Notion · Google Docs"]

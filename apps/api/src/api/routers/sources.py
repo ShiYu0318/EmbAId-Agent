@@ -21,7 +21,15 @@ router = APIRouter(prefix="/v1", tags=["ingestion"])
 SourceType = Literal["upload", "url_crawl", "sitemap", "notion", "google_docs"]
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 1024 * 1024
-UPLOAD_EXTENSIONS = {"docx": ".docx", "markdown": ".md", "pdf": ".pdf", "text": ".txt"}
+UPLOAD_EXTENSIONS = {
+    "docx": ".docx",
+    "epub": ".epub",
+    "markdown": ".md",
+    "pdf": ".pdf",
+    "pptx": ".pptx",
+    "text": ".txt",
+    "xlsx": ".xlsx",
+}
 
 
 class UploadTooLarge(ApiError):
@@ -35,7 +43,7 @@ class UnsupportedUpload(ApiError):
     code = "unsupported_document_format"
 
     def __init__(self) -> None:
-        super().__init__("Upload a PDF, DOCX, Markdown or plain text file.", 415)
+        super().__init__("Upload a PDF, DOCX, PPTX, XLSX, EPUB, Markdown or plain text file.", 415)
 
 
 class SourceCreate(BaseModel):
