@@ -181,3 +181,24 @@
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
 }
+
+.sources {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.sources h3 {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.sources ol,
+.sources ul {
+  margin: 4px 0 8px;
+  padding-inline-start: 20px;
+}
+
+.sources li {
+  overflow-wrap: anywhere;
+}

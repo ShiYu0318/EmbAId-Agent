@@ -6,6 +6,12 @@ export interface Citation {
   title: string;
   url: string | null;
   snippet: string;
+  /** Pages of a PDF, 1-based; null for web pages and documents indexed before pages were kept. */
+  page?: number | null;
+  page_end?: number | null;
+  /** Characters of the document's extracted text. */
+  start?: number | null;
+  end?: number | null;
 }
 
 export interface RetrievalHit {
@@ -82,6 +88,7 @@ export interface TokenEvent {
 
 export interface CitationsEvent {
   type: "citations";
+  /** Item n (1-based) is what `[n]` in the answer refers to. */
   citations: Citation[];
 }
 

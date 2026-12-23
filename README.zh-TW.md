@@ -459,9 +459,16 @@ abstain  otherwise
 
 ### 8. 依據式生成
 
-提示詞包含角色設定與系統提示詞、編號段落，以及只能根據這些段落回答並以編號引用的指示。重複的來源資訊會換成簡短的參照
-（`CONTEXT_COMPRESSION_ENABLED`，預設開啟）以節省 token。Token 透過 SSE 串流；引用對應到文件標題和網址；最多建議兩個延伸問題。
-接著儲存訊息、所有模型呼叫的 token 用量和軌跡。
+提示詞包含角色設定與系統提示詞、編號段落，以及「只能根據這些段落回答，並標出每個事實來自哪個段落」的指示。
+回答串流時，這些代號會依第一次出現的順序換成引用編號，指向不存在段落的代號會被移除，來源清單也只保留引用到的段落，
+所以文字裡的 `[2]` 就是第二個來源。模型沒有標出任何段落時，會列出它拿到的所有段落。
+`INLINE_CITATIONS_ENABLED=false` 會移除編號，並一律列出全部段落。
+
+引用對應到文件標題、網址，PDF 還會附上頁碼（記錄頁碼之前索引的文件，要重新索引後才會顯示）。被引用的句子裡如果有
+來源找不到的數字，後台的對話頁會標出來供管理者檢查，訪客不會看到（[選用這個做法的依據](tools/support_eval/README.md)）。
+
+重複的來源資訊會換成簡短的參照（`CONTEXT_COMPRESSION_ENABLED`，預設開啟）以節省 token。Token 透過 SSE 串流，
+最多建議兩個延伸問題。接著儲存訊息、所有模型呼叫的 token 用量和軌跡。
 
 ---
 
@@ -589,6 +596,7 @@ flowchart LR
 | [HyDE](tools/hyde_eval/README.md) | 假設文件式查詢擴充 | 未採用：每題中位數約多 805 ms，整體沒有提升。 |
 | [圖譜重排序](tools/graph_eval/README.md) | 針對需要兩個來源的問題，比較詞彙圖與主機圖擴散 | 保留為實驗功能；得失大致抵銷。 |
 | [證據批判](tools/critic_eval/README.md) | 用本機批判模型比對回答與檢索到的頁面 | 保留為實驗功能；漏掉了部分沒有依據的回答。 |
+| [引用檢查](tools/support_eval/README.md) | 被引用的句子是否和來源的數字一致 | 採用：18 句正確敘述沒有誤報，14 個被改過的數字抓到 12 個。embedding 相似度分不出來。 |
 | [供應商轉接器](tools/provider_eval/README.md) | 對話、嵌入與重排序轉接器 | 對話與嵌入模型分開挑選的建議。 |
 | [校園示範](tools/ncu_demo/README.md) | 重播經過來源檢查的回答和一次婉拒 | 簡報用的錄製導覽。 |
 
@@ -902,6 +910,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `ADAPTIVE_RETRIEVAL_ENABLED` | `false` | 婉拒前用改寫的查詢再檢索一次。 |
 | `MAX_RETRIEVAL_ROUNDS` | 2 | 自適應檢索每個問題的輪數（含第一輪），最多 3。 |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | `true` | 建立索引時為每個段落加一句定位說明：檢索更好，每個段落多一次模型呼叫。 |
+| `INLINE_CITATIONS_ENABLED` | `true` | 在回答裡標出引用編號，來源只列出引用到的段落。 |
 | `CONTEXT_COMPRESSION_ENABLED` | `true` | 把提示詞裡重複的來源資訊換成簡短參照。 |
 | `CRAWL_STRUCTURED_CONTENT` | `false` | 用 Scrapling 保留網頁標題、列表與表格。請在 API 與 worker 環境安裝 `uv sync --extra scrapling`，再重新索引網站來源。 |
 | `CHUNK_STRATEGY` | `auto` | 有標題的文件依章節切，其餘遞迴切；`recursive` 或 `adaptive` 強制使用其中一種。 |
@@ -1185,7 +1194,7 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `status` | `{ stage, ...detail }`，見 [Agent 推理流程](#agent-推理流程) | 每個階段一次，在第一個 token 之前 |
 | `token` | `{ text }` | 生成時持續送出 |
 | `quick_replies` | `{ items }` | Agent 請訪客在幾種解讀中選一個時 |
-| `citations` | `{ items: [...] }` | 一次，檢索之後 |
+| `citations` | `{ items: [...] }`；第 *n* 項就是文字裡 `[n]` 指的來源，PDF 會附 `page` | 一次，文字之後 |
 | `trace` | 完整的 `RetrievalTrace` | 一次，完成之前 |
 | `follow_ups` | `{ items }` | 回答後最多兩個建議的下一個問題 |
 | `done` | `{ answered, confidence, flagged }` | 一次，回答完成時最後送出 |

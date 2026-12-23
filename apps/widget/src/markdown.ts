@@ -13,12 +13,15 @@ export function isSafeUrl(raw: string): boolean {
 }
 
 interface InlineToken {
-  type: "text" | "code" | "bold" | "italic" | "link";
+  type: "text" | "code" | "bold" | "italic" | "link" | "citation";
   value: string;
   href?: string;
 }
 
-const INLINE_PATTERN = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(_[^_]+_)|(\[[^\]]*\]\([^)\s]*\))/;
+const INLINE_PATTERN = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(_[^_]+_)|(\[[^\]]*\]\([^)\s]*\))|(\[\d{1,2}\])/;
+
+/** Draws the citation [n]; null keeps the text as written. */
+export type CitationRenderer = (number: number) => Node | null;
 
 function tokenizeInline(text: string): InlineToken[] {
   const tokens: InlineToken[] = [];
@@ -42,6 +45,8 @@ function tokenizeInline(text: string): InlineToken[] {
       tokens.push({ type: "bold", value: raw.slice(2, -2) });
     } else if (raw.startsWith("*") || raw.startsWith("_")) {
       tokens.push({ type: "italic", value: raw.slice(1, -1) });
+    } else if (raw.endsWith("]")) {
+      tokens.push({ type: "citation", value: raw });
     } else {
       const split = raw.indexOf("](");
       tokens.push({
@@ -57,12 +62,17 @@ function tokenizeInline(text: string): InlineToken[] {
   return tokens;
 }
 
-function renderInline(doc: Document, text: string): DocumentFragment {
+function renderInline(doc: Document, text: string, cite?: CitationRenderer): DocumentFragment {
   const fragment = doc.createDocumentFragment();
 
   for (const token of tokenizeInline(text)) {
     if (token.type === "text") {
       fragment.appendChild(doc.createTextNode(token.value));
+      continue;
+    }
+
+    if (token.type === "citation") {
+      fragment.appendChild(cite?.(Number(token.value.slice(1, -1))) ?? doc.createTextNode(token.value));
       continue;
     }
 
@@ -83,14 +93,22 @@ function renderInline(doc: Document, text: string): DocumentFragment {
 
     const tag = token.type === "code" ? "code" : token.type === "bold" ? "strong" : "em";
     const element = doc.createElement(tag);
-    element.textContent = token.value;
+    if (token.type === "code") {
+      element.textContent = token.value;
+    } else {
+      // A citation can fall inside emphasis: **free for 30 days[1]**.
+      for (const part of token.value.split(/(\[\d{1,2}\])/)) {
+        const number = /^\[(\d{1,2})\]$/.exec(part);
+        element.appendChild((number && cite?.(Number(number[1]))) || doc.createTextNode(part));
+      }
+    }
     fragment.appendChild(element);
   }
 
   return fragment;
 }
 
-export function renderMarkdown(markdown: string, doc: Document): DocumentFragment {
+export function renderMarkdown(markdown: string, doc: Document, cite?: CitationRenderer): DocumentFragment {
   const root = doc.createDocumentFragment();
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
 
@@ -125,7 +143,7 @@ export function renderMarkdown(markdown: string, doc: Document): DocumentFragmen
         const itemMatch = /^\s*([-*+]|\d+\.)\s+(.*)$/.exec(lines[index] ?? "");
         if (!itemMatch) break;
         const item = doc.createElement("li");
-        item.appendChild(renderInline(doc, itemMatch[2] ?? ""));
+        item.appendChild(renderInline(doc, itemMatch[2] ?? "", cite));
         list.appendChild(item);
         index += 1;
       }
@@ -149,7 +167,7 @@ export function renderMarkdown(markdown: string, doc: Document): DocumentFragmen
     }
 
     const element = doc.createElement("p");
-    element.appendChild(renderInline(doc, paragraph.join(" ")));
+    element.appendChild(renderInline(doc, paragraph.join(" "), cite));
     root.appendChild(element);
   }
 

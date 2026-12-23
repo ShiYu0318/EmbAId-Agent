@@ -122,6 +122,30 @@ describe("conversation starter questions", () => {
     expect(suggestions(root)).toEqual(starters.slice(1));
   });
 
+  it("links each number to its source and names the page", async () => {
+    const { root } = await mount(async (_text, _id, handlers) => {
+      handlers.onToken?.("Seven days[1]. Shipping is free[2]. Not a source [3].");
+      handlers.onCitations?.([
+        { chunkId: "a", documentId: "d", title: "Returns", url: "https://example.test/returns", snippet: "7 days" },
+        { chunkId: "b", documentId: "e", title: "Handbook", url: null, snippet: "free", page: 4, pageEnd: 5 },
+      ]);
+      handlers.onDone?.(done);
+    });
+    click(root, ".starter", starters[0]);
+
+    const [link, button, ...rest] = Array.from(root.querySelectorAll<HTMLElement>(".cite > *"));
+    expect(rest).toEqual([]);
+    expect(link?.getAttribute("href")).toBe("https://example.test/returns");
+    expect(link?.getAttribute("rel")).toContain("noopener");
+    expect(button?.getAttribute("aria-label")).toBe("Source 2: Handbook · p. 4–5");
+    expect(lastBubble(root)).toContain("Not a source [3].");
+    // A source without an address opens the list, where its page is shown.
+    expect(root.querySelector(".sources-toggle")?.getAttribute("aria-expanded")).toBe("false");
+    button?.click();
+    expect(root.querySelector(".sources-toggle")?.getAttribute("aria-expanded")).toBe("true");
+    expect(root.querySelector(".citations")?.textContent).toContain("Handbook · p. 4–5");
+  });
+
   it("tells a failing assistant apart from a lost connection", async () => {
     let error: Error = new ServerError("quota reached", "provider_rate_limited");
     const { root } = await mount(async (_text, _id, handlers) => handlers.onError?.(error));

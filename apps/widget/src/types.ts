@@ -92,6 +92,9 @@ export interface Citation {
   title: string;
   url: string | null;
   snippet: string;
+  /** Page of a PDF, 1-based; absent for web pages and older documents. */
+  page?: number | null;
+  pageEnd?: number | null;
 }
 
 export type Feedback = "up" | "down";

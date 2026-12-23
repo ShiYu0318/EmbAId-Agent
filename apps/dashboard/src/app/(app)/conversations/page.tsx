@@ -11,7 +11,8 @@ import { Badge, Button, Card, CardBody, InlineNotice, Input, LoadingBlock, State
 import { useAuth } from "@/lib/auth/context";
 import { channelLabel } from "@/lib/channels";
 import { conversationHref, conversationTraceHref } from "@/lib/conversation-links";
-import { formatDateTime, formatNumber, formatRelative } from "@/lib/format";
+import { formatDateTime, formatNumber, formatRelative, pageLabel } from "@/lib/format";
+import type { ConversationMessage } from "@/lib/api/types";
 import { errorMessage, useAsyncData, useDebounced } from "@/lib/hooks";
 import { useI18n, type Locale } from "@/lib/i18n";
 import styles from "./conversations.module.css";
@@ -129,6 +130,47 @@ function List({ projectId, initialQuery, selectedId }: { projectId: string; init
   );
 }
 
+function Sources({ citations }: { citations: ConversationMessage["citations"] }) {
+  const { t } = useI18n();
+  const items = "items" in citations ? citations.items : [];
+  const checks = ("checks" in citations && citations.checks) || [];
+  if (items.length === 0) return null;
+
+  return (
+    <div className={styles.sources}>
+      <h3>{t("conversations.sources")}</h3>
+      <ol>
+        {items.map((item) => (
+          <li key={item.chunk_id} title={item.snippet}>
+            {item.url && /^https?:/i.test(item.url) ? (
+              <a href={item.url} target="_blank" rel="noopener noreferrer">{item.title}</a>
+            ) : (
+              item.title
+            )}
+            {item.page ? <span className={styles.usage}> {pageLabel(t, item.page, item.page_end)}</span> : null}
+          </li>
+        ))}
+      </ol>
+      {checks.length > 0 && (
+        <>
+          <InlineNotice>{t("conversations.figureCheck")}</InlineNotice>
+          <ul>
+            {checks.map((check) => (
+              <li key={check.sentence}>
+                {t("conversations.figureCheckItem", {
+                  sentence: check.sentence,
+                  figures: check.figures.join(", "),
+                  citations: check.citations.map((n) => `[${n}]`).join(""),
+                })}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
 function Detail({ id, projectId, query }: { id: string; projectId: string; query: string }) {
   const { t, locale } = useI18n();
   const { api } = useAuth();
@@ -207,6 +249,7 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
                   )}
                 </div>
                 <p className={styles.content}>{message.content || t("conversations.emptyMessage")}</p>
+                {message.role === "assistant" && <Sources citations={message.citations} />}
               </li>
             ))}
           </ol>

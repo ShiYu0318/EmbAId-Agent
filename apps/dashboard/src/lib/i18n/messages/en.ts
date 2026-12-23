@@ -127,6 +127,7 @@ const en: LocaleMessages = {
     originsCta: "Set allowed sites",
   },
   common: {
+    page: "p. {page}",
     resizePanes: "Drag to resize the columns",
     moreInfo: "More information",
     appName: "EmbAId Agent",
@@ -542,6 +543,9 @@ const en: LocaleMessages = {
     thinkingAndDuration: "Thought {thinking} s · took {seconds} s",
     durationHint: "Thought: time before the answer started, as the widget shows it. Took: including writing the whole answer.",
     refusedReply: "Fixed refusal reply",
+    sources: "Sources",
+    figureCheck: "Figures not found in the cited sources. Check these sentences:",
+    figureCheckItem: "{sentence} ({figures} not in {citations})",
     total: "{count} conversations",
   },
   knowledgeGaps: {

@@ -579,6 +579,29 @@ export const STYLES = `
 
 /* ---------- citations & feedback ---------- */
 
+.cite {
+  margin-inline-start: 2px;
+  font-size: 0.72em;
+  line-height: 0;
+  color: color-mix(in srgb, var(--paw-primary) 70%, var(--paw-text));
+}
+.cite a, .cite button {
+  display: inline-block;
+  min-width: 24px;
+  margin: -6px -7px;
+  padding: 6px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  line-height: 1;
+  color: inherit;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+.cite a:hover, .cite button:hover { text-decoration: underline; }
+.cite a:focus-visible, .cite button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; border-radius: 4px; }
+
 /* Fill the message column instead of sizing to the chips: a nowrap title would otherwise set
    the row's min-content width and push long chips past the panel edge. */
 .citations {

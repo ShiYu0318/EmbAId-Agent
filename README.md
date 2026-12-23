@@ -502,9 +502,19 @@ normalized, deduplicated knowledge gap with an occurrence counter.
 ### 8. Grounded generation
 
 The prompt carries the persona and system prompt, the numbered passages and an instruction to answer
-only from them and cite by number. Repeated source metadata is replaced by short references
-(`CONTEXT_COMPRESSION_ENABLED`, on by default) to save tokens. Tokens stream over SSE; citations
-resolve to document titles and URLs; up to two follow-up questions are suggested. The message, its
+only from them and to name the passage behind every fact. While the answer streams, those ids become
+citation numbers in order of first use, ids that lead nowhere are dropped, and the source list keeps
+only the cited passages, so `[2]` in the text is the second source. If the model names no passage, every
+passage it was given is listed. `INLINE_CITATIONS_ENABLED=false` removes the numbers and always lists
+them all.
+
+Citations resolve to document titles, URLs and, for PDFs, page numbers (documents indexed before pages
+were recorded show them after a re-index). When a cited sentence contains a figure that none of its
+sources has, the conversation page in the dashboard flags it for review; visitors are not shown this
+([how it was chosen](tools/support_eval/README.md)).
+
+Repeated source metadata is replaced by short references (`CONTEXT_COMPRESSION_ENABLED`, on by default)
+to save tokens. Tokens stream over SSE; up to two follow-up questions are suggested. The message, its
 token usage across every model call and its trace are then stored.
 
 ---
@@ -654,6 +664,7 @@ per-question data and a command to rerun them.
 | [HyDE](tools/hyde_eval/README.md) | Hypothetical-document query expansion | Not adopted: about 805 ms per question at the median and no overall gain. |
 | [Graph reranking](tools/graph_eval/README.md) | Lexical and host-graph diffusion for two-source questions | Kept experimental; gains and losses roughly cancel. |
 | [Evidence criticism](tools/critic_eval/README.md) | A local critic model checking answers against retrieved pages | Kept experimental; it missed some unsupported answers. |
+| [Citation check](tools/support_eval/README.md) | Whether the figures in a cited sentence are in its source | Adopted: 0 of 18 correct statements flagged, 12 of 14 changed figures caught. Embedding similarity could not tell them apart. |
 | [Provider adapters](tools/provider_eval/README.md) | Chat, embedding and reranking adapters | Guidance for choosing models separately for chat and embeddings. |
 | [Campus demo](tools/ncu_demo/README.md) | A replay of source-checked answers and a refusal | A recorded walkthrough for presentations. |
 
@@ -1000,6 +1011,7 @@ Current defaults live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `ADAPTIVE_RETRIEVAL_ENABLED` | `false` | Retrieve again with a reformulated query before declining. |
 | `MAX_RETRIEVAL_ROUNDS` | 2 | Rounds per question with adaptive retrieval, counting the first; at most 3. |
 | `CONTEXTUAL_EMBEDDING_ENABLED` | `true` | One locating sentence per chunk at index time: better retrieval, one model call per chunk. |
+| `INLINE_CITATIONS_ENABLED` | `true` | Number the sources in the answer and list only the ones it cites. |
 | `CONTEXT_COMPRESSION_ENABLED` | `true` | Replace repeated source metadata in prompts with short references. |
 | `CRAWL_STRUCTURED_CONTENT` | `false` | Use Scrapling to preserve headings, lists and tables from web pages. Install `uv sync --extra scrapling` in the API and worker environments, then reindex website sources. |
 | `CHUNK_STRATEGY` | `auto` | Section-aware splitting for documents with headings, recursive otherwise; `recursive` or `adaptive` force one. |
@@ -1298,7 +1310,7 @@ see [Error codes](#error-codes).
 | `status` | `{ stage, ...detail }`, see [the agent loop](#the-agent-loop) | Once per stage, before the first token |
 | `token` | `{ text }` | Repeatedly while generating |
 | `quick_replies` | `{ items }` | When the agent asks the visitor to choose between interpretations |
-| `citations` | `{ items: [...] }` | Once, after retrieval |
+| `citations` | `{ items: [...] }`; item *n* is what `[n]` in the text refers to, with `page` for PDFs | Once, after the text |
 | `trace` | Full `RetrievalTrace` | Once, before completion |
 | `follow_ups` | `{ items }` | Up to two suggested next questions after an answer |
 | `done` | `{ answered, confidence, flagged }` | Once, last, when the answer completed |

@@ -17,10 +17,12 @@ from ...config import get_settings
 from ...db.models import Conversation, Message, Project
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
 from ...rag import pipeline
-from ...rag.fallback import passages_reply
+from ...rag.fallback import MAX_PASSAGES, passages_reply
+from ...rag.figures import unsupported_figures
 from ...rag.follow_ups import suggest_follow_ups
-from ...rag.markers import SourceMarkerFilter
+from ...rag.markers import CitationMarkers, strip_citations
 from ...rag.options import OptionsFilter, clarification_text
+from ...rag.text import with_title
 from ...rag.types import ChatTurn
 from ...search.factory import get_search_backend
 from ..deps import KeyDep, SessionDep
@@ -168,7 +170,7 @@ async def _load_history(session: AsyncSession, conversation_id: str) -> list[Cha
     return [
         ChatTurn(
             role=row.role,
-            content=row.content,
+            content=strip_citations(row.content) if row.role == "assistant" else row.content,
             route=(row.retrieval_trace or {}).get("route") if row.role == "assistant" else None,
         )
         for row in rows
@@ -297,7 +299,9 @@ async def chat(
 
         collected: list[str] = []
         choices = OptionsFilter()
-        markers = SourceMarkerFilter()
+        markers = CitationMarkers(
+            len(prepared.citations), inline=get_settings().inline_citations_enabled
+        )
         options: list[str] = []
         failure: ModelFailure | None = None
         try:
@@ -340,15 +344,30 @@ async def chat(
             yield _frame("token", {"text": answer})
         if options:
             yield _frame("quick_replies", {"items": options})
-        yield _frame(
-            "citations",
-            {"items": [citation.as_dict() for citation in prepared.citations]},
+        citations = prepared.citations
+        if markers.cited and failure is None and get_settings().inline_citations_enabled:
+            # Item n is what [n] in the text refers to. An answer without a single usable id
+            # keeps the full list: the visitor still needs a way to check it.
+            citations = [prepared.citations[position] for position in markers.cited]
+        elif failure is not None:
+            citations = prepared.citations[:MAX_PASSAGES]
+        items = [citation.as_dict() for citation in citations]
+        yield _frame("citations", {"items": items})
+        # For the owner reviewing the conversation, so it is stored and not streamed.
+        checks = unsupported_figures(
+            answer,
+            {
+                number: with_title(chunk.document_title, chunk.content)
+                for number, position in enumerate(markers.cited, start=1)
+                for chunk in [prepared.chunks[position]]
+            },
         )
         yield _frame("trace", prepared.trace.as_dict())
 
         stored = await session.get(Message, assistant_id)
         if stored is not None:
             stored.content = answer
+            stored.citations = {"items": items, "checks": checks} if checks else {"items": items}
             stored.retrieval_trace = prepared.trace.as_dict()
             stored.prompt_tokens = prepared.prompt_tokens
             stored.completion_tokens = prepared.completion_tokens
@@ -373,7 +392,7 @@ async def chat(
             items = await suggest_follow_ups(
                 runtime.chat_model,
                 question=payload.message,
-                answer=answer,
+                answer=strip_citations(answer),
                 passages=[chunk.content for chunk in prepared.chunks],
                 locale=prepared.locale,
             )
