@@ -141,14 +141,9 @@ def test_importing_the_encoder_keeps_an_explicit_openmp_setting(
     assert rerank_module.os.environ["KMP_DUPLICATE_LIB_OK"] == "FALSE"
 
 
-def _fake_torch(monkeypatch: pytest.MonkeyPatch, *, cuda: bool, mps: bool) -> list[str]:
+def _fake_torch(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     calls: list[str] = []
     torch = types.ModuleType("torch")
-    torch.float16 = "float16"  # type: ignore[attr-defined]
-    torch.cuda = types.SimpleNamespace(is_available=lambda: cuda)  # type: ignore[attr-defined]
-    torch.backends = types.SimpleNamespace(  # type: ignore[attr-defined]
-        mps=types.SimpleNamespace(is_available=lambda: mps)
-    )
     torch.mps = types.SimpleNamespace(  # type: ignore[attr-defined]
         empty_cache=lambda: calls.append("emptied")
     )
@@ -156,29 +151,36 @@ def _fake_torch(monkeypatch: pytest.MonkeyPatch, *, cuda: bool, mps: bool) -> li
     return calls
 
 
+class LoadedEncoder:
+    # Only these arguments: a dtype here would convert the weights on the CPU, where torch's
+    # OpenMP threads crash next to faiss on macOS.
+    def __init__(self, model_name: str, *, max_length: int, device: str) -> None:
+        self.model_name = model_name
+        self.max_length = max_length
+        self.device = types.SimpleNamespace(type=device)
+        self.model = types.SimpleNamespace(halved=False)
+        self.model.half = lambda: setattr(self.model, "halved", True)
+
+
 @pytest.mark.parametrize(
-    ("cuda", "mps", "options"),
-    [
-        (True, False, {"model_kwargs": {"torch_dtype": "float16"}}),
-        (False, True, {"model_kwargs": {"torch_dtype": "float16"}}),
-        (False, False, {}),
-    ],
+    ("device", "halved", "calls"),
+    [("mps", True, ["emptied"]), ("cuda", True, []), ("cpu", False, [])],
 )
-def test_the_encoder_is_capped_and_loaded_in_half_precision_only_on_a_gpu(
-    monkeypatch: pytest.MonkeyPatch, cuda: bool, mps: bool, options: dict[str, object]
+def test_the_encoder_is_capped_and_halved_only_on_a_gpu(
+    monkeypatch: pytest.MonkeyPatch, device: str, halved: bool, calls: list[str]
 ) -> None:
-    loaded: list[dict[str, object]] = []
+    def factory(model_name: str, *, max_length: int) -> LoadedEncoder:
+        return LoadedEncoder(model_name, max_length=max_length, device=device)
 
-    def factory(model_name: str, **kwargs: object) -> object:
-        loaded.append(kwargs)
-        return object()
-
-    _fake_torch(monkeypatch, cuda=cuda, mps=mps)
+    emptied = _fake_torch(monkeypatch)
     monkeypatch.setattr(rerank_module, "_ENCODER_CACHE", {})
     monkeypatch.setattr(rerank_module, "_import_cross_encoder", lambda: factory)
 
-    assert rerank_module._load_encoder("model") is not None
-    assert loaded == [{"max_length": rerank_module.RERANK_MAX_TOKENS, **options}]
+    encoder = rerank_module._load_encoder("model")
+
+    assert encoder.max_length == rerank_module.RERANK_MAX_TOKENS
+    assert encoder.model.halved is halved
+    assert emptied == calls
 
 
 @pytest.mark.parametrize(("device", "calls"), [("mps", ["emptied"]), ("cuda", []), ("cpu", [])])
@@ -192,7 +194,7 @@ async def test_working_memory_is_returned_after_reranking_on_a_mac(
         def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
             return [0.5] * len(pairs)
 
-    emptied = _fake_torch(monkeypatch, cuda=False, mps=device == "mps")
+    emptied = _fake_torch(monkeypatch)
     monkeypatch.setattr(rerank_module, "_load_encoder", lambda name: Encoder())
     ranked = await rerank_module.rerank(
         "q", [scored("a", None)], RetrievalTrace(original_query="q"), model_name="m"
