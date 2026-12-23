@@ -135,6 +135,54 @@ jobs:
       - run: pnpm -r typecheck
       - run: pnpm -r test
 
+  e2e:
+    needs: scope
+    if: fromJSON(needs.scope.outputs.plan).e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: uv sync --project apps/api --locked
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @embaid/widget build
+      - run: pnpm --filter @embaid/dashboard... build
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8100
+      - run: pnpm --filter @embaid/e2e exec playwright install --with-deps chromium
+      - run: pnpm --filter @embaid/e2e e2e
+      # The trace replays every step with the page and the requests behind it.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-report
+          path: |
+            e2e/playwright-report
+            e2e/test-results
+          retention-days: 7
+
+  audit:
+    needs: scope
+    if: fromJSON(needs.scope.outputs.plan).audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: bash .github/scripts/audit_dependencies.sh
+
   images:
     needs: scope
     if: fromJSON(needs.scope.outputs.plan).api_image || fromJSON(needs.scope.outputs.plan).dashboard_image
@@ -168,7 +216,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [scope, doctor, api, web, images]
+    needs: [scope, doctor, api, web, e2e, audit, images]
     if: always()
     runs-on: ubuntu-latest
     steps:

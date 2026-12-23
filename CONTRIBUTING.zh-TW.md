@@ -26,12 +26,13 @@ EmbAId Agent 是開源、可自架的網站助理。產品與架構請先看 [RE
 | Widget | `apps/widget` | 可嵌入的訪客介面與串流 client |
 | SDK | `packages/sdk-js` | 公開的 JavaScript／TypeScript client |
 | Landing | `apps/landing` | 產品網站與 demo 入口 |
+| 瀏覽器流程測試 | `e2e` | 一條貫穿 Dashboard、API 與 widget 的端到端流程 |
 | 維運 | `docker`、`.github/workflows` | 部署 image、服務設定與 CI |
 
-公開的說明文件放在 repo 根目錄或 `.github/`。本機的 `docs/` 資料夾被 git 忽略，clone 下來的人看不到。
 [AGENTS.md](AGENTS.md) 用一頁整理目錄、指令與程式碼依賴的規則，是寫給 coding agent 的，新加入的人也適用。
 其中任何一項改變時請一併更新。
 
+公開的說明文件放在 repo 根目錄或 `.github/`。本機的 `docs/` 資料夾被 git 忽略，clone 下來的人看不到。
 私人筆記、錄影、實驗與憑證都不要放進受版本控制的檔案。
 
 ## 開發環境
@@ -150,11 +151,11 @@ Python 指令在 `apps/api` 執行：
 
 ```sh
 uv run --frozen ruff check .
+uv run --frozen mypy src
 uv run --frozen pytest -q
 ```
 
 API 測試會隔離開發者的 `.env` 檔與環境變數中的模型憑證，並使用記憶體內的應用程式資料庫。
-uv run --frozen mypy src
 測試的對象是設定載入本身時，測試可以載入明確指定的暫存設定檔。
 單元測試使用假的模型 provider；測試通過不代表真實模型的品質或已可上線。
 
@@ -170,6 +171,11 @@ TEST_DATABASE_URL=postgresql+asyncpg://embaid:embaid@localhost:5432/embaid uv ru
 CI 會準備 PostgreSQL 並安裝這些 extras。本機缺少 extras 或沒設定整合測試的 URL 時，部分測試會被略過；
 請在 PR 的測試結果中註明這項限制。provider、crawler 與模型相關的改動，可能還需要用你自己有授權的服務另外做一次實際的 smoke test。
 付費或依賴網路的測試，在討論清楚執行條件之前不要加進預設的測試組。
+
+API、Dashboard 或 widget 有改動時，CI 還會用腳本化的模型跑一條[瀏覽器流程測試](e2e/README.md)。
+lockfile 或 manifest 有改動時，以及每天夜間，會檢查鎖定的正式環境相依套件有沒有已知漏洞；
+本機可以執行同一個檢查：`bash .github/scripts/audit_dependencies.sh`。被回報的套件請升級。
+只有在還沒有修正版時才可以在該腳本加入例外，並寫明它為什麼不影響本專案。
 
 Landing page 有獨立的 build 腳本，不在 pnpm workspace 清單中。上面的 build 指令在 repo 根目錄執行，
 並會一併 build 它內嵌的 widget bundle。
