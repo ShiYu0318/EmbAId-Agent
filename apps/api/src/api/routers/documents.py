@@ -22,6 +22,7 @@ from ...db.models import (
     User,
 )
 from ...search.factory import get_search_backend
+from ...storage import document_prefix, get_storage
 from ..deps import CurrentUser, SessionDep, owned_project
 from ..errors import Conflict, NotFound
 
@@ -373,7 +374,9 @@ async def update_document(
 
 
 async def purge_document(session: AsyncSession, document: Document) -> None:
+    # The rows go last, so that after a failure the document is still there to delete again.
     await get_search_backend().delete_document(document.project_id, document.id)
+    await get_storage().delete_prefix(document_prefix(document.project_id, document.id))
     await session.execute(delete(DocumentChunk).where(DocumentChunk.document_id == document.id))
     await session.delete(document)
 

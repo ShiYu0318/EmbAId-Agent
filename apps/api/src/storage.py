@@ -23,6 +23,11 @@ class StorageKeyError(ValueError):
     pass
 
 
+def document_prefix(project_id: str, document_id: str) -> str:
+    """The folder that holds everything stored for one document."""
+    return f"{project_id}/{document_id}/"
+
+
 class LocalStorage:
     def __init__(self, root: str = "./data/objects") -> None:
         self.root = Path(root)
