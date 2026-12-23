@@ -1,9 +1,11 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import event
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -29,6 +31,13 @@ def _ensure_sqlite_dir(url: str) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
 
 
+def _enforce_foreign_keys(connection: Any, _record: Any) -> None:
+    """SQLite ignores ON DELETE CASCADE unless every connection asks for foreign keys."""
+    cursor = connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+
+
 def get_engine() -> AsyncEngine:
     global _engine
     if _engine is None:
@@ -40,6 +49,8 @@ def get_engine() -> AsyncEngine:
             kwargs["connect_args"] = {"check_same_thread": False}
             kwargs.pop("pool_pre_ping")
         _engine = create_async_engine(url, **kwargs)
+        if _engine.dialect.name == "sqlite":
+            event.listen(_engine.sync_engine, "connect", _enforce_foreign_keys)
     return _engine
 
 
@@ -74,13 +85,34 @@ async def migrate(engine: AsyncEngine | None = None) -> None:
     Databases created by ``create_all`` before versioned migrations have no
     ``alembic_version`` table; the baseline revision adopts them in place.
     """
-    async with (engine or get_engine()).begin() as conn:
-        if conn.dialect.name == "postgresql":
-            # API and worker can start concurrently against the same database.
-            await conn.exec_driver_sql("SELECT pg_advisory_xact_lock(703290)")
-        elif conn.dialect.name == "sqlite":
-            await conn.exec_driver_sql("BEGIN IMMEDIATE")
+    engine = engine or get_engine()
+    if engine.dialect.name == "sqlite":
+        await _migrate_sqlite(engine)
+        return
+    async with engine.begin() as conn:
+        # API and worker can start concurrently against the same database.
+        await conn.exec_driver_sql("SELECT pg_advisory_xact_lock(703290)")
         await conn.run_sync(_upgrade_to_head)
+
+
+async def _migrate_sqlite(engine: AsyncEngine) -> None:
+    """Migrate with foreign keys off.
+
+    Alembic changes some SQLite columns by copying the table and dropping the old one. With
+    foreign keys on, that drop deletes every row that refers to it. The setting cannot change
+    inside a transaction, so it is set before and restored after.
+    """
+    async with engine.connect() as conn:
+        enforced = (await conn.exec_driver_sql("PRAGMA foreign_keys")).scalar()
+        await conn.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        try:
+            await conn.exec_driver_sql("BEGIN IMMEDIATE")
+            await conn.run_sync(_upgrade_to_head)
+            await conn.commit()
+        finally:
+            await conn.rollback()
+            if enforced:
+                await conn.exec_driver_sql("PRAGMA foreign_keys=ON")
 
 
 def _upgrade_to_head(conn: Connection) -> None:

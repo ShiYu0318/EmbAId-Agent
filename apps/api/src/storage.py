@@ -1,4 +1,5 @@
 import asyncio
+import shutil
 from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
@@ -12,6 +13,10 @@ class ObjectStorage(Protocol):
     async def get(self, key: str) -> bytes: ...
 
     async def delete(self, key: str) -> None: ...
+
+    async def delete_prefix(self, prefix: str) -> None:
+        """Remove every object below a folder such as ``proj_1/``; missing is fine."""
+        ...
 
 
 class StorageKeyError(ValueError):
@@ -41,6 +46,11 @@ class LocalStorage:
         path = self._path(key)
         if path.exists():
             await asyncio.to_thread(path.unlink)
+
+    async def delete_prefix(self, prefix: str) -> None:
+        path = self._path(prefix)
+        if path.exists():
+            await asyncio.to_thread(shutil.rmtree, path)
 
 
 class S3Storage:
@@ -79,6 +89,18 @@ class S3Storage:
 
     async def delete(self, key: str) -> None:
         await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)
+
+    async def delete_prefix(self, prefix: str) -> None:
+        if not prefix.strip("/"):
+            raise StorageKeyError("refusing to empty the whole bucket")
+        await asyncio.to_thread(self._delete_prefix, prefix)
+
+    def _delete_prefix(self, prefix: str) -> None:
+        # One by one: not every S3-compatible service accepts the bulk request.
+        pages = self.client.get_paginator("list_objects_v2")
+        for page in pages.paginate(Bucket=self.bucket, Prefix=prefix):
+            for item in page.get("Contents", []):
+                self.client.delete_object(Bucket=self.bucket, Key=item["Key"])
 
 
 @lru_cache
