@@ -3,6 +3,7 @@
 After a crawl finishes indexing, the chat model reads the opening passage of a handful of the
 crawled pages and writes one visitor question per page. A question is kept only when the
 reranker agrees that its own page answers it, so a suggestion never leads to a refusal.
+Questions are written in the project's language, like the widget around them (#296).
 The questions are stored as drafts in ``widget_config["generated_questions"]``; when the widget
 has no suggestions yet, the first few are applied so a new project starts with useful chips.
 """
@@ -53,7 +54,7 @@ _META = re.compile(
 # Navigation pages describe the site, not the organisation.
 _SKIPPED_TITLES = re.compile(r"網站導覽|网站导览|sitemap|site map|accessibility|無障礙", re.I)
 
-# One page per call, with the instructions in the site's language: small local models
+# One page per call, with the instructions in the language to write in: small local models
 # (llama3) given several pages at once ignore the format and answer in English.
 PROMPTS = {
     True: """你負責為網站客服聊天視窗撰寫「建議提問」按鈕。閱讀 <page> 裡這一頁的內容，
@@ -62,7 +63,7 @@ PROMPTS = {
 規則：
 - 只問這一頁寫明的具體事實，例如日期、期限、資格、流程、費用、地點或聯絡方式。
 - 直接點出主題（例如「碩士班學位考試」），不要說「這一頁」或「本站」。
-- 不超過 25 個字，使用繁體中文，以「？」結尾。
+- 不超過 25 個字，以「？」結尾。這一頁是其他語言時，仍然用繁體中文提問。
 - 只輸出這一個問題，不要編號、引號或任何說明。""",
     False: """You write a starter question shown as a button in a website's help chat. Read the
 page in <page> and write one question that a visitor would plausibly ask and this page answers.
@@ -71,13 +72,13 @@ Rules:
 - Ask about a concrete fact the page states: a date, deadline, requirement, procedure, fee,
   place or contact. Never ask what a page or section "is" or "contains".
 - Name the specific subject (for example "the refund policy"), never "this page".
-- At most 12 words, in English, ending with "?".
+- At most 12 words, in English even when the page is in another language, ending with "?".
 - Output only the question: no numbering, quotes or explanation.""",
 }
 
 
 def _is_cjk(text: str) -> bool:
-    """Whether the pages are in Chinese: questions are written in the site's own language."""
+    """Whether the text is mostly Chinese."""
     letters = [char for char in text if char.isalpha()]
     return bool(letters) and len(_CJK.findall(text)) / len(letters) > 0.3
 
@@ -91,6 +92,8 @@ def _clean(line: str, cjk: bool) -> str | None:
         if not _CJK.search(question) or not _CJK_QUESTION.search(question):
             return None
         question = question.rstrip("?？。.") + "？"
+    elif _is_cjk(question):
+        return None
     elif not question.endswith("?"):
         question = question.rstrip(".") + "?"
     return question
@@ -162,9 +165,17 @@ async def _passages(project_id: str, source_id: str | None) -> list[RetrievedChu
     return passages
 
 
-async def write_questions(chat_model: BaseChatModel, passages: list[RetrievedChunk]) -> list[str]:
+async def write_questions(
+    chat_model: BaseChatModel, passages: list[RetrievedChunk], locale: str
+) -> list[str]:
     """One question per page, in page order, skipping pages whose reply is unusable."""
-    cjk = _is_cjk("\n".join(passage.content for passage in passages))
+    language = locale.split("-")[0].lower()
+    # There are instructions for Chinese and English; other projects follow their pages.
+    cjk = (
+        language == "zh"
+        if language in ("zh", "en")
+        else _is_cjk("\n".join(passage.content for passage in passages))
+    )
     questions: list[str] = []
     for passage in passages:
         page = (
@@ -216,12 +227,13 @@ async def generate_starter_questions(
         if project is None:
             return []
         threshold = project.confidence_threshold
+        locale = project.default_locale
         model = chat_model or build_chat_model(project.chat_provider, project.chat_model)
 
     passages = await _passages(project_id, source_id)
     if not passages:
         return []
-    questions = await write_questions(model, passages)
+    questions = await write_questions(model, passages, locale)
     questions = (await answerable(questions, passages, threshold))[:MAX_QUESTIONS]
     if not questions:
         return []

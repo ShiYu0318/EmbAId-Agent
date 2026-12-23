@@ -10,7 +10,13 @@ from src.rag.retriever import fuse
 from src.rag.types import RetrievedChunk
 from src.search.base import SearchHit
 from tests.fakes import FakeChatModel, FakeSearchBackend, reply_with_usage
-from tests.test_chat import _project_with_key, _seed_chunk, backend, parse_sse  # noqa: F401
+from tests.test_chat import (  # noqa: F401
+    _project_with_key,
+    _seed_chunk,
+    backend,
+    parse_sse,
+    stub_providers,
+)
 
 QUESTION = "How do I bake sourdough bread?"
 
@@ -196,3 +202,21 @@ async def test_system_status_says_what_decides(
     monkeypatch.setenv("VOYAGE_API_KEY", "k")
     get_settings.cache_clear()
     assert gate_method() == "reranker"
+
+
+async def test_a_refusal_with_nothing_found_has_no_score(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    stub_providers: FakeChatModel,  # noqa: F811
+) -> None:
+    project_id, key = await _project_with_key(authed_client)
+    response = await authed_client.post(
+        "/v1/chat", json={"message": "請問退貨政策是什麼？"}, headers={"X-API-Key": key}
+    )
+    events = parse_sse(response.text)
+    abstain = next(d for n, d in events if n == "status" and d["stage"] == "abstain")
+    assert abstain["confidence"] is None
+    assert dict(events)["done"] == {"answered": False, "confidence": None, "flagged": True}
+    analytics = await authed_client.get(f"/v1/projects/{project_id}/analytics")
+    assert analytics.json()["refusals"] == 1
+    assert analytics.json()["average_confidence"] is None

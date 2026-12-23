@@ -1,4 +1,3 @@
-import math
 from collections.abc import Iterator
 
 import pytest
@@ -78,12 +77,26 @@ async def test_document_payload_exposes_enabled_and_token_count(
     body = detail.json()
 
     assert body["enabled"] is True
-    expected = math.ceil(sum(len(chunk["content"]) for chunk in body["chunks"]) / 4)
+    # A Chinese character is about one token, not a quarter of one (#295).
+    expected = sum(len(chunk["content"]) for chunk in body["chunks"])
     assert body["token_count"] == expected
     assert body["token_count"] > 0
 
     listing = await authed_client.get(f"/v1/projects/{project_id}/documents")
     assert listing.json()[0]["token_count"] == expected
+
+
+async def test_token_count_of_latin_and_mixed_text(
+    authed_client: AsyncClient, ingestion_env: FakeSearchBackend
+) -> None:
+    project_id = await _project(authed_client)
+    for name, text, expected in (
+        ("en.txt", "Free returns within 30 days.", 7),
+        ("mixed.txt", "退貨期限 30 days", 4 + 2),
+    ):
+        document_id = await _upload(authed_client, project_id, name, text)
+        body = (await authed_client.get(f"/v1/documents/{document_id}")).json()
+        assert body["token_count"] == expected
 
 
 async def test_update_document_is_scoped_to_owner(

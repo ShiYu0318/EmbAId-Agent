@@ -161,8 +161,8 @@ Shadow DOM, so the host site's CSS cannot reach it and its CSS cannot leak out.
 - **Honest refusals.** Below the confidence threshold the agent says the documents do not cover the
   question, in the visitor's language, and logs the gap for the site owner. Attempts to override its
   instructions are declined too, but are kept out of the queue so they never become content to write.
-- **Starter and follow-up questions.** Starter questions are generated from the crawled content and
-  each one is checked to be answerable before it is offered. After an answer, up to two follow-ups
+- **Starter and follow-up questions.** Starter questions are generated from the crawled content, in
+  the project's language, and each one is checked to be answerable before it is offered. After an answer, up to two follow-ups
   suggest where to go next.
 - **Presence and feedback.** Online, thinking and typing states, a read receipt, thumbs up and down
   on every answer, and a retry action when the network drops.
@@ -184,7 +184,7 @@ The dashboard is organized the way the work happens: set up, check the answers, 
 | **Quick setup** | Three steps, each ticked off from real project state: *Add content* (a website address or files), *Try it and style it* (persona, colour, one test question), *Go live* (copy the snippet). Steps can be done in any order, and finishing all three plays a short celebration. |
 | **Projects** | One card per project with its model, conversation count and refusal rate. Templates (support, sales, technical docs, internal knowledge) seed the prompt, greeting and starter questions. |
 | **Overview** | Suggested next steps computed from gaps, pending drafts, refusal rate, stale documents and key safety; KPIs with sparkline trends. |
-| **Knowledge base** | Sources grouped as folders with their crawled pages. Status, type, chunk and token counts per document; open one to read the extracted text and chunks. Enable or disable a document for retrieval, tag it, rename it, re-index a source, or delete with confirmation. |
+| **Knowledge base** | Sources grouped as folders with their crawled pages. Status, type, chunk count and estimated tokens per document; open one to read the extracted text and chunks. Enable or disable a document for retrieval, tag it, rename it, re-index a source, or delete with confirmation. |
 | **Customization studio** | Name, avatar, greeting, persona, colours, launcher, layout and starter questions, with the real widget as the live preview. Starter questions generated from your site are offered one click away. |
 | **Embed** | Publishable keys, the websites allowed to use each key, the snippet, and install verification that turns green when the first conversation arrives from a real website. |
 | **Conversations** | Every transcript with its channel (widget, dashboard, API), answers, confidence and feedback; export to CSV. |
@@ -339,7 +339,8 @@ sequenceDiagram
 | `compose` | Evidence cleared the gate; the answer is being written | `sources`, `confidence`\* |
 | `abstain` | Evidence did not clear the gate | `confidence`\*, `threshold` |
 
-\* `null` when the chat model judged the evidence, because its yes or no is not a score.
+\* `null` when the chat model judged the evidence, because its yes or no is not a score, and when the
+search found no passage to score.
 
 The widget turns these events into its live reasoning panel, and the dashboard's test bot shows the
 same stages. Because they come from the server, what the visitor sees is exactly what the agent did.
