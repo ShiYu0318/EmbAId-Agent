@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..config import get_settings
 from ..db.models import Document, FlaggedQuestion, Project
 from ..search.base import SearchBackend
+from .evidence import passages_answer
 from .grounding import grounded_query, site_name_from_titles
 from .injection import overrides_instructions
 from .prompt import (
@@ -113,7 +114,8 @@ class PreparedAnswer:
     citations: list[Citation] = field(default_factory=list)
     messages: list[BaseMessage] | None = None
     answer: str | None = None
-    # None when no retrieval ran (a direct reply to small talk)
+    # None when no retrieval ran (a direct reply to small talk), or when the chat model rather
+    # than a reranker judged the evidence
     confidence: float | None = 0.0
     # Token usage the chat model reported for this reply: the helper calls made while
     # preparing it (routing check, query rewrite, reformulated searches), which a refusal
@@ -161,6 +163,31 @@ async def flag_question(session: AsyncSession, project: Project, question: str) 
     return flagged
 
 
+async def _judge(
+    runtime: RagRuntime, question: str, chunks: list[RetrievedChunk], trace: RetrievalTrace
+) -> float:
+    """How well the passages answer the question, on the scale of the confidence threshold.
+
+    Rerank scores are used as they are. Without them the chat model decides and the result is
+    1 or 0: fused scores only order the passages, so they must not pass for relevance.
+    """
+    best = max((chunk.score for chunk in chunks), default=0.0)
+    if not chunks:
+        return best
+    if any(chunk.rerank_score is not None for chunk in chunks):
+        trace.evidence_check = "reranker"
+        return best
+    if get_settings().evidence_check_enabled:
+        started = time.perf_counter()
+        verdict = await passages_answer(runtime.chat_model, question, chunks)
+        trace.timings_ms["evidence"] = trace.timings_ms.get("evidence", 0.0) + elapsed_ms(started)
+        if verdict is not None:
+            trace.evidence_check = "model"
+            return 1.0 if verdict else 0.0
+    trace.evidence_check = "fused"
+    return best
+
+
 async def _retry_rounds(
     runtime: RagRuntime,
     project: Project,
@@ -174,6 +201,7 @@ async def _retry_rounds(
     confidence: float,
     max_rounds: int,
     question_scores: dict[str, float] | None = None,
+    judged_question: str | None = None,
 ) -> tuple[list[RetrievedChunk], float]:
     """Retrieve again with reformulated queries while the evidence stays below the threshold.
 
@@ -285,7 +313,7 @@ async def _retry_rounds(
         chunks = sorted(by_question, key=lambda chunk: chunk.score, reverse=True)
         params = retrieval_params(project)
         chunks = drop_weak_passages(chunks[: params.top_k], params.rerank_min_score)
-        confidence = max((chunk.score for chunk in chunks), default=0.0)
+        confidence = await _judge(runtime, judged_question or rewritten, chunks, trace)
 
         trace.vector_hits = round_trace.vector_hits
         trace.lexical_hits = round_trace.lexical_hits
@@ -445,8 +473,9 @@ async def prepare(
     pool = {chunk.chunk_id: replace(chunk) for chunk in chunks} if max_rounds > 1 else {}
 
     await stage("rerank", candidates=len(chunks))
+    grounded = grounded_query(rewritten, await site_name(session, project))
     chunks = await rerank(
-        grounded_query(rewritten, await site_name(session, project)),
+        grounded,
         chunks,
         trace,
         model_name=settings.rerank_model,
@@ -459,8 +488,7 @@ async def prepare(
     params = retrieval_params(project)
     chunks = drop_weak_passages(chunks[: params.top_k], params.rerank_min_score)
 
-    confidence = max((chunk.score for chunk in chunks), default=0.0)
-    trace.confidence_score = confidence
+    confidence = await _judge(runtime, grounded, chunks, trace)
 
     if max_rounds > 1:
         trace.rounds.append(
@@ -487,10 +515,14 @@ async def prepare(
             confidence=confidence,
             max_rounds=max_rounds,
             question_scores=question_scores,
+            judged_question=grounded,
         )
-        trace.confidence_score = confidence
 
-    if confidence < project.confidence_threshold:
+    # A yes from the chat model is not a score, so no number is reported for it.
+    accepted = confidence >= project.confidence_threshold
+    reported = None if accepted and trace.evidence_check == "model" else confidence
+    trace.confidence_score = reported
+    if not accepted:
         await stage(
             "abstain",
             confidence=round(confidence, 2),
@@ -517,7 +549,7 @@ async def prepare(
         chunks=chunks,
         citations=build_citations(chunks),
         messages=build_messages(project, chunks, question, history, resolved_locale),
-        confidence=confidence,
+        confidence=reported,
     )
 
 

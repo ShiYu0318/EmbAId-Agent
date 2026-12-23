@@ -153,6 +153,22 @@ const ROUTE_METHODS: Record<string, string> = {
 const REFUSAL_REASONS: Record<string, string> = {
   low_confidence: "trace.refusalLowConfidence",
   instruction_override: "trace.refusalOverride",
+  model_failed: "trace.refusalModelFailed",
+};
+const EVIDENCE_CHECKS: Record<string, string> = {
+  reranker: "trace.evidenceReranker",
+  model: "trace.evidenceModel",
+  fused: "trace.evidenceFused",
+};
+const MODEL_FAILURES: Record<string, string> = {
+  model_timeout: "trace.failureModelTimeout",
+  provider_auth_failed: "trace.failureProviderAuthFailed",
+  provider_rate_limited: "trace.failureProviderRateLimited",
+  model_not_found: "trace.failureModelNotFound",
+  provider_unreachable: "trace.failureProviderUnreachable",
+  provider_not_configured: "trace.failureProviderNotConfigured",
+  empty_answer: "trace.failureEmptyAnswer",
+  provider_error: "trace.failureProviderError",
 };
 
 /** A known value in the reader's language; anything newer than this list shows as sent. */
@@ -207,6 +223,16 @@ export function TraceViewer({ trace, chunks = {} }: { trace: RetrievalTrace; chu
           {trace.route && trace.route_method ? (
             <p className="muted">
               {t("trace.routeMethod")}: {labelOf(t, ROUTE_METHODS, trace.route_method)}
+            </p>
+          ) : null}
+          {trace.evidence_check ? (
+            <p className="muted">
+              {t("trace.evidenceCheck")}: {labelOf(t, EVIDENCE_CHECKS, trace.evidence_check)}
+            </p>
+          ) : null}
+          {trace.model_failure ? (
+            <p className="muted">
+              {t("trace.modelFailure")}: {labelOf(t, MODEL_FAILURES, trace.model_failure)}
             </p>
           ) : null}
           {trace.refusal_reason ? (

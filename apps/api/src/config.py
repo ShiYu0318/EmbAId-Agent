@@ -102,6 +102,9 @@ class Settings(BaseSettings):
     cohere_api_key: str | None = None
     voyage_api_key: str | None = None
     jina_api_key: str | None = None
+    # Without a working reranker the fused scores are ranks, not relevance. Ask the chat model
+    # whether the passages hold the answer (one short extra call) before answering.
+    evidence_check_enabled: bool = True
     retrieval_candidates: int = 30
     retrieval_top_k: int = 6
     confidence_threshold: float = 0.35

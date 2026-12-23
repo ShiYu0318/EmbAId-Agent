@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ServerError } from "./types";
 import type { EmbedOptions, StreamHandlers, Transport } from "./types";
 import { ChatWidget, OPEN_EVENT } from "./widget";
 
@@ -54,6 +55,10 @@ async function mount(transport?: Transport, overrides: Partial<EmbedOptions> = {
 
 function suggestions(root: ShadowRoot): string[] {
   return Array.from(root.querySelectorAll(".starter"), (button) => button.textContent ?? "");
+}
+
+function lastBubble(root: ShadowRoot): string {
+  return Array.from(root.querySelectorAll(".bubble")).at(-1)?.textContent ?? "";
 }
 
 function click(root: ShadowRoot, selector: string, text?: string) {
@@ -115,6 +120,19 @@ describe("conversation starter questions", () => {
     fail = false;
     click(root, ".retry");
     expect(suggestions(root)).toEqual(starters.slice(1));
+  });
+
+  it("tells a failing assistant apart from a lost connection", async () => {
+    let error: Error = new ServerError("quota reached", "provider_rate_limited");
+    const { root } = await mount(async (_text, _id, handlers) => handlers.onError?.(error));
+
+    click(root, ".starter", starters[0]);
+    expect(lastBubble(root)).toContain("can't answer right now");
+    // The cause is for the site's owner, not for visitors.
+    expect(root.textContent).not.toContain("quota");
+    error = new Error("offline");
+    click(root, ".retry");
+    expect(lastBubble(root)).toContain("Connection problem");
   });
 
   it("uses the same composing footer in floating and inline layouts", async () => {

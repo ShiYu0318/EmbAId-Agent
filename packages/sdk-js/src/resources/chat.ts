@@ -130,7 +130,10 @@ export class ChatResource {
           confidenceScore = event.confidence;
           break;
         case "error":
-          throw new EmbAIdStreamError(event.message, { status: 0 });
+          throw new EmbAIdStreamError(event.message, {
+            status: 0,
+            body: { code: event.code, message: event.message },
+          });
         default:
           break;
       }

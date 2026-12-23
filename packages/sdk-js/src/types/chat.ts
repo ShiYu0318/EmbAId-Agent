@@ -29,6 +29,10 @@ export interface RetrievalTrace {
   confidence_threshold: number | null;
   answered: boolean;
   refusal_reason: string | null;
+  /** Why the model wrote no answer, when the visitor was shown the passages instead. */
+  model_failure?: string | null;
+  /** What decided whether to answer. */
+  evidence_check?: "reranker" | "model" | "fused" | null;
   timings_ms: Record<string, number>;
   /** "provider/model" used for this answer; absent in traces stored before it was recorded. */
   models?: { chat: string | null; embedding: string | null };

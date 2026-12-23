@@ -375,10 +375,11 @@ flowchart TD
 
 **為什麼要融合，而不只用向量。** 向量檢索擅長換句話說，卻不擅長產品代碼、錯誤訊息、專有名詞這類精確字串；
 關鍵字檢索剛好相反。Reciprocal Rank Fusion 依排名而不是分數合併兩者，所以兩個後端的分數不需要可比較。
-除以 `n_lists / (k + 1)` 讓結果容易解讀：在每個清單都排第一的段落剛好得 `1.0`，這也讓同一個信心門檻在不同專案間有意義。
+除以 `n_lists / (k + 1)` 讓結果容易解讀：在每個清單都排第一的段落剛好得 `1.0`。這個分數只說明哪個段落
+最好：離題問題的最佳段落也會一樣高分，所以絕不能只靠融合分數決定要不要回答。
 
 **為什麼在門檻前加權。** 半年沒人驗證過的文件，不該和剛審閱過的文件用同一個標準過關，所以可信度加權在門檻讀取分數之前套用。
-開啟重排序時，門檻改看重排序器的分數；見[已知限制](#6-cross-encoder-重排序)。
+門檻本身讀的是重排序器的分數；見[已知限制](#6-cross-encoder-重排序)。
 
 **為什麼重排序查詢要補上網站名稱。** 訪客常問「你們的電話是幾號？」或「貴校校長是誰？」，卻不會提到網站名稱。
 Cross-encoder 拿這個問題去比對標題是「聯絡我們 – 國立中央大學」的頁面，無法知道「貴校」指的就是那所大學。
@@ -446,6 +447,12 @@ confidence = max(score over the top-K passages)
 answer   if confidence ≥ project.confidence_threshold     （預設 0.35）
 abstain  otherwise
 ```
+
+分數來自重排序器。沒有安裝或執行失敗時，會問對話模型一次「這些段落有沒有答案」（`EVIDENCE_CHECK_ENABLED`，預設開啟），
+回答「沒有」就婉拒；這樣通過的回答會回報 `confidence: null`，因為「有」不是分數。這裡不用固定的 cosine 門檻：
+在校園測試集上，`nomic-embed-text` 的 cosine 分不出離題的問題（見 [`tools/evidence_eval`](tools/evidence_eval/README.md)）。
+軌跡的 `evidence_check` 會記錄由誰判斷，`/v1/system/status` 會回報這台伺服器能用哪一種。兩者都沒有時只剩融合後的名次，
+離題的問題也會被回答。
 
 婉拒是正式的結果之一：Agent 串流 `abstain`，用訪客的語言回覆文件沒有涵蓋這個問題，把訊息標為 `answered = false`，
 並記錄一筆經過正規化、去重、附出現次數的知識缺口。
@@ -574,6 +581,7 @@ flowchart LR
 | 實驗 | 量測什麼 | 結果 |
 | --- | --- | --- |
 | [檢索消融實驗](tools/retrieval_eval/README.md) | 在完整的 BEIR SciFact、NFCorpus 測試集與校園測試集上比較向量、關鍵字與 RRF，附 bootstrap 信賴區間；比較各搜尋後端 | 混合 RRF（k = 60）勝過只用向量：nDCG@10 在 SciFact 為 0.713 對 0.703、NFCorpus 0.352 對 0.347、校園測試集 0.842 對 0.759。 |
+| [證據門檻](tools/evidence_eval/README.md) | 沒有安裝 reranker 時，分數或聊天模型能不能分出答得出來與答不出來的問題 | 採用聊天模型檢查：證據已檢索到的 20 題中，Qwen3.5 4B 放行 19 題；28 題無法回答或不相關的問題全部拒答，融合分數則 28 題全部放行。 |
 | [校園測試集](tools/ncu_eval/README.md) | 針對國立中央大學網頁的 24 題中英雙語問題，附來源標註、事實要點和無法回答的負例 | 抓到一次擷取退化（nDCG@10 0.842 → 0.767），因此改成只丟掉跨頁重複的選單。 |
 | [爬蟲比較](tools/crawler_comparison/README.md) | 在重播的校園頁面上比較 Scrapling、Crawlee 和 Crawl4AI | 三者都保留了 28/28 個標註片段；Scrapling 冷啟動批次最短，因此選來做依主機的擷取。 |
 | [切塊](tools/chunk_eval/README.md) | 依章節切塊與遞迴切塊 | 有標題的文件自動使用依章節切塊。 |
@@ -884,6 +892,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `RETRIEVAL_TOP_K` | 6 | 重排序後交給模型的段落數。 |
 | `CONFIDENCE_THRESHOLD` | 0.35 | 預設的婉拒門檻，可依專案覆寫。 |
 | `RERANK_ENABLED` | `true` | 重排序。本機 cross-encoder 需要 `rerank` extra，沒有就略過。 |
+| `EVIDENCE_CHECK_ENABLED` | `true` | 沒有可用的重排序器時，請對話模型判斷段落裡有沒有答案（每題多一次呼叫） |
 | `RERANK_PROVIDER` | `local` | `cohere`、`jina` 或 `voyage` 使用它們的託管 API（`COHERE_API_KEY`、`JINA_API_KEY` 或 `VOYAGE_API_KEY`），每個問題的候選段落會送到該服務。 |
 | `RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | 本機 cross-encoder。 |
 | `RERANK_API_MODEL` | 依供應商 | `rerank-v3.5`（Cohere）、`jina-reranker-v2-base-multilingual`（Jina）、`rerank-2.5-lite`（Voyage）。 |
@@ -1182,6 +1191,10 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `done` | `{ answered, confidence, flagged }` | 一次，回答完成時最後送出 |
 | `error` | `{ code, message }` | 一次，回答無法完成時取代 `done` 最後送出 |
 
+模型還沒寫出任何文字就失敗、但已經找到段落時，訪客會看到簡短說明和這些段落，而不是 `error`：`done` 的 `answered` 是 `false`，
+軌跡的 `refusal_reason` 是 `"model_failed"`，原因記在 `model_failure`。其他時間點的模型失敗會以[模型錯誤代碼](#錯誤代碼)結束；
+模型以外的失敗則是 `stream_failed`。
+
 `POST /v1/guest/chat` 會串流 `status`、`token`、`citations` 和 `done`，或最後一個帶模型失敗代碼的 `error`。
 
 ---
@@ -1214,6 +1227,7 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `provider_not_configured` | 503 | 這個請求沒有可用的供應商 |
 | `empty_answer` | 502 / 串流 | 模型沒有回傳任何文字 |
 | `provider_error` | 503 / 串流 | 其他模型失敗 |
+| `stream_failed` | 串流 | 因模型以外的原因無法完成回答 |
 | `error` | 400 | 其他無效請求；請讀 `message` |
 
 模型失敗代碼只根據例外類型和 HTTP 狀態判斷，所以引用到訪客文字的供應商錯誤永遠不會進入回應或日誌。

@@ -56,6 +56,20 @@ describe("TraceViewer", () => {
     expect(screen.getByText("貴公司的退貨政策內容")).toBeInTheDocument();
   });
 
+  it("says what judged the evidence and why the model wrote nothing", () => {
+    renderTrace({
+      ...baseTrace,
+      answered: false,
+      confidence_score: null,
+      evidence_check: "model",
+      refusal_reason: "model_failed",
+      model_failure: "provider_auth_failed",
+    });
+    expect(screen.getByText(/對話模型（沒有可用的重排序器）/)).toBeInTheDocument();
+    expect(screen.getByText(/供應商拒絕了 API 金鑰/)).toBeInTheDocument();
+    expect(screen.getByText(/改為顯示找到的段落/)).toBeInTheDocument();
+  });
+
   it("shows an answered decision above threshold", () => {
     renderTrace(baseTrace);
     expect(screen.getByText("已回答")).toBeInTheDocument();

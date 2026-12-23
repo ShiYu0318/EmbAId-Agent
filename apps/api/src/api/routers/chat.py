@@ -17,13 +17,15 @@ from ...config import get_settings
 from ...db.models import Conversation, Message, Project
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
 from ...rag import pipeline
+from ...rag.fallback import passages_reply
 from ...rag.follow_ups import suggest_follow_ups
 from ...rag.markers import SourceMarkerFilter
 from ...rag.options import OptionsFilter, clarification_text
 from ...rag.types import ChatTurn
 from ...search.factory import get_search_backend
 from ..deps import KeyDep, SessionDep
-from ..errors import NotFound, ProviderUnavailable
+from ..errors import ModelFailure, NotFound, ProviderUnavailable
+from ..model_failures import EmptyAnswer, classify_model_failure, is_provider_error
 from ..validation import allowed_origin
 
 logger = logging.getLogger(__name__)
@@ -207,6 +209,7 @@ async def chat(
     conversation_id = conversation.id
     assistant_id = assistant.id
     conversation_locale = conversation.locale
+    chat_provider, chat_model = project.chat_provider, project.chat_model
     await session.commit()
 
     async def event_stream() -> AsyncIterator[str]:
@@ -218,6 +221,17 @@ async def chat(
                     yield frame
         except asyncio.CancelledError:
             raise
+        except ModelFailure as failure:
+            # Only the cause is logged: a provider's message can quote the visitor's text.
+            logger.warning(
+                "chat model call failed: code=%s provider=%s model=%s conversation=%s",
+                failure.code,
+                chat_provider,
+                chat_model,
+                conversation_id,
+            )
+            await session.rollback()
+            yield _frame("error", {"code": failure.code, "message": failure.message})
         except Exception:
             logger.exception("chat stream failed for conversation %s", conversation_id)
             await session.rollback()
@@ -262,7 +276,12 @@ async def chat(
             while (stage := await stages.get()) is not None:
                 name, detail = stage
                 yield _frame("status", {"stage": name, **detail})
-            prepared = task.result()
+            try:
+                prepared = task.result()
+            except Exception as exc:
+                if is_provider_error(exc):
+                    raise classify_model_failure(exc) from None
+                raise
         finally:
             # The task shares the request session. Let it exit before the session closes.
             task.cancel()
@@ -279,21 +298,44 @@ async def chat(
         collected: list[str] = []
         choices = OptionsFilter()
         markers = SourceMarkerFilter()
-        async for token in pipeline.stream_answer(runtime, prepared):
-            visible = markers.feed(choices.feed(token))
-            if visible:
-                collected.append(visible)
-                yield _frame("token", {"text": visible})
-        tail, options = choices.finish()
-        tail = markers.feed(tail) + markers.finish()
-        if tail:
-            collected.append(tail)
-            yield _frame("token", {"text": tail})
+        options: list[str] = []
+        failure: ModelFailure | None = None
+        try:
+            async for token in pipeline.stream_answer(runtime, prepared):
+                visible = markers.feed(choices.feed(token))
+                if visible:
+                    collected.append(visible)
+                    yield _frame("token", {"text": visible})
+            tail, options = choices.finish()
+            tail = markers.feed(tail) + markers.finish()
+            if tail:
+                collected.append(tail)
+                yield _frame("token", {"text": tail})
+            if not "".join(collected).strip() and not options:
+                raise EmptyAnswer
+        except Exception as exc:
+            failure = classify_model_failure(exc)
+            # Text already shown cannot be taken back, and without passages there is nothing
+            # to show instead. Otherwise the visitor still gets what was found.
+            if "".join(collected).strip() or not prepared.chunks:
+                raise failure from None
 
         answer = "".join(collected).rstrip()
-        if not answer:
-            if not options:
-                raise RuntimeError("the assistant returned no visible reply")
+        if failure is not None:
+            logger.warning(
+                "chat model call failed, showing passages: code=%s provider=%s model=%s "
+                "conversation=%s",
+                failure.code,
+                chat_provider,
+                chat_model,
+                conversation_id,
+            )
+            prepared.trace.answered = False
+            prepared.trace.refusal_reason = "model_failed"
+            prepared.trace.model_failure = failure.code
+            answer = passages_reply(prepared.chunks, prepared.locale)
+            yield _frame("token", {"text": answer})
+        elif not answer:
             answer = clarification_text(prepared.locale)
             yield _frame("token", {"text": answer})
         if options:

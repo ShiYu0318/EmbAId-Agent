@@ -13,6 +13,7 @@ from .db.session import dispose_engine, migrate
 from .ingestion.status import recover_periodically
 from .providers.checks import check_embedding_dimensions, embedding_check
 from .providers.registry import provider_status
+from .rag.evidence import gate_method
 from .rag.rerank import warm_up as warm_up_reranker
 from .search.factory import prepare_search_backend
 
@@ -119,6 +120,7 @@ def create_app() -> FastAPI:
             "search_backend": settings.search_backend,
             "providers": provider_status(settings),
             "embeddings": embedding_check(),
+            "evidence_check": gate_method(),
         }
 
     return app

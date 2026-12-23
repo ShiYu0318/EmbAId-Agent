@@ -957,10 +957,11 @@ async def test_options_only_replies_receive_visible_clarification(
         assert names[-1] == "done"
         assert completed.json()["total"] == 1
     else:
-        assert not assistant["content"]
-        assert "done" not in names
-        assert names[-1] == "error"
-        assert completed.json()["total"] == 0
+        # The model wrote nothing to show, so the passages are shown instead (#263).
+        assert "三十天內免費退貨" in assistant["content"]
+        assert assistant["refused"] is True
+        assert "quick_replies" not in names
+        assert names[-1] == "done"
 
 
 async def _stored_answer(client: AsyncClient, raw_key: str) -> object:

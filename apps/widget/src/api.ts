@@ -1,4 +1,5 @@
 import { SseParser } from "./sse";
+import { ServerError } from "./types";
 import type { Citation, EmbedOptions, Feedback, StreamHandlers, WidgetConfig } from "./types";
 
 export const DEFAULT_CONFIG: WidgetConfig = {
@@ -179,7 +180,7 @@ export class ApiClient {
       } else if (event === "error") {
         // The server reports a failure mid-stream in-band, since the status is already sent.
         const record = (payload ?? {}) as Record<string, unknown>;
-        handlers.onError?.(new Error(String(record.message ?? "stream failed")));
+        handlers.onError?.(new ServerError(String(record.message ?? "stream failed"), String(record.code ?? "error")));
       }
     };
 
