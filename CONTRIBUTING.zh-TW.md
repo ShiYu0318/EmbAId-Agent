@@ -29,6 +29,9 @@ EmbAId Agent 是開源、可自架的網站助理。產品與架構請先看 [RE
 | 維運 | `docker`、`.github/workflows` | 部署 image、服務設定與 CI |
 
 公開的說明文件放在 repo 根目錄或 `.github/`。本機的 `docs/` 資料夾被 git 忽略，clone 下來的人看不到。
+[AGENTS.md](AGENTS.md) 用一頁整理目錄、指令與程式碼依賴的規則，是寫給 coding agent 的，新加入的人也適用。
+其中任何一項改變時請一併更新。
+
 私人筆記、錄影、實驗與憑證都不要放進受版本控制的檔案。
 
 ## 開發環境

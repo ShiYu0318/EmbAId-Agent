@@ -30,6 +30,9 @@ workflow. Internal collaborators can branch in this repository; external contrib
 | Operations | `docker`, `.github/workflows` | Deployment images, service configuration and CI |
 
 Public guidance belongs at the repository root or in `.github/`. The local `docs/` folder is
+[AGENTS.md](AGENTS.md) is a one-page summary of the layout, the commands and the rules the code
+depends on, written for coding agents and useful to anyone new. Update it when one of them changes.
+
 ignored and is not delivered to someone who clones the repository. Keep private notes, recordings,
 experiments and credentials out of tracked files.
 
