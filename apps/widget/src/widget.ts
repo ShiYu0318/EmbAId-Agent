@@ -4,6 +4,7 @@ import { LAUNCHER_ICON_PATHS, clampSize, isDark, readableOn } from "./appearance
 import { createTranslator, format, resolveLocale, type MessageKey, type Translator } from "./i18n";
 import { renderMarkdown } from "./markdown";
 import { STYLES } from "./styles";
+import { ServerError } from "./types";
 import type { Citation, DoneInfo, EmbedOptions, Transport, WidgetConfig } from "./types";
 
 /** Dispatched on the document to open a floating widget from outside, e.g. the extension. */
@@ -986,13 +987,13 @@ export class ChatWidget {
     this.clearTyping(turn);
   }
 
-  private fail(turn: Turn): void {
+  private fail(turn: Turn, error?: Error): void {
     if (this.activeTurn !== turn) return;
     this.cancelActiveTurn();
     this.settleThought(turn);
     const row = turn.container ?? this.messageRow("assistant");
     const bubble = turn.bubble ?? this.el("div", "bubble");
-    bubble.textContent = this.t("errorNetwork");
+    bubble.textContent = this.t(error instanceof ServerError ? "errorAssistant" : "errorNetwork");
     if (!turn.container) {
       row.appendChild(bubble);
       this.log.appendChild(row);
@@ -1240,7 +1241,7 @@ export class ChatWidget {
           turn.streamDone = true;
           this.reveal(turn);
         }),
-        onError: live(() => this.fail(turn)),
+        onError: live((error) => this.fail(turn, error)),
       });
     } catch {
       if (!turn.streamDone) this.fail(turn);

@@ -53,6 +53,8 @@ class RetrievalTrace:
     evidence_check: str | None = None
     answered: bool = True
     refusal_reason: str | None = None
+    # Why the model wrote no answer, when the visitor was shown the passages instead.
+    model_failure: str | None = None
     timings_ms: dict[str, float] = field(default_factory=dict)
     # "provider/model" the project used for this answer, so history stays readable after the
     # project switches models.
@@ -79,6 +81,7 @@ class RetrievalTrace:
             "evidence_check": self.evidence_check,
             "answered": self.answered,
             "refusal_reason": self.refusal_reason,
+            "model_failure": self.model_failure,
             "timings_ms": dict(self.timings_ms),
             "first_token_ms": self.first_token_ms,
             "models": {"chat": self.chat_model, "embedding": self.embedding_model},

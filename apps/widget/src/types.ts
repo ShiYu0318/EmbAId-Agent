@@ -41,6 +41,14 @@ export interface DoneInfo {
   flagged: boolean;
 }
 
+/** A failure the server reported in the stream, as opposed to a lost connection. */
+export class ServerError extends Error {
+  constructor(message: string, readonly code: string) {
+    super(message);
+    this.name = "ServerError";
+  }
+}
+
 export interface StreamHandlers {
   onConversation?(conversationId: string, messageId: string): void;
   onStatus?(stage: string, detail: Record<string, unknown>): void;
