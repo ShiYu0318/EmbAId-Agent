@@ -8,6 +8,7 @@ numbers match the source list under the answer.
 """
 
 import re
+from collections.abc import Callable
 
 _OPEN = "[(（【"
 _CLOSE = "])）】"
@@ -25,6 +26,16 @@ _PARTIAL = re.compile(rf"[{re.escape(_OPEN)}]\s*(?:[Ss]?\d*(?:\s*[,，、;]\s*[S
 _CLOSED_BARE = re.compile(rf"[\[【]\s*{_BARE_LIST}\s*[\]】]$")
 _MAX_HELD = 32
 _CITATION = re.compile(r"\s*\[\d{1,2}\]")
+_SENTENCE_END = re.compile(r"[。！？!?\n]|\.(?=\s)")
+_ENDINGS = " \t\n。！？!?."
+_MAX_SENTENCE = 400
+
+
+def _last_sentence(text: str) -> str:
+    """The sentence a marker at the end of ``text`` belongs to, also when it follows the stop."""
+    text = strip_citations(text).rstrip(_ENDINGS)
+    ends = [match.end() for match in _SENTENCE_END.finditer(text)]
+    return text[ends[-1] :] if ends else text
 
 
 def strip_citations(text: str) -> str:
@@ -33,11 +44,25 @@ def strip_citations(text: str) -> str:
 
 
 class CitationMarkers:
-    """Rewrites source ids in a streamed answer and remembers which passages were cited."""
+    """Rewrites source ids in a streamed answer and remembers which passages were cited.
 
-    def __init__(self, passages: int, *, inline: bool = True) -> None:
+    ``check`` gets the sentence and the cited position and returns the position to cite.
+    """
+
+    def __init__(
+        self,
+        passages: int,
+        *,
+        inline: bool = True,
+        check: Callable[[str, int], int] | None = None,
+    ) -> None:
         self._passages = passages
         self._inline = inline
+        self._check = check
+        self._recent = ""
+        # Numbers shown since the last text, and where the next marker still joins them.
+        self._group: list[int] = []
+        self._group_end = -1
         self._pending = ""
         self._last = ""
         self._in_code = False
@@ -58,7 +83,9 @@ class CitationMarkers:
 
     def _rewrite(self, text: str) -> str:
         shown = _MARKER.sub(self._number, text)
+        self._recent = (self._recent + text)[-_MAX_SENTENCE:]
         if text:
+            self._group_end = 0 if self._group_end == len(text) else -1
             self._last = text[-1]
             self._in_code ^= bool(text.count("`") % 2)
         return shown
@@ -72,17 +99,26 @@ class CitationMarkers:
             in_code = self._in_code ^ bool(match.string.count("`", 0, match.start()) % 2)
             if not self._inline or index_like or in_code:
                 return match[0]
+        if match.start() != self._group_end:
+            self._group = []
+        self._group_end = match.end()
         numbers: list[int] = []
+        found = False
         for digits in re.findall(r"\d+", match["ids"] or bare or ""):
             position = int(digits) - 1
             if not 0 <= position < self._passages:
                 continue
+            if self._check is not None:
+                written = self._recent + match.string[: match.start()]
+                position = self._check(_last_sentence(_MARKER.sub("", written)), position)
             if position not in self.cited:
                 self.cited.append(position)
             number = self.cited.index(position) + 1
-            if number not in numbers:
+            found = True
+            if number not in self._group:
+                self._group.append(number)
                 numbers.append(number)
-        if bare is not None and not numbers:
+        if bare is not None and not found:
             return match[0]
         if not self._inline:
             return ""

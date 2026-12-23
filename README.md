@@ -516,7 +516,10 @@ normalized, deduplicated knowledge gap with an occurrence counter.
 The prompt carries the persona and system prompt, the numbered passages and an instruction to answer
 only from them and to name the passage behind every fact. While the answer streams, those ids become
 citation numbers in order of first use, ids that lead nowhere are dropped, and the source list keeps
-only the cited passages, so `[2]` in the text is the second source. If the model names no passage, every
+only the cited passages, so `[2]` in the text is the second source. Small models often write a right fact
+with the wrong id, so each id is first compared with its sentence: when the passage it names lacks the
+sentence's figures and words and one other passage clearly has them, that passage is cited instead
+([how well this works](tools/citation_eval/README.md)). If the model names no passage, every
 passage it was given is listed. `INLINE_CITATIONS_ENABLED=false` removes the numbers and always lists
 them all.
 
@@ -681,6 +684,7 @@ per-question data and a command to rerun them.
 | [Graph reranking](tools/graph_eval/README.md) | Lexical and host-graph diffusion for two-source questions | Kept experimental; gains and losses roughly cancel. |
 | [Evidence criticism](tools/critic_eval/README.md) | A local critic model checking answers against retrieved pages | Kept experimental; it missed some unsupported answers. |
 | [Citation check](tools/support_eval/README.md) | Whether the figures in a cited sentence are in its source | Adopted: 0 of 18 correct statements flagged, 12 of 14 changed figures caught. Embedding similarity could not tell them apart. |
+| [Source ids](tools/citation_eval/README.md) | Whether an id leads to the passage the fact came from | Adopted: right for 72 of 75 llama3 answers instead of 60, and 76 of 76 qwen3.5:4b answers instead of 75. No right id was changed to a wrong one. |
 | [Provider adapters](tools/provider_eval/README.md) | Chat, embedding and reranking adapters | Guidance for choosing models separately for chat and embeddings. |
 | [Campus demo](tools/ncu_demo/README.md) | A replay of source-checked answers and a refusal | A recorded walkthrough for presentations. |
 
