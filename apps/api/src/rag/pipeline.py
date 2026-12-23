@@ -16,7 +16,7 @@ from ..search.base import SearchBackend
 from .evidence import passages_answer
 from .grounding import grounded_query, site_name_from_titles
 from .injection import overrides_instructions
-from .overview import overview_passages
+from .overview import ask_which_document, overview_passages
 from .prompt import (
     build_citations,
     build_direct_messages,
@@ -446,7 +446,18 @@ async def prepare(
 
     await stage("understand")
 
-    summary = await overview_passages(session, project, question, retrieval_params(project).top_k)
+    top_k = retrieval_params(project).top_k
+    summary = await overview_passages(session, project, question, top_k)
+    if not summary and (
+        ask := await ask_which_document(session, project, question, resolved_locale)
+    ):
+        # The conversation may already have named the document.
+        started = time.perf_counter()
+        trace.rewritten_query = await rewrite_query(runtime.chat_model, question, history)
+        trace.timings_ms["rewrite"] = elapsed_ms(started)
+        summary = await overview_passages(session, project, trace.rewritten_query, top_k)
+        if not summary:
+            return prepared(answer=ask, confidence=None)
     if summary:
         trace.evidence_check = "document"
         await stage("compose", sources=len(summary))

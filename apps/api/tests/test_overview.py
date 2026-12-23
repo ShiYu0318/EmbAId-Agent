@@ -97,7 +97,6 @@ async def test_the_opening_and_the_conclusion_are_the_evidence(
 @pytest.mark.parametrize(
     ("question", "titles"),
     [
-        ("這份文件在講什麼？", ["入學指南", "住宿手冊"]),
         ("總結《指南》", ["入學指南", "選課指南"]),
         ("總結《不存在的文件》", ["入學指南"]),
     ],
@@ -115,6 +114,126 @@ async def test_an_unclear_document_falls_back_to_retrieval(
     events = await _ask(authed_client, key, question)
     assert events["trace"]["evidence_check"] != "document"
     assert events["trace"]["rewritten_query"]
+
+
+@pytest.mark.parametrize(
+    ("question", "title"),
+    [
+        ("登山安全指南這份文件在講什麼？", "登山安全指南.pdf"),
+        ("請問登山安全指南在講什麼？", "登山安全指南.pdf"),
+        ("幫我總結登山安全指南的重點", "登山安全指南.pdf"),
+        ("安全指南這份文件的重點是什麼？", "登山安全指南.pdf"),
+        ("What is the Safety Guide about?", "Safety Guide.pdf"),
+        ("Summarize the Safety Guide", "Safety Guide.pdf"),
+        ("What is the safety document about?", "Safety Guide.pdf"),
+    ],
+)
+async def test_a_title_without_quotes_names_the_document(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    stub_providers: FakeChatModel,  # noqa: F811
+    question: str,
+    title: str,
+) -> None:
+    project_id, key = await _project_with_key(authed_client)
+    await _add(project_id, title, ["要找的內容"])
+    await _add(project_id, "會員手冊.pdf", ["別的內容"])
+
+    events = await _ask(authed_client, key, question)
+
+    assert events["trace"]["evidence_check"] == "document"
+    assert {item["title"] for item in events["citations"]["items"]} == {title}
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["介紹退款", "退款在講什麼？", "總結退款規定的例外", "What is the refund about?"],
+)
+async def test_a_word_from_a_title_does_not_name_the_document(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    stub_providers: FakeChatModel,  # noqa: F811
+    question: str,
+) -> None:
+    project_id, key = await _project_with_key(authed_client)
+    await _add(project_id, "退款規定.pdf", ["內容"])
+    await _add(project_id, "Refund rules.pdf", ["內容"])
+    events = await _ask(authed_client, key, question)
+    assert events["trace"]["evidence_check"] != "document"
+    assert events["trace"]["rewritten_query"]
+
+
+async def test_an_unnamed_document_is_asked_for(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    stub_providers: FakeChatModel,  # noqa: F811
+) -> None:
+    project_id, key = await _project_with_key(authed_client)
+    long_title = "二〇二七年春季登山活動" * 5 + ".pdf"
+    await _add(project_id, "入學指南.pdf", ["入學的內容"])
+    await _add(project_id, "住宿手冊 | 學務處「宿舍」", ["住宿的內容"])
+    await _add(project_id, long_title, ["活動的內容"])
+    await _add(project_id, "停用文件", ["停用的內容"], enabled=False)
+
+    events = await _ask(authed_client, key, "這份文件在講什麼？")
+
+    assert events["done"] == {"answered": True, "confidence": None, "flagged": False}
+    assert events["citations"]["items"] == []
+    assert "哪一份文件" in events["token"]["text"]
+    assert not stub_providers.prompts
+    gaps = await authed_client.get(f"/v1/projects/{project_id}/knowledge-gaps")
+    assert gaps.json() == []
+
+    # Each choice is a complete question, so tapping it answers from that document.
+    choices = events["quick_replies"]["items"]
+    assert len(choices) == 3 and all(len(choice) <= 40 for choice in choices)
+    titles = ["入學指南.pdf", "住宿手冊 | 學務處「宿舍」", long_title]
+    for choice in choices:
+        answered = await _ask(authed_client, key, choice)
+        assert answered["trace"]["evidence_check"] == "document"
+        titles.remove(answered["citations"]["items"][0]["title"])
+    assert titles == []
+
+
+async def test_many_documents_are_not_listed(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    stub_providers: FakeChatModel,  # noqa: F811
+) -> None:
+    project_id, key = await _project_with_key(authed_client)
+    for number in range(5):
+        await _add(project_id, f"文件{number}", ["內容"])
+    events = await _ask(authed_client, key, "What is this document about?")
+    assert "Which document" in events["token"]["text"]
+    assert "quick_replies" not in events
+
+
+async def test_the_conversation_can_tell_which_document_is_meant(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    stub_providers: FakeChatModel,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def rewrite(model: object, question: str, history: object) -> str:
+        return "入學指南在講什麼？" if history else question
+
+    monkeypatch.setattr("src.rag.pipeline.rewrite_query", rewrite)
+    project_id, key = await _project_with_key(authed_client)
+    await _add(project_id, "入學指南.pdf", ["入學的內容"])
+    await _add(project_id, "住宿手冊.pdf", ["住宿的內容"])
+
+    first = await _ask(authed_client, key, "總結《入學指南》")
+    response = await authed_client.post(
+        "/v1/chat",
+        json={
+            "message": "這份文件在講什麼？",
+            "conversation_id": first["conversation"]["conversation_id"],
+        },
+        headers={"X-API-Key": key},
+    )
+    events = dict(parse_sse(response.text))
+    assert events["trace"]["evidence_check"] == "document"
+    assert events["citations"]["items"][0]["title"] == "入學指南.pdf"
 
 
 async def test_other_projects_and_disabled_documents_stay_out(

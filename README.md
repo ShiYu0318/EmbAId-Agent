@@ -445,7 +445,9 @@ records both the original question and the query used.
 
 A request to summarise a whole document ("what is this document about?", 「總結《入學指南》」) resembles no
 passage in particular. When it names one document, or the project has only one, it is answered from that
-document's opening, its summary and conclusion sections and a spread of the rest, without a search.
+document's opening, its summary and conclusion sections and a spread of the rest, without a search. Quotes
+around the title are optional when it is written in full. "This document" in a project with several is
+answered by asking which one, with up to four titles to tap, and is not recorded as a knowledge gap.
 
 ### 3. Hybrid retrieval
 
