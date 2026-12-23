@@ -48,6 +48,9 @@ class RetrievalTrace:
     reranked_hits: list[dict[str, Any]] = field(default_factory=list)
     confidence_score: float | None = None
     confidence_threshold: float | None = None
+    # What decided whether to answer: "reranker" (score against the threshold), "model" (the
+    # chat model judged the passages) or "fused" (ranks only, neither was available).
+    evidence_check: str | None = None
     answered: bool = True
     refusal_reason: str | None = None
     timings_ms: dict[str, float] = field(default_factory=dict)
@@ -73,6 +76,7 @@ class RetrievalTrace:
             "reranked_hits": self.reranked_hits,
             "confidence_score": self.confidence_score,
             "confidence_threshold": self.confidence_threshold,
+            "evidence_check": self.evidence_check,
             "answered": self.answered,
             "refusal_reason": self.refusal_reason,
             "timings_ms": dict(self.timings_ms),

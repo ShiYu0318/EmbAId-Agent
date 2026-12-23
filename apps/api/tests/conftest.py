@@ -32,6 +32,8 @@ def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("QUEUE_ENABLED", "false")
     monkeypatch.setenv("SEARCH_BACKEND", "sqlite_faiss")
     monkeypatch.setenv("RERANK_ENABLED", "false")
+    # Tests of the evidence check turn it on; elsewhere it would add a model call per question.
+    monkeypatch.setenv("EVIDENCE_CHECK_ENABLED", "false")
     monkeypatch.setenv("CONTEXTUAL_EMBEDDING_ENABLED", "false")
     get_settings.cache_clear()
     from src.security.rate_limit import limiter

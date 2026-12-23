@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Query, Response, status
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -12,6 +13,7 @@ from ...config import get_settings
 from ...db.models import Document, FlaggedQuestion, Organization, Project, User
 from ...ingestion import jobs
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
+from ...rag.evidence import passages_answer
 from ...rag.grounding import grounded_query
 from ...rag.pipeline import site_name
 from ...rag.prompt import sanitize
@@ -161,12 +163,13 @@ async def list_gaps(
 
 
 async def _related_passages(
-    session: AsyncSession, project: Project, question: str
+    session: AsyncSession, project: Project, question: str, model: BaseChatModel
 ) -> list[tuple[str, str]]:
     """Passages relevant enough to answer from, as (title, text); none on failure.
 
     The reranker keeps only passages that clear the project's confidence threshold, the bar
-    that made this question a gap. Without a reranker every retrieved passage is kept.
+    that made this question a gap. Without a reranker the chat model decides whether the
+    passages help at all, and they are kept or dropped together.
     """
     settings = get_settings()
     trace = RetrievalTrace(original_query=question)
@@ -194,8 +197,15 @@ async def _related_passages(
         chunk
         for chunk in chunks
         if chunk.rerank_score is None or chunk.rerank_score >= project.confidence_threshold
-    ]
-    return [(chunk.document_title, chunk.content) for chunk in relevant[:DRAFT_PASSAGES]]
+    ][:DRAFT_PASSAGES]
+    if (
+        relevant
+        and settings.evidence_check_enabled
+        and all(chunk.rerank_score is None for chunk in relevant)
+        and await passages_answer(model, question, relevant) is False
+    ):
+        return []
+    return [(chunk.document_title, chunk.content) for chunk in relevant]
 
 
 def _draft_request(question: str, passages: list[tuple[str, str]], language: str) -> str:
@@ -225,7 +235,7 @@ async def draft_answer(gap_id: str, user: CurrentUser, session: SessionDep) -> D
     except ProviderNotConfiguredError as exc:
         raise ProviderUnavailable(str(exc)) from exc
 
-    passages = await _related_passages(session, project, gap.question_text)
+    passages = await _related_passages(session, project, gap.question_text, model)
     language = _language(project.default_locale)
     if passages:
         response = await model.ainvoke(
