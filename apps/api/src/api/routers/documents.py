@@ -111,6 +111,8 @@ class ChunkPayload(BaseModel):
     ordinal: int
     content: str
     trust_score: float
+    page: int | None = None
+    page_end: int | None = None
 
 
 class DocumentPayload(BaseModel):
@@ -300,6 +302,8 @@ async def get_document(document_id: str, user: CurrentUser, session: SessionDep)
                 ordinal=chunk.ordinal,
                 content=chunk.content,
                 trust_score=chunk.trust_score,
+                page=(chunk.meta or {}).get("page"),
+                page_end=(chunk.meta or {}).get("page_end"),
             )
             for chunk in chunks
         ],

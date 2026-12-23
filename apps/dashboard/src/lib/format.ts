@@ -1,4 +1,4 @@
-import type { Locale } from "@/lib/i18n";
+import type { Locale, TranslateFn } from "@/lib/i18n";
 
 // The API stores UTC; SQLite drops the offset, so treat bare timestamps as UTC.
 export function parseTimestamp(value: string): Date {
@@ -72,4 +72,10 @@ export function formatPercent(value: number | null, locale: Locale, fractionDigi
 export function formatDecimal(value: number | null, digits = 2): string {
   if (value === null || value === undefined) return "—";
   return value.toFixed(digits);
+}
+
+/** "p. 4" or "p. 4–5" for a passage of a PDF. */
+export function pageLabel(t: TranslateFn, page: number, pageEnd?: number | null): string {
+  const range = pageEnd && pageEnd > page ? `${page}–${pageEnd}` : String(page);
+  return t("common.page", { page: range });
 }

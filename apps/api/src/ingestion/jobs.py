@@ -35,6 +35,7 @@ from .connectors import build_connector
 from .contextual import contextualize, embedding_inputs
 from .crawl_errors import CrawlFailure, format_source_error
 from .loaders import LoadedDocument, join_pages, load_document
+from .locations import locate_chunks
 from .ocr import OcrUnavailableError, merge_pages, ocr_pages
 from .web import (
     DEFAULT_MAX_PAGES,
@@ -181,6 +182,7 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
                 raise CrawlFailure("The project for this document no longer exists.")
 
             title = None
+            page_starts: tuple[tuple[int, int], ...] = ()
             if document.storage_key:
                 data = await runtime.storage(ctx).get(document.storage_key)
                 await enter("parse")
@@ -191,10 +193,10 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
                     filename=document.storage_key,
                     allow_scanned=ocr_enabled,
                 )
-                text = loaded.text
+                text, page_starts = loaded.text, loaded.page_starts
                 if ocr_enabled and loaded.scanned_pages:
                     await enter("ocr")
-                    text = await _ocr_scanned_pages(ctx, project, data, loaded)
+                    text, page_starts = await _ocr_scanned_pages(ctx, project, data, loaded)
             elif document.url:
                 page = await fetch_page(
                     document.url, fetcher=runtime.page_fetcher(ctx), on_step=enter
@@ -213,6 +215,7 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
                 )
                 if not chunks:
                     raise CrawlFailure(status.EMPTY)
+                locations = await asyncio.to_thread(locate_chunks, text, chunks, page_starts)
                 await enter("embed")
                 contextual = await contextualize(
                     chunks,
@@ -244,7 +247,7 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
                 count = 0
                 if not unchanged:
                     count = await _index_document(
-                        ctx, session, project, document, chunks, contextual, vectors
+                        ctx, session, project, document, chunks, contextual, vectors, locations
                     )
                 document.content_hash = digest
                 document.status = "ready"
@@ -267,7 +270,7 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
 
 async def _ocr_scanned_pages(
     ctx: dict[str, Any], project: Project, data: bytes, loaded: LoadedDocument
-) -> str:
+) -> tuple[str, tuple[tuple[int, int], ...]]:
     limit = get_settings().ocr_max_pages
     scanned = loaded.scanned_pages
     if len(scanned) > limit:
@@ -277,10 +280,10 @@ async def _ocr_scanned_pages(
         )
     model = runtime.ocr_model(ctx, project)
     recognized = await ocr_pages(model, data, scanned)
-    text = join_pages(merge_pages(loaded.page_texts, recognized))
+    text, page_starts = join_pages(merge_pages(loaded.page_texts, recognized))
     if not text.strip():
         raise CrawlFailure(status.OCR_EMPTY)
-    return text
+    return text, page_starts
 
 
 async def _index_document(
@@ -291,6 +294,7 @@ async def _index_document(
     chunks: list[str],
     contextual: list[str | None],
     vectors: list[list[float]],
+    locations: list[dict[str, Any]],
 ) -> int:
     backend = runtime.search_backend(ctx)
     await session.execute(
@@ -308,9 +312,11 @@ async def _index_document(
             ordinal=ordinal,
             content=chunk,
             contextual_content=context,
-            meta={"title": document.title, "url": document.url},
+            meta={"title": document.title, "url": document.url, **location},
         )
-        for ordinal, (chunk, context) in enumerate(zip(chunks, contextual, strict=True))
+        for ordinal, (chunk, context, location) in enumerate(
+            zip(chunks, contextual, locations, strict=True)
+        )
     ]
     session.add_all(rows)
     await session.flush()
