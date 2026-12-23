@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
@@ -245,7 +245,7 @@ async def chat(
                 },
             )
 
-    async def answer_stream() -> AsyncIterator[str]:
+    async def answer_stream() -> AsyncGenerator[str]:
         yield _frame(
             "conversation",
             {"conversation_id": conversation_id, "message_id": assistant_id},
@@ -389,15 +389,15 @@ async def chat(
 
         # After done, so the answer and its footer never wait for this extra model call.
         if prepared.trace.answered and prepared.chunks and prepared.needs_model and not options:
-            items = await suggest_follow_ups(
+            follow_ups = await suggest_follow_ups(
                 runtime.chat_model,
                 question=payload.message,
                 answer=strip_citations(answer),
                 passages=[chunk.content for chunk in prepared.chunks],
                 locale=prepared.locale,
             )
-            if items:
-                yield _frame("follow_ups", {"items": items})
+            if follow_ups:
+                yield _frame("follow_ups", {"items": follow_ups})
 
     return StreamingResponse(
         event_stream(),

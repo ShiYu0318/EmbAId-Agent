@@ -4,6 +4,7 @@ from typing import Any
 
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
+from pydantic import SecretStr
 
 from ..config import DEFAULT_LOCAL_CHAT_MODEL, Settings, get_settings
 from .embedding_tasks import with_task_prefixes
@@ -56,6 +57,10 @@ EMBEDDING_PROVIDERS: tuple[str, ...] = (
     *(name for name, spec in COMPATIBLE_PROVIDERS.items() if spec.embeddings),
     *CLOUD_PROVIDERS,
 )
+
+
+def _secret(value: str | None) -> SecretStr | None:
+    return SecretStr(value) if value else None
 
 
 def _module(name: str, extra: str) -> Any:
@@ -129,12 +134,14 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
         from langchain_anthropic import ChatAnthropic
 
         return ChatAnthropic(
-            model=model,
-            api_key=settings.anthropic_api_key,
+            model_name=model,
+            api_key=SecretStr(settings.anthropic_api_key),
             streaming=streaming,
             # Current Claude models think before answering by default, and thinking counts
             # toward max_tokens; a tight cap could cut an answer off. It is a ceiling, not a cost.
-            max_tokens=ANTHROPIC_MAX_TOKENS,
+            max_tokens_to_sample=ANTHROPIC_MAX_TOKENS,
+            timeout=None,
+            stop=None,
         )
 
     if provider == "openai":
@@ -143,7 +150,10 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
         from langchain_openai import ChatOpenAI
 
         return ChatOpenAI(
-            model=model, api_key=settings.openai_api_key, streaming=streaming, stream_usage=True
+            model=model,
+            api_key=SecretStr(settings.openai_api_key),
+            streaming=streaming,
+            stream_usage=True,
         )
 
     if provider == "ollama":
@@ -169,7 +179,11 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
 
         base_url, key = _compatible_endpoint(provider, settings)
         return ChatOpenAI(
-            model=model, api_key=key, base_url=base_url, streaming=streaming, stream_usage=True
+            model=model,
+            api_key=SecretStr(key),
+            base_url=base_url,
+            streaming=streaming,
+            stream_usage=True,
         )
 
     if provider in CLOUD_PROVIDERS:
@@ -180,7 +194,7 @@ def build_chat_model(provider: str, model: str, streaming: bool = True) -> BaseC
             return AzureChatOpenAI(
                 azure_deployment=model,  # Azure addresses models by deployment name
                 azure_endpoint=settings.azure_openai_endpoint,
-                api_key=settings.azure_openai_api_key,
+                api_key=_secret(settings.azure_openai_api_key),
                 api_version=settings.azure_openai_api_version,
                 streaming=streaming,
                 stream_usage=True,
@@ -211,7 +225,7 @@ def _build_embeddings(provider: str, model: str) -> Embeddings:
             raise ProviderNotConfiguredError("openai_api_key is not set")
         from langchain_openai import OpenAIEmbeddings
 
-        return OpenAIEmbeddings(model=model, api_key=settings.openai_api_key)
+        return OpenAIEmbeddings(model=model, api_key=SecretStr(settings.openai_api_key))
 
     if provider == "ollama":
         from langchain_ollama import OllamaEmbeddings
@@ -224,7 +238,7 @@ def _build_embeddings(provider: str, model: str) -> Embeddings:
         base_url, key = _compatible_endpoint(provider, settings)
         # Send raw text: OpenAI's tokenizer-based chunking does not apply to other models.
         return OpenAIEmbeddings(
-            model=model, api_key=key, base_url=base_url, check_embedding_ctx_length=False
+            model=model, api_key=SecretStr(key), base_url=base_url, check_embedding_ctx_length=False
         )
 
     if provider in CLOUD_PROVIDERS:
@@ -235,7 +249,7 @@ def _build_embeddings(provider: str, model: str) -> Embeddings:
             return AzureOpenAIEmbeddings(
                 azure_deployment=model,
                 azure_endpoint=settings.azure_openai_endpoint,
-                api_key=settings.azure_openai_api_key,
+                api_key=_secret(settings.azure_openai_api_key),
                 api_version=settings.azure_openai_api_version,
             )
         if provider == "bedrock":

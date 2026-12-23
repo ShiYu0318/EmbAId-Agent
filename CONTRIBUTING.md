@@ -168,6 +168,7 @@ uv run --frozen pytest -q
 ```
 
 The API suite isolates application settings from developer `.env` files and exported model
+uv run --frozen mypy src
 credentials, and uses an in-memory application database. Tests may load an explicit temporary
 configuration file when configuration loading is what they exercise. Unit tests use fake model
 providers; passing them does not establish live-model quality or production readiness.

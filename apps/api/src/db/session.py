@@ -39,7 +39,7 @@ def get_engine() -> AsyncEngine:
             kwargs["poolclass"] = StaticPool
             kwargs["connect_args"] = {"check_same_thread": False}
             kwargs.pop("pool_pre_ping")
-        _engine = create_async_engine(url, **kwargs)  # type: ignore[arg-type]
+        _engine = create_async_engine(url, **kwargs)
     return _engine
 
 

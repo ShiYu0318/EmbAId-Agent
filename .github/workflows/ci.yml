@@ -103,6 +103,7 @@ jobs:
       # Exercise optional adapters with local fixtures and no provider credentials.
       - run: uv sync --locked --extra dev --extra qdrant --extra bedrock --extra ocr --extra ocr-local --extra sqlite-vec --extra scrapling
       - run: uv run --frozen ruff check .
+      - run: uv run --frozen mypy src
       - run: uv run --frozen pytest -q -rs
       - name: Exercise the MCP bridge against the API
         working-directory: tools/embaid_mcp
