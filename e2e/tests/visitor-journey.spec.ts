@@ -35,13 +35,13 @@ async function openSite(page: Page, snippet: string): Promise<void> {
   await page.goto(SITE);
 }
 
-test("an owner sets up an agent and a visitor gets a cited answer or an honest refusal", async ({ page, context }) => {
+test("an owner sets up an agent and a visitor gets a cited answer or an honest refusal", async ({ page, context }, testInfo) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
 
   // --- The owner creates an account and a project, and imports a document.
   await page.goto("/login?mode=signup");
-  await page.getByLabel("Email").fill("owner@example.com");
+  await page.getByLabel("Email").fill(`owner${testInfo.retry}@example.com`); // the server outlives a failed attempt
   await page.getByLabel("Password", { exact: true }).fill("sup3r-secret-pass");
   await page.getByRole("button", { name: "Sign up" }).click();
   await page.getByRole("button", { name: "Create your first project" }).click();
@@ -57,6 +57,7 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
   await page.getByRole("link", { name: "Deploy" }).last().click();
   await page.getByLabel("Website address").fill(SITE);
   await page.getByRole("button", { name: /Create snippet|Allow/ }).click();
+  await expect(page.getByText(`${SITE} can now use this key.`)).toBeVisible();
   const snippet = (await page.locator("pre.code-block").first().textContent()) ?? "";
   expect(snippet).toContain("/widget.js");
 

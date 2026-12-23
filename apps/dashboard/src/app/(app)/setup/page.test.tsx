@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -140,6 +140,45 @@ describe("Setup flow", () => {
     expect(await screen.findByText(`已允許 ${SITE} 使用這把金鑰。`)).toBeInTheDocument();
     expect(mocks.update).toHaveBeenCalledWith("proj_test", "key_saved", { allowed_origins: [window.location.origin, SITE] });
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it("adds the site to the key the previous step is still creating", async () => {
+    let finish: (created: unknown) => void = () => {};
+    mocks.create.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    mocks.create.mockResolvedValue({ key: "pub_second", id: "key_2", allowed_origins: [] });
+    mocks.verify.mockResolvedValue({ id: "key_1", allowed_origins: [window.location.origin] });
+    mocks.update.mockResolvedValue({});
+    mocks.step = "2";
+    mocks.status = { ...BLANK, hasDocuments: true };
+    const view = page();
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+
+    // The owner moves on and submits the website before the first key is back.
+    mocks.step = "3";
+    view.rerender(<I18nProvider><SetupPage /></I18nProvider>);
+    fireEvent.change(await screen.findByLabelText("網站網址"), { target: { value: SITE } });
+    fireEvent.click(screen.getByRole("button", { name: "產生嵌入碼" }));
+    await act(async () => finish({ key: "pub_first", id: "key_1", allowed_origins: [window.location.origin] }));
+
+    expect(await screen.findByText(`已允許 ${SITE} 使用這把金鑰。`)).toBeInTheDocument();
+    expect(screen.getByText(/data-key="pub_first"/)).toBeInTheDocument();
+    expect(mocks.create).toHaveBeenCalledTimes(1);
+    expect(mocks.update).toHaveBeenCalledWith("proj_test", "key_1", { allowed_origins: [window.location.origin, SITE] });
+  });
+
+  it("still creates a key after an earlier attempt failed", async () => {
+    mocks.create.mockRejectedValueOnce(new Error("offline"));
+    mocks.step = "2";
+    mocks.status = { ...BLANK, hasDocuments: true };
+    const view = page();
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+
+    mocks.step = "3";
+    view.rerender(<I18nProvider><SetupPage /></I18nProvider>);
+    fireEvent.change(await screen.findByLabelText("網站網址"), { target: { value: SITE } });
+    fireEvent.click(screen.getByRole("button", { name: "產生嵌入碼" }));
+
+    expect(await screen.findByText(/data-key="pub_minted"/)).toBeInTheDocument();
   });
 
   it("marks finished steps from project state", async () => {
