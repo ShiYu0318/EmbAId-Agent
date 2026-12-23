@@ -1,5 +1,6 @@
 import os
 from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -16,8 +17,15 @@ def no_follow_up_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("src.api.routers.chat.suggest_follow_ups", none)
 
 
+@pytest.fixture(scope="session")
+def data_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    # One folder per run: the search backend is kept between tests and holds its files open.
+    return tmp_path_factory.mktemp("data")
+
+
 @pytest.fixture(autouse=True)
-def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def isolated_settings(monkeypatch: pytest.MonkeyPatch, data_dir: Path) -> Iterator[None]:
+    from src import storage
     from src.config import Settings, get_settings
 
     # Developer credentials and persistent databases must never configure unit tests.
@@ -35,12 +43,19 @@ def isolated_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     # Tests of the evidence check turn it on; elsewhere it would add a model call per question.
     monkeypatch.setenv("EVIDENCE_CHECK_ENABLED", "false")
     monkeypatch.setenv("CONTEXTUAL_EMBEDDING_ENABLED", "false")
+    # Uploads and indexes of tests must not land in the developer's ./data either.
+    monkeypatch.setenv("FAISS_INDEX_DIR", str(data_dir / "indices"))
+    monkeypatch.setattr(
+        storage.LocalStorage.__init__, "__defaults__", (str(data_dir / "objects"),)
+    )
+    storage.get_storage.cache_clear()
     get_settings.cache_clear()
     from src.security.rate_limit import limiter
 
     limiter.reset()
     yield
     get_settings.cache_clear()
+    storage.get_storage.cache_clear()
 
 
 @pytest.fixture

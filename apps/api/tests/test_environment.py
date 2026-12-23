@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -49,3 +50,15 @@ def test_exported_mixed_case_settings_are_isolated() -> None:
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_files_and_indexes_stay_out_of_the_data_folder(tmp_path_factory: Any) -> None:
+    from src.config import get_settings
+    from src.storage import LocalStorage, get_storage
+
+    storage = get_storage()
+    assert isinstance(storage, LocalStorage)
+    temporary = tmp_path_factory.getbasetemp().resolve()
+
+    assert storage.root.resolve().is_relative_to(temporary)
+    assert Path(get_settings().faiss_index_dir).resolve().is_relative_to(temporary)
