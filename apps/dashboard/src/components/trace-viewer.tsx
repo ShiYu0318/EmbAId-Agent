@@ -159,6 +159,7 @@ const EVIDENCE_CHECKS: Record<string, string> = {
   reranker: "trace.evidenceReranker",
   model: "trace.evidenceModel",
   fused: "trace.evidenceFused",
+  document: "trace.evidenceDocument",
 };
 const MODEL_FAILURES: Record<string, string> = {
   model_timeout: "trace.failureModelTimeout",
@@ -229,6 +230,9 @@ export function TraceViewer({ trace, chunks = {} }: { trace: RetrievalTrace; chu
             <p className="muted">
               {t("trace.evidenceCheck")}: {labelOf(t, EVIDENCE_CHECKS, trace.evidence_check)}
             </p>
+          ) : null}
+          {trace.repeats_skipped ? (
+            <p className="muted">{t("trace.repeatsSkipped", { count: trace.repeats_skipped })}</p>
           ) : null}
           {trace.model_failure ? (
             <p className="muted">

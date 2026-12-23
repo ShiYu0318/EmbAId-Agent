@@ -23,6 +23,15 @@ class RetrievedChunk:
     end: int | None = None
 
 
+def chunk_location(meta: dict[str, Any] | None) -> dict[str, int]:
+    """The page and character range stored with a chunk, for RetrievedChunk's fields."""
+    return {
+        key: value
+        for key in ("page", "page_end", "start", "end")
+        if isinstance(value := (meta or {}).get(key), int)
+    }
+
+
 @dataclass(slots=True)
 class Citation:
     chunk_id: str
@@ -63,8 +72,11 @@ class RetrievalTrace:
     confidence_score: float | None = None
     confidence_threshold: float | None = None
     # What decided whether to answer: "reranker" (score against the threshold), "model" (the
-    # chat model judged the passages) or "fused" (ranks only, neither was available).
+    # chat model judged the passages), "fused" (ranks only, neither was available) or "document"
+    # (a request to summarise one document, answered from it without retrieval).
     evidence_check: str | None = None
+    # Passages left out because a better-ranked one says the same.
+    repeats_skipped: int = 0
     answered: bool = True
     refusal_reason: str | None = None
     # Why the model wrote no answer, when the visitor was shown the passages instead.
@@ -93,6 +105,7 @@ class RetrievalTrace:
             "confidence_score": self.confidence_score,
             "confidence_threshold": self.confidence_threshold,
             "evidence_check": self.evidence_check,
+            "repeats_skipped": self.repeats_skipped,
             "answered": self.answered,
             "refusal_reason": self.refusal_reason,
             "model_failure": self.model_failure,

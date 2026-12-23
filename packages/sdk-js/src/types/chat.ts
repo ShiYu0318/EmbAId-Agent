@@ -38,7 +38,9 @@ export interface RetrievalTrace {
   /** Why the model wrote no answer, when the visitor was shown the passages instead. */
   model_failure?: string | null;
   /** What decided whether to answer. */
-  evidence_check?: "reranker" | "model" | "fused" | null;
+  evidence_check?: "reranker" | "model" | "fused" | "document" | null;
+  /** Passages left out because a better-ranked one says the same. */
+  repeats_skipped?: number;
   timings_ms: Record<string, number>;
   /** "provider/model" used for this answer; absent in traces stored before it was recorded. */
   models?: { chat: string | null; embedding: string | null };

@@ -16,12 +16,14 @@ from ..search.base import SearchBackend
 from .evidence import passages_answer
 from .grounding import grounded_query, site_name_from_titles
 from .injection import overrides_instructions
+from .overview import overview_passages
 from .prompt import (
     build_citations,
     build_direct_messages,
     build_messages,
     resolve_reply_locale,
 )
+from .repeats import drop_repeats
 from .rerank import drop_weak_passages, rerank
 from .retriever import FusedHit, Retriever
 from .rewrite import reformulate_query, rewrite_query
@@ -115,8 +117,8 @@ class PreparedAnswer:
     citations: list[Citation] = field(default_factory=list)
     messages: list[BaseMessage] | None = None
     answer: str | None = None
-    # None when no retrieval ran (a direct reply to small talk), or when the chat model rather
-    # than a reranker judged the evidence
+    # None when no retrieval ran (small talk, or a request to summarise one document), or when
+    # the chat model rather than a reranker judged the evidence
     confidence: float | None = 0.0
     # Token usage the chat model reported for this reply: the helper calls made while
     # preparing it (routing check, query rewrite, reformulated searches), which a refusal
@@ -313,7 +315,8 @@ async def _retry_rounds(
                     chunk.rerank_score = query_score
         chunks = sorted(by_question, key=lambda chunk: chunk.score, reverse=True)
         params = retrieval_params(project)
-        chunks = drop_weak_passages(chunks[: params.top_k], params.rerank_min_score)
+        chunks, trace.repeats_skipped = drop_repeats(chunks, params.top_k)
+        chunks = drop_weak_passages(chunks, params.rerank_min_score)
         confidence = await _judge(runtime, judged_question or rewritten, chunks, trace)
 
         trace.vector_hits = round_trace.vector_hits
@@ -430,6 +433,17 @@ async def prepare(
 
     await stage("understand")
 
+    summary = await overview_passages(session, project, question, retrieval_params(project).top_k)
+    if summary:
+        trace.evidence_check = "document"
+        await stage("compose", sources=len(summary))
+        return prepared(
+            chunks=summary,
+            citations=build_citations(summary),
+            messages=build_messages(project, summary, question, history, resolved_locale),
+            confidence=None,
+        )
+
     retriever = Retriever(
         session,
         project,
@@ -487,7 +501,8 @@ async def prepare(
         chunk.chunk_id: chunk.rerank_score for chunk in chunks if chunk.rerank_score is not None
     }
     params = retrieval_params(project)
-    chunks = drop_weak_passages(chunks[: params.top_k], params.rerank_min_score)
+    chunks, trace.repeats_skipped = drop_repeats(chunks, params.top_k)
+    chunks = drop_weak_passages(chunks, params.rerank_min_score)
 
     confidence = await _judge(runtime, grounded, chunks, trace)
 

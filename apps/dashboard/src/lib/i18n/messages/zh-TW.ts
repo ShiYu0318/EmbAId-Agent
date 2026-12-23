@@ -452,6 +452,8 @@ const zhTW = {
     evidenceReranker: "重排序分數",
     evidenceModel: "對話模型（沒有可用的重排序器）",
     evidenceFused: "只看名次：沒有檢查相關性",
+    evidenceDocument: "詢問整份文件，沒有搜尋",
+    repeatsSkipped: "略過幾乎相同的段落：{count}",
     failureModelTimeout: "模型沒有及時回答",
     failureProviderAuthFailed: "供應商拒絕了 API 金鑰",
     failureProviderRateLimited: "達到供應商的額度或速率限制",
