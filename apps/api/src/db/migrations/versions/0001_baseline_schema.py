@@ -11,6 +11,7 @@ ingestion tracking columns where they are missing.
 """
 
 from collections.abc import Sequence
+from typing import Any
 
 import sqlalchemy as sa
 from alembic import op
@@ -23,7 +24,7 @@ depends_on: str | Sequence[str] | None = None
 metadata = sa.MetaData()
 
 
-def _id(**kwargs: object) -> sa.Column:
+def _id(**kwargs: Any) -> sa.Column:
     return sa.Column("id", sa.String(40), primary_key=True, **kwargs)
 
 

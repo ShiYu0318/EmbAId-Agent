@@ -212,7 +212,7 @@ class Settings(BaseSettings):
             return value
         cleaned = strip_control_chars(value)
         # `KEY=   # note` reads as the value "# note" in a .env file: treat it as unset.
-        if cleaned.startswith("#"):
+        if cleaned.startswith("#") and info.field_name is not None:
             return cls.model_fields[info.field_name].default
         return cleaned
 

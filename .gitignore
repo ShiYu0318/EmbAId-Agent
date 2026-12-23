@@ -39,3 +39,7 @@ next-env.d.ts
 # Cloud-sync conflict copies such as "page 2.tsx". They are stale snapshots that
 # shadow the real module and have broken typecheck and vitest before.
 * [0-9].*
+
+# Browser test output
+e2e/test-results/
+e2e/playwright-report/

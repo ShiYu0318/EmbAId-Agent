@@ -37,6 +37,22 @@ took 1.045 s on 2019ffa and 0.019 s on ea9c083. Median vector-only latency
 over 300 queries moved from 0.432 ms to 0.195 ms. End-to-end SciFact hybrid
 p50 moved from 7.39 to 8.44 ms, so a general latency benefit is unproven.
 
+## Best rank against RRF
+
+Some systems order fused hits by their best rank in either channel and use the RRF sum only to
+break ties, so that an exact keyword match is not pushed down by passages that are average in both.
+`best_rank` in evaluate.py measures that on the same sets.
+
+| Dataset | Dense nDCG@10 | RRF60 | Best rank | Best rank − RRF60, 95% interval |
+|---|---:|---:|---:|---:|
+| SciFact | .70104 | .70946 | .71476 | −.0101 to +.0198 |
+| NFCorpus | .34502 | .34822 | .34376 | −.0124 to +.0035 |
+| NCU | .67466 | .82058 | .74925 | −.1499 to −.0055 |
+
+Keep RRF60: best rank shows no difference on the public sets and is worse on the small bilingual
+one. This run (2026-12-23) used the FAISS backend and nomic-embed-text v1.5 quantized to Q8_0 in
+llama.cpp, so its scores differ from the table at the top. Compare within a table only.
+
 ## Reproduce
 
 Use [BEIR](https://github.com/beir-cellar/beir) archives and a local Ollama

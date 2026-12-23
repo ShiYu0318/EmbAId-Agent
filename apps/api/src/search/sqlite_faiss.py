@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -95,14 +96,15 @@ class _VectorStore:
         removable = [self._ids[key] for key in keys if key in self._ids]
         if not removable or self._index is None:
             return 0
-        self._index.remove_ids(np.asarray(removable, dtype="int64"))
+        # FAISS accepts an id array here; its stubs only list the selector class.
+        self._index.remove_ids(np.asarray(removable, dtype="int64"))  # type: ignore[arg-type]
         for key in keys:
             if (old_id := self._ids.pop(key, None)) is not None:
                 self._keys.pop(old_id, None)
             self._groups.pop(key, None)
         return len(removable)
 
-    def add(self, items: list[tuple[str, str | None, list[float]]]) -> None:
+    def add(self, items: Sequence[tuple[str, str | None, list[float]]]) -> None:
         self._load()
         if not items:
             return

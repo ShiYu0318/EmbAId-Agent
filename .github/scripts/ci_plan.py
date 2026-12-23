@@ -7,7 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-CHECKS = frozenset({"doctor", "api", "web", "api_image", "dashboard_image"})
+CHECKS = frozenset(
+    {"doctor", "api", "web", "e2e", "audit", "api_image", "dashboard_image"}
+)
 PR_DOCTOR = (
     ("ubuntu-24.04", "3.13"),
     ("ubuntu-24.04", "3.14"),
@@ -25,6 +27,7 @@ PLATFORM_MACOS = (("macos-latest", "3.14"),)
 NIGHTLY_MACOS = PLATFORM_MACOS + (("macos-latest", "3.13"),)
 DOCS = frozenset(
     {
+        "AGENTS.md",
         "CODE_OF_CONDUCT.md",
         "CONTRIBUTING.md",
         "CONTRIBUTING.zh-TW.md",
@@ -34,6 +37,9 @@ DOCS = frozenset(
         "README.md",
         "README.zh-TW.md",
         "SECURITY.md",
+        "e2e/README.md",
+        "tools/evidence_eval/README.md",
+        "tools/retrieval_eval/README.md",
         "tools/setup_cli/README.md",
     }
 )
@@ -64,8 +70,18 @@ FULL_DOCTOR_INPUTS = (
 
 
 def checks_for_path(path):
+    checks = _checks_for_component(path)
+    # Known vulnerabilities depend on what is locked, not on the code that uses it.
+    if checks and path.endswith(("/uv.lock", "/pyproject.toml", "/package.json")):
+        checks = checks | {"audit"}
+    return checks
+
+
+def _checks_for_component(path):
     if path in DOCS or path.startswith(".github/assets/"):
         return set()
+    if path.startswith("e2e/"):
+        return {"web", "e2e"}
     if path.startswith("tools/setup_cli/"):
         return {"doctor"}
     if path.startswith("tools/embaid_mcp/"):
@@ -74,11 +90,13 @@ def checks_for_path(path):
         checks = {"api", "api_image"}
         if path in API_DOCTOR_INPUTS:
             checks.add("doctor")
+        if not path.startswith("apps/api/tests/"):
+            checks.add("e2e")
         return checks
     if path.startswith("apps/widget/"):
-        checks = {"web", "api_image", "dashboard_image"}
+        checks = {"web", "e2e", "api_image", "dashboard_image"}
     elif path.startswith(("apps/dashboard/", "packages/sdk-js/")):
-        checks = {"web", "dashboard_image"}
+        checks = {"web", "e2e", "dashboard_image"}
     elif path.startswith("apps/landing/"):
         return {"web"}
     elif path == "docker/api.Dockerfile":
@@ -145,6 +163,8 @@ def failed_jobs(plan, results):
         "doctor": plan["doctor"],
         "api": plan["api"],
         "web": plan["web"],
+        "e2e": plan["e2e"],
+        "audit": plan["audit"],
         "images": plan["api_image"] or plan["dashboard_image"],
     }
     required_results = {

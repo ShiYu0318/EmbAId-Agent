@@ -143,6 +143,7 @@ async def overview_passages(
             content=chunk.content,
             score=1.0,
             trust_score=chunk.trust_score,
+            is_stale=False,
             **chunk_location(chunk.meta),
         )
         for chunk in _pick(chunks, limit)

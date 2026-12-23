@@ -27,7 +27,11 @@ workflow. Internal collaborators can branch in this repository; external contrib
 | Widget | `apps/widget` | Embeddable visitor interface and streaming client |
 | SDK | `packages/sdk-js` | Public JavaScript and TypeScript client |
 | Landing | `apps/landing` | Product website and demo entry point |
+| Browser journey | `e2e` | One end-to-end path through the dashboard, API and widget |
 | Operations | `docker`, `.github/workflows` | Deployment images, service configuration and CI |
+
+[AGENTS.md](AGENTS.md) is a one-page summary of the layout, the commands and the rules the code
+depends on, written for coding agents and useful to anyone new. Update it when one of them changes.
 
 Public guidance belongs at the repository root or in `.github/`. The local `docs/` folder is
 ignored and is not delivered to someone who clones the repository. Keep private notes, recordings,
@@ -164,6 +168,7 @@ Run Python commands from `apps/api`:
 
 ```sh
 uv run --frozen ruff check .
+uv run --frozen mypy src
 uv run --frozen pytest -q
 ```
 
@@ -185,6 +190,12 @@ CI provisions PostgreSQL and installs these extras. Missing extras or an unset i
 can skip cases locally; include that limitation in the PR results. Provider, crawler, and model
 changes may also need a separate live smoke test with your own authorized services. Do not add a
 paid or network-dependent test to the default suite without discussing its execution conditions.
+
+CI also runs one [browser journey](e2e/README.md) with scripted models when the API, dashboard or
+widget changes. When a lockfile or manifest changes, and every night, it checks locked production
+dependencies for known vulnerabilities; run the same check with
+`bash .github/scripts/audit_dependencies.sh`. Upgrade a reported package. An exception is added to
+that script only when no fixed release exists, with the reason it does not affect this project.
 
 The landing page has a standalone build script and is not part of the pnpm workspace list. Its
 build command above runs from the repository root and also builds the widget bundle it embeds.
