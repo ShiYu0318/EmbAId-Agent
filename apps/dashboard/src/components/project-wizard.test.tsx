@@ -42,6 +42,15 @@ describe("ProjectWizard", () => {
     });
   });
 
+  it.each(["en", "zh-TW"])("starts the project in the language of the dashboard (%s)", async (locale) => {
+    window.localStorage.setItem("embaid.locale", locale);
+    const onCreated = wizard();
+    fireEvent.change(screen.getAllByRole("textbox")[0], { target: { value: "Library" } });
+    fireEvent.click(screen.getByRole("button", { name: /^(Create project|建立專案)$/ }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalled());
+    expect(mocks.create).toHaveBeenCalledWith({ name: "Library", default_locale: locale });
+  });
+
   it("without an address, opens the content step", async () => {
     const onCreated = wizard();
     fireEvent.change(screen.getByLabelText("專案名稱"), { target: { value: "系辦" } });

@@ -14,7 +14,7 @@ export function projectInitial(name: string): string {
 /** The sidebar's scope switcher: the current project, and a searchable list of the others. */
 export function ProjectSwitcher({ onNew, collapsed = false }: { onNew: () => void; collapsed?: boolean }) {
   const { t } = useI18n();
-  const { projects, current, currentId, setCurrentId } = useProjects();
+  const { projects, current, currentId, setCurrentId, loading } = useProjects();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const root = useRef<HTMLDivElement>(null);
@@ -65,7 +65,7 @@ export function ProjectSwitcher({ onNew, collapsed = false }: { onNew: () => voi
         <span className="switcher__mark" aria-hidden>
           {current ? projectInitial(current.name) : "+"}
         </span>
-        <span className="switcher__name">{current?.name ?? t("project.noProjects")}</span>
+        <span className="switcher__name">{current?.name ?? t(loading ? "common.loading" : "project.noProjects")}</span>
         <svg className="switcher__chevron" viewBox="0 0 16 16" width="14" height="14" aria-hidden>
           <path d="m5 6 3-3 3 3M5 10l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.5" />
         </svg>

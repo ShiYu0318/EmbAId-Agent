@@ -14,11 +14,13 @@ function lookup(tree: TranslationTree, path: string): string | undefined {
   return typeof current === "string" ? current : undefined;
 }
 
+/** Fills in `{name}`, and `{name|one|many}` with the word that fits the number in `name`. */
 function interpolate(template: string, params?: TranslationParams): string {
   if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (match, key: string) => {
+  return template.replace(/\{(\w+)(?:\|([^|{}]*)\|([^|{}]*))?\}/g, (match, key: string, one?: string, many?: string) => {
     const value = params[key];
-    return value === undefined ? match : String(value);
+    if (value === undefined) return match;
+    return one === undefined || many === undefined ? String(value) : String(value) === "1" ? one : many;
   });
 }
 

@@ -19,6 +19,14 @@ describe("createTranslator", () => {
     expect(t("knowledgeGaps.occurrences", { count: 5 })).toContain("5");
   });
 
+  it("uses the singular for one and the plural otherwise", () => {
+    const t = createTranslator("en");
+    expect(t("knowledgeGaps.occurrences", { count: 1 })).toBe("Asked 1 time");
+    expect(t("knowledgeGaps.occurrences", { count: "1" })).toBe("Asked 1 time");
+    expect(t("knowledgeGaps.occurrences", { count: 2 })).toBe("Asked 2 times");
+    expect(t("knowledgeGaps.occurrences", { count: 0 })).toBe("Asked 0 times");
+  });
+
   it("returns the key path for an unknown key", () => {
     const t = createTranslator("zh-TW");
     expect(t("does.not.exist")).toBe("does.not.exist");
