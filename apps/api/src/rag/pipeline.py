@@ -191,6 +191,19 @@ async def _judge(
     return best
 
 
+def _reported(confidence: float, trace: RetrievalTrace) -> float | None:
+    """The confidence as a number to store, stream or show.
+
+    The chat model's yes or no is 1 or 0 only so that the gate can compare it with the threshold.
+    It is not a score, whichever way it went, so it must not reach an average or a visitor.
+    """
+    return None if trace.evidence_check == "model" else confidence
+
+
+def _rounded(value: float | None) -> float | None:
+    return None if value is None else round(value, 2)
+
+
 async def _retry_rounds(
     runtime: RagRuntime,
     project: Project,
@@ -229,7 +242,7 @@ async def _retry_rounds(
         await stage(
             "retry",
             round=round_number + 1,
-            confidence=round(confidence, 2),
+            confidence=_rounded(_reported(confidence, trace)),
             threshold=project.confidence_threshold,
         )
         started = time.perf_counter()
@@ -329,7 +342,7 @@ async def _retry_rounds(
                 "query": query,
                 "new_candidates": new_candidates,
                 "pool": len(pool),
-                "confidence": confidence,
+                "confidence": _reported(confidence, trace),
                 "question_confidence": question_confidence,
                 "query_confidence": query_confidence,
                 "timings_ms": dict(round_trace.timings_ms),
@@ -513,7 +526,7 @@ async def prepare(
                 "query": rewritten,
                 "new_candidates": len(pool),
                 "pool": len(pool),
-                "confidence": confidence,
+                "confidence": _reported(confidence, trace),
                 "timings_ms": {
                     key: trace.timings_ms[key] for key in _ROUND_TIMINGS if key in trace.timings_ms
                 },
@@ -534,14 +547,12 @@ async def prepare(
             judged_question=grounded,
         )
 
-    # A yes from the chat model is not a score, so no number is reported for it.
-    accepted = confidence >= project.confidence_threshold
-    reported = None if accepted and trace.evidence_check == "model" else confidence
+    reported = _reported(confidence, trace)
     trace.confidence_score = reported
-    if not accepted:
+    if confidence < project.confidence_threshold:
         await stage(
             "abstain",
-            confidence=round(confidence, 2),
+            confidence=_rounded(reported),
             threshold=project.confidence_threshold,
         )
         trace.answered = False
@@ -557,10 +568,10 @@ async def prepare(
         return prepared(
             chunks=chunks,
             answer=refusal_text(resolved_locale, logged=logged),
-            confidence=confidence,
+            confidence=reported,
         )
 
-    await stage("compose", sources=len(chunks), confidence=round(confidence, 2))
+    await stage("compose", sources=len(chunks), confidence=_rounded(reported))
     return prepared(
         chunks=chunks,
         citations=build_citations(chunks),

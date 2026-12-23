@@ -118,6 +118,23 @@ describe("TraceViewer", () => {
     expect(screen.getByText("0.120")).toBeInTheDocument();
   });
 
+  it("shows no number and no threshold verdict when the chat model refused", () => {
+    renderTrace({
+      ...baseTrace,
+      answered: false,
+      confidence_score: null,
+      evidence_check: "model",
+      refusal_reason: "low_confidence",
+      rounds: [
+        { round: 1, query: "退貨政策是什麼", new_candidates: 4, pool: 4, confidence: null, timings_ms: {} },
+        { round: 2, query: "退貨 期限 天數", new_candidates: 2, pool: 6, confidence: null, timings_ms: {} },
+      ],
+    });
+    expect(screen.getByText("已拒答")).toBeInTheDocument();
+    expect(screen.queryByText("低於門檻")).not.toBeInTheDocument();
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(3);
+  });
+
   it("hides the rounds card when there was only one round", () => {
     renderTrace({
       ...baseTrace,

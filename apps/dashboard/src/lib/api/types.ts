@@ -366,7 +366,8 @@ export interface RetrievalRound {
   query: string;
   new_candidates: number;
   pool: number;
-  confidence: number;
+  /** Null when the chat model judged the passages: its yes or no is not a score. */
+  confidence: number | null;
   /** Retry rounds only: best score against the visitor's question and the reformulated query. */
   question_confidence?: number;
   query_confidence?: number;

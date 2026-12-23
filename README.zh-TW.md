@@ -320,9 +320,11 @@ sequenceDiagram
 | `direct` | 開啟路由且訊息是閒聊；Agent 不檢索直接回覆 | `intent` |
 | `search` | 改寫後的查詢送進混合檢索 | `query`、`round`（只在重試輪次） |
 | `rerank` | 融合後的候選正在重新排序 | `candidates`、`round`（只在重試輪次） |
-| `retry` | 開啟自適應檢索、證據低於門檻，且還有剩餘輪次 | `round`、`confidence`、`threshold` |
-| `compose` | 證據通過門檻，正在撰寫回答 | `sources`、`confidence` |
-| `abstain` | 證據沒有通過門檻 | `confidence`、`threshold` |
+| `retry` | 開啟自適應檢索、證據低於門檻，且還有剩餘輪次 | `round`、`confidence`\*、`threshold` |
+| `compose` | 證據通過門檻，正在撰寫回答 | `sources`、`confidence`\* |
+| `abstain` | 證據沒有通過門檻 | `confidence`\*、`threshold` |
+
+\* 由對話模型判斷證據時是 `null`，因為「有」或「沒有」不是分數。
 
 Widget 把這些事件變成即時的推理面板，後台的測試機器人也顯示同樣的階段。因為事件來自伺服器，訪客看到的就是
 Agent 實際做的事。
@@ -454,7 +456,7 @@ abstain  otherwise
 ```
 
 分數來自重排序器。沒有安裝或執行失敗時，會問對話模型一次「這些段落有沒有答案」（`EVIDENCE_CHECK_ENABLED`，預設開啟），
-回答「沒有」就婉拒；這樣通過的回答會回報 `confidence: null`，因為「有」不是分數。這裡不用固定的 cosine 門檻：
+回答「沒有」就婉拒；「有」和「沒有」都不是分數，所以兩種結果都回報 `confidence: null`，也不計入平均信心。這裡不用固定的 cosine 門檻：
 在校園測試集上，`nomic-embed-text` 的 cosine 分不出離題的問題（見 [`tools/evidence_eval`](tools/evidence_eval/README.md)）。
 軌跡的 `evidence_check` 會記錄由誰判斷，`/v1/system/status` 會回報這台伺服器能用哪一種。兩者都沒有時只剩融合後的名次，
 離題的問題也會被回答。
