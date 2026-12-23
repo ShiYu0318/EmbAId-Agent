@@ -77,6 +77,22 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
   await expect(answer.locator(".citation")).toHaveCount(1);
   await expect(answer.locator(".citation")).toContainText(/handbook.*2/);
 
+  // --- Nothing in the conversation is cut off, on a small phone or on a desktop.
+  const desktop = visitor.viewportSize()!;
+  for (const width of [320, 390, desktop.width]) {
+    await visitor.setViewportSize({ width, height: desktop.height });
+    await expect
+      .poll(
+        async () => {
+          const log = (await visitor.locator(".log").boundingBox())!;
+          const row = (await visitor.locator(".thought").first().boundingBox())!;
+          return row.x + row.width - (log.x + log.width);
+        },
+        { message: `the thinking row ends inside the panel at ${width}px` },
+      )
+      .toBeLessThanOrEqual(0);
+  }
+
   // --- And something it does not.
   const unanswerable = "How do I bake sourdough bread?";
   await input.fill(unanswerable);

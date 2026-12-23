@@ -452,7 +452,8 @@ export const STYLES = `
 
 .thought {
   align-self: flex-start;
-  width: min(100%, 320px);
+  /* the margin that lines the row up with the bubbles is not part of its width */
+  width: min(100% - 36px, 320px);
   border: 1px solid var(--paw-border);
   border-radius: 14px;
   background: color-mix(in srgb, var(--paw-surface-alt) 55%, transparent);
