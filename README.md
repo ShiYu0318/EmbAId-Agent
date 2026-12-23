@@ -401,11 +401,12 @@ flowchart TD
 identifiers such as product codes, error strings and proper nouns; lexical search is the mirror image.
 Reciprocal rank fusion combines them by rank rather than score, so the two backends need no comparable
 scale. Dividing by `n_lists / (k + 1)` keeps the result readable: a passage ranked first in every list
-scores exactly `1.0`, which is what makes one confidence threshold meaningful across projects.
+scores exactly `1.0`. The result only says which passage is best: the best passage for an unrelated
+question scores just as high, so fused scores never decide on their own whether to answer.
 
 **Why weight before the gate.** A passage from a document nobody has verified in six months should not
 clear the same bar as a freshly reviewed one, so trust weighting is applied before the gate reads the
-score. With reranking on, the reranker's score takes over at the gate; see the
+score. The gate itself reads the reranker's score; see the
 [known limitation](#6-cross-encoder-reranking).
 
 **Why ground the rerank query.** Visitors ask "what is your phone number?" or 「貴校校長是誰？」 without
@@ -485,6 +486,14 @@ confidence = max(score over the top-K passages)
 answer   if confidence ≥ project.confidence_threshold     (default 0.35)
 abstain  otherwise
 ```
+
+The score comes from the reranker. When none is installed or it fails, the chat model is asked once
+whether the passages hold the answer (`EVIDENCE_CHECK_ENABLED`, on by default) and a "no" abstains;
+an answer accepted this way reports `confidence: null`, because a yes is not a score. A fixed cosine
+threshold is not used instead: on the campus set it could not tell unrelated questions apart with
+`nomic-embed-text` (see [`tools/evidence_eval`](tools/evidence_eval/README.md)). The trace records what
+decided in `evidence_check`, and `/v1/system/status` reports what this server can use. If neither is
+available, only the fused order is left and off-topic questions are answered.
 
 Abstaining is a first-class outcome: the agent streams `abstain`, replies in the visitor's language
 that the documents do not cover the question, marks the message `answered = false`, and records a
@@ -980,6 +989,7 @@ Current defaults live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `RETRIEVAL_TOP_K` | 6 | Passages passed to the model after reranking. |
 | `CONFIDENCE_THRESHOLD` | 0.35 | Default refusal gate; overridable per project. |
 | `RERANK_ENABLED` | `true` | Reranking. The local cross-encoder needs the `rerank` extra and is skipped without it. |
+| `EVIDENCE_CHECK_ENABLED` | `true` | Without a working reranker, ask the chat model whether the passages hold the answer (one extra call per question) |
 | `RERANK_PROVIDER` | `local` | `cohere`, `jina` or `voyage` use their hosted APIs with `COHERE_API_KEY`, `JINA_API_KEY` or `VOYAGE_API_KEY`, and send each question's candidate passages to that service. |
 | `RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Local cross-encoder. |
 | `RERANK_API_MODEL` | per provider | `rerank-v3.5` (Cohere), `jina-reranker-v2-base-multilingual` (Jina), `rerank-2.5-lite` (Voyage). |
@@ -1293,6 +1303,11 @@ see [Error codes](#error-codes).
 | `done` | `{ answered, confidence, flagged }` | Once, last, when the answer completed |
 | `error` | `{ code, message }` | Once, last, in place of `done` when the answer could not be finished |
 
+When the model fails before writing anything and passages were found, the visitor gets those passages with
+a short notice instead of an `error`: `done` has `answered: false`, and the trace has
+`refusal_reason: "model_failed"` with the cause in `model_failure`. A model failure at any other point ends
+with one of the [model error codes](#error-codes); any other failure ends with `stream_failed`.
+
 `POST /v1/guest/chat` streams `status`, `token`, `citations` and `done`, or a final `error` with a
 model-failure code.
 
@@ -1327,6 +1342,7 @@ dashboard and extension translate the codes people can act on.
 | `provider_not_configured` | 503 | No provider is configured for this request |
 | `empty_answer` | 502 / stream | The model returned no text |
 | `provider_error` | 503 / stream | Any other model failure |
+| `stream_failed` | stream | The answer could not be finished for a reason other than the model |
 | `error` | 400 | Any other invalid request; read `message` |
 
 Model-failure codes are classified from the exception type and HTTP status only, so a provider error
