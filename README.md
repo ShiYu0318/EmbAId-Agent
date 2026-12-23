@@ -426,7 +426,7 @@ into confident, cited answers.
 | --- | --- | --- |
 | Loading | PDF, DOCX, Markdown and text are parsed; web pages are reduced to their readable content; text is decoded as UTF-8, Big5 or GB18030 | 25 MB per file |
 | Chunking | `CHUNK_STRATEGY=auto` splits documents with recognized Markdown headings by section, keeping the section path as context; other text is split recursively on the largest natural boundary that fits (headings, paragraphs, lines, CJK and Latin sentence punctuation, then words) | 800 characters with 120 overlap |
-| Contextual retrieval | The chat model writes one sentence that locates each chunk in its document; that sentence is embedded with the chunk but never shown in citations | On by default, bounded concurrency |
+| Contextual retrieval | The chat model writes one sentence that locates each chunk in its document, from the document's opening and the text around the chunk; that sentence is embedded with the chunk but never shown in citations | On by default, bounded concurrency |
 | Embedding | Chunks are embedded in batches | — |
 | Indexing | Vectors go to FAISS (inner product over normalized vectors), sqlite-vec, pgvector or Qdrant; text goes to SQLite FTS5 (BM25), Postgres `tsvector` or Qdrant's keyword index | — |
 
@@ -440,6 +440,10 @@ OpenCC, so 「退貨」 and 「退货」 match.
 When a question refers to an earlier turn ("what about the card?"), the agent rewrites it into a
 standalone query using recent history. Self-contained questions go straight to retrieval. The trace
 records both the original question and the query used.
+
+A request to summarise a whole document ("what is this document about?", 「總結《入學指南》」) resembles no
+passage in particular. When it names one document, or the project has only one, it is answered from that
+document's opening, its summary and conclusion sections and a spread of the rest, without a search.
 
 ### 3. Hybrid retrieval
 
@@ -474,6 +478,9 @@ score is squashed to 0–1 and becomes the passage score; the top `RETRIEVAL_TOP
 6) move on, and with `RERANK_MIN_SCORE` above 0 weak passages are left out of the prompt and the
 citations. If the reranker is not installed or fails, the fused order is kept and the trace shows no
 rerank timing.
+
+The shortlist then drops passages that nearly repeat a better-ranked one, such as one notice published on
+two pages, so the next passage gets the slot. Copies that differ in a figure or a negation are both kept.
 
 > **Known limitation.** When reranking runs, the cross-encoder score replaces the trust- and
 > freshness-weighted score, so those multipliers shape the shortlist but not the final gate.

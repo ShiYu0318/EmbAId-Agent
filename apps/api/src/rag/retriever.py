@@ -13,7 +13,7 @@ from ..db.models import Document, DocumentChunk, Project
 from ..search.base import SearchBackend, SearchHit
 from .text import lexical_query
 from .timing import elapsed_ms
-from .types import RetrievalTrace, RetrievedChunk
+from .types import RetrievalTrace, RetrievedChunk, chunk_location
 
 RRF_K = 60
 TRUST_FLOOR = 0.5
@@ -193,11 +193,7 @@ class Retriever:
                     lexical_score=hit.lexical_score,
                     trust_score=chunk.trust_score,
                     is_stale=stale,
-                    **{
-                        key: value
-                        for key in ("page", "page_end", "start", "end")
-                        if isinstance(value := (chunk.meta or {}).get(key), int)
-                    },
+                    **chunk_location(chunk.meta),
                 )
             )
 

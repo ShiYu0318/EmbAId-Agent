@@ -455,6 +455,8 @@ const en: LocaleMessages = {
     evidenceReranker: "reranker score",
     evidenceModel: "chat model (no reranker available)",
     evidenceFused: "rank only: nothing checked relevance",
+    evidenceDocument: "whole document requested, no search",
+    repeatsSkipped: "Near-identical passages skipped: {count}",
     failureModelTimeout: "the model did not answer in time",
     failureProviderAuthFailed: "the provider rejected the API key",
     failureProviderRateLimited: "the provider's rate limit or quota was reached",

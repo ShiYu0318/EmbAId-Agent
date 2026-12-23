@@ -222,6 +222,7 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
                     text,
                     model=runtime.chat_model(ctx, project),
                     enabled=get_settings().contextual_embedding_enabled,
+                    locations=locations,
                 )
                 vectors = await _embed(
                     runtime.embeddings(ctx, project),
