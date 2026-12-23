@@ -65,8 +65,10 @@ async def test_an_unrelated_question_is_refused_and_logged_without_a_reranker(
     model = JudgingModel("NO")
     project_id, events = await _ask(authed_client, backend, monkeypatch, model)
 
-    assert events["done"] == {"answered": False, "confidence": 0.0, "flagged": True}
+    assert events["done"] == {"answered": False, "confidence": None, "flagged": True}
     assert events["trace"]["evidence_check"] == "model"
+    assert events["trace"]["confidence_score"] is None
+    assert events["status"] == {"stage": "abstain", "confidence": None, "threshold": 0.35}
     assert events["citations"] == {"items": []}
     assert model.prompts == []  # nothing was generated
     gaps = await authed_client.get(f"/v1/projects/{project_id}/knowledge-gaps")
@@ -85,6 +87,44 @@ async def test_an_accepted_answer_reports_no_made_up_confidence(
     assert events["trace"]["confidence_score"] is None
     assert QUESTION in model.checks[0]
     assert "三十天內免費退貨" in model.checks[0]
+
+
+@pytest.mark.parametrize(("verdict", "refusal_rate"), [("YES", 0.0), ("NO", 1.0)])
+async def test_analytics_never_average_the_model_verdict(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    verdict: str,
+    refusal_rate: float,
+) -> None:
+    project_id, events = await _ask(authed_client, backend, monkeypatch, JudgingModel(verdict))
+
+    response = await authed_client.get(
+        f"/v1/projects/{project_id}/analytics", params={"include_sandbox": True}
+    )
+    stats = response.json()
+    assert stats["answers"] == 1
+    assert stats["refusal_rate"] == refusal_rate
+    assert stats["average_confidence"] is None
+    assert sum(stats["confidence_histogram"]) == 0
+    conversation_id = events["conversation"]["conversation_id"]
+    stored = (await authed_client.get(f"/v1/conversations/{conversation_id}")).json()
+    assert stored["messages"][-1]["confidence_score"] is None
+
+
+async def test_search_rounds_judged_by_the_model_have_no_score(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ADAPTIVE_RETRIEVAL_ENABLED", "true")
+    get_settings.cache_clear()
+    _, events = await _ask(authed_client, backend, monkeypatch, JudgingModel("NO"))
+
+    assert events["done"]["answered"] is False
+    rounds = events["trace"]["rounds"]
+    assert len(rounds) == 2
+    assert [entry["confidence"] for entry in rounds] == [None, None]
 
 
 @pytest.mark.parametrize("verdict", ["I am not sure.", RuntimeError("provider down")])

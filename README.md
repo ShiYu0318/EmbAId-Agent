@@ -335,9 +335,11 @@ sequenceDiagram
 | `direct` | Routing is on and the message is small talk; the agent replies without retrieval | `intent` |
 | `search` | The rewritten query goes to hybrid retrieval | `query`, `round` (retry rounds only) |
 | `rerank` | Fused candidates are being reordered | `candidates`, `round` (retry rounds only) |
-| `retry` | Adaptive retrieval is on, the evidence is below the threshold and a round is left | `round`, `confidence`, `threshold` |
-| `compose` | Evidence cleared the gate; the answer is being written | `sources`, `confidence` |
-| `abstain` | Evidence did not clear the gate | `confidence`, `threshold` |
+| `retry` | Adaptive retrieval is on, the evidence is below the threshold and a round is left | `round`, `confidence`\*, `threshold` |
+| `compose` | Evidence cleared the gate; the answer is being written | `sources`, `confidence`\* |
+| `abstain` | Evidence did not clear the gate | `confidence`\*, `threshold` |
+
+\* `null` when the chat model judged the evidence, because its yes or no is not a score.
 
 The widget turns these events into its live reasoning panel, and the dashboard's test bot shows the
 same stages. Because they come from the server, what the visitor sees is exactly what the agent did.
@@ -496,8 +498,8 @@ abstain  otherwise
 
 The score comes from the reranker. When none is installed or it fails, the chat model is asked once
 whether the passages hold the answer (`EVIDENCE_CHECK_ENABLED`, on by default) and a "no" abstains;
-an answer accepted this way reports `confidence: null`, because a yes is not a score. A fixed cosine
-threshold is not used instead: on the campus set it could not tell unrelated questions apart with
+neither a yes nor a no is a score, so both report `confidence: null` and stay out of the average
+confidence. A fixed cosine threshold is not used instead: on the campus set it could not tell unrelated questions apart with
 `nomic-embed-text` (see [`tools/evidence_eval`](tools/evidence_eval/README.md)). The trace records what
 decided in `evidence_check`, and `/v1/system/status` reports what this server can use. If neither is
 available, only the fused order is left and off-topic questions are answered.

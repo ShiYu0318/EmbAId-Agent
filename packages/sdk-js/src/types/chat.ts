@@ -50,7 +50,8 @@ export interface RetrievalTrace {
     query: string;
     new_candidates: number;
     pool: number;
-    confidence: number;
+    /** Null when the chat model judged the passages: its yes or no is not a score. */
+    confidence: number | null;
     /** Retry rounds only: best score against the visitor's question and the reformulated query. */
     question_confidence?: number;
     query_confidence?: number;
@@ -117,7 +118,10 @@ export interface DoneEvent {
   type: "done";
   /** False when the assistant declined to answer. */
   answered: boolean;
-  /** Evidence score of the answer; null for a direct reply to small talk, which ran no retrieval. */
+  /**
+   * Evidence score of the reply. Null when nothing was scored: small talk, a question about one
+   * whole document, or evidence the chat model judged because no reranker was available.
+   */
   confidence: number | null;
   /** True when the question was logged as a knowledge gap. */
   flagged: boolean;

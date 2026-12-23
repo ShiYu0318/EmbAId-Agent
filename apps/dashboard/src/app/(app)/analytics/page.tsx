@@ -97,17 +97,21 @@ function Report({ data, t, locale }: { data: Analytics; t: TranslateFn; locale: 
         <Card>
           <CardHeader title={t("analytics.confidenceDist")} info={t("analytics.confidenceHint")} />
           <CardBody>
-            <Histogram
-              ariaLabel={t("analytics.confidenceDist")}
-              counts={data.confidence_histogram}
-              threshold={data.confidence_threshold}
-              labels={{
-                below: t("analytics.belowThreshold"),
-                above: t("analytics.aboveThreshold"),
-                threshold: t("analytics.threshold"),
-                count: t("analytics.answersUnit"),
-              }}
-            />
+            {data.confidence_histogram.some((count) => count > 0) ? (
+              <Histogram
+                ariaLabel={t("analytics.confidenceDist")}
+                counts={data.confidence_histogram}
+                threshold={data.confidence_threshold}
+                labels={{
+                  below: t("analytics.belowThreshold"),
+                  above: t("analytics.aboveThreshold"),
+                  threshold: t("analytics.threshold"),
+                  count: t("analytics.answersUnit"),
+                }}
+              />
+            ) : (
+              <StateBlock title={t("analytics.noData")} />
+            )}
           </CardBody>
         </Card>
 

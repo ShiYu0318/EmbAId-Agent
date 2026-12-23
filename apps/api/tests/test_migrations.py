@@ -1,3 +1,4 @@
+import json
 import os
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -7,11 +8,11 @@ import pytest
 from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from src.db.models import Base
+from src.db.models import Base, Message
 from src.db.session import MIGRATIONS_DIR, migrate
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
@@ -120,3 +121,45 @@ async def test_create_all_database_is_adopted(engine: AsyncEngine, before_135: b
             )
         ).one()
     assert tuple(row) == ("Guide", "ready", None)
+
+
+async def test_scores_that_were_model_verdicts_are_cleared(engine: AsyncEngine) -> None:
+    """A refusal by the chat model used to be stored as confidence 0 (#284)."""
+    await _create_legacy_schema(engine, before_135=False)
+
+    def seed(conn: Connection) -> None:
+        conn.exec_driver_sql(
+            "INSERT INTO conversations (id, project_id, channel, is_sandbox, locale)"
+            " VALUES ('conv_1', 'prj_1', 'widget', false, 'en')"
+        )
+        rows = {
+            "msg_model": (0.0, {"evidence_check": "model", "confidence_score": 0.0, "k": "猫"}),
+            "msg_reranker": (0.0, {"evidence_check": "reranker", "confidence_score": 0.0}),
+            "msg_older": (0.2, {"confidence_score": 0.2}),
+            "msg_empty": (None, {}),
+        }
+        for message_id, (score, trace) in rows.items():
+            conn.execute(
+                text(
+                    "INSERT INTO messages (id, conversation_id, role, content, citations,"
+                    " confidence_score, retrieval_trace, prompt_tokens, completion_tokens)"
+                    " VALUES (:id, 'conv_1', 'assistant', 'x', '{}', :score, :trace, 0, 0)"
+                ),
+                {"id": message_id, "score": score, "trace": json.dumps(trace)},
+            )
+
+    await _run(engine, seed)
+    await migrate(engine)
+
+    async with engine.connect() as conn:
+        columns = (Message.id, Message.confidence_score, Message.retrieval_trace)
+        rows = (await conn.execute(select(*columns))).all()
+    stored = {row[0]: (row[1], row[2]) for row in rows}
+    assert stored["msg_model"] == (
+        None,
+        {"evidence_check": "model", "confidence_score": None, "k": "猫"},
+    )
+    assert stored["msg_reranker"][0] == 0.0
+    assert stored["msg_reranker"][1]["confidence_score"] == 0.0
+    assert stored["msg_older"] == (0.2, {"confidence_score": 0.2})
+    assert stored["msg_empty"] == (None, {})

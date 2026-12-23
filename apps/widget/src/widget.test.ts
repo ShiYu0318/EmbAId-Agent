@@ -398,6 +398,24 @@ describe("follow-up suggestions", () => {
     expect(suggestions(root)).toEqual(["After Two?", "Other?"]);
   });
 
+  it("shows no score when the chat model judged the evidence", async () => {
+    const { widget, root } = await mount(async (_text, _id, handlers) => {
+      handlers.onConversation?.("conv-1", "msg-1");
+      handlers.onStatus?.("retry", { round: 2, confidence: null, threshold: 0.35 });
+      handlers.onStatus?.("abstain", { confidence: null, threshold: 0.35 });
+      handlers.onToken?.("I could not find that.");
+      handlers.onDone?.({ answered: false, confidence: null, flagged: true });
+    });
+
+    await widget.ask("Question");
+
+    const steps = Array.from(root.querySelectorAll(".step"), (step) => step.textContent);
+    expect(steps).toEqual(["Not enough yet, searching again", "Not enough evidence to answer"]);
+    expect(root.querySelector(".thought")?.getAttribute("data-state")).toBe("warn");
+    expect(root.querySelector(".confidence")).toBeNull();
+    expect(root.querySelector(".meta-row .feedback")).not.toBeNull();
+  });
+
   it("gather confidence, folded sources and feedback in one footer row", async () => {
     const { widget, root } = await mount(async (_text, _id, handlers) => {
       handlers.onConversation?.("conv-1", "msg-1");

@@ -761,6 +761,11 @@ export class ChatWidget {
       return { label: d.label, note: typeof d.note === "string" ? d.note : "", warn: Boolean(d.warn) };
     }
     const n = (key: string): number => Number(d[key] ?? 0);
+    // Without a reranker the chat model judges the evidence, and there is no score to show.
+    const score = (key: MessageKey): string =>
+      typeof d.confidence === "number"
+        ? format(this.t(key), { c: d.confidence.toFixed(2), t: n("threshold").toFixed(2) })
+        : "";
     switch (stage.name) {
       case "understand":
         return { label: this.t("stageUnderstand"), note: "", warn: false };
@@ -779,19 +784,13 @@ export class ChatWidget {
       case "retry":
         return {
           label: this.t("stageRetry"),
-          note: format(this.t("stageRetryDetail"), {
-            c: n("confidence").toFixed(2),
-            t: n("threshold").toFixed(2),
-          }),
+          note: score("stageRetryDetail"),
           warn: false,
         };
       case "abstain":
         return {
           label: this.t("stageAbstain"),
-          note: format(this.t("stageAbstainDetail"), {
-            c: n("confidence").toFixed(2),
-            t: n("threshold").toFixed(2),
-          }),
+          note: score("stageAbstainDetail"),
           warn: true,
         };
       default:
