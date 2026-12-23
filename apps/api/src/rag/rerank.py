@@ -19,16 +19,34 @@ _ENCODER_CACHE: dict[str, Any] = {}
 RERANK_MAX_TOKENS = 512
 
 
-def _use_half_precision_on_gpu(encoder: Any) -> None:
-    """Run the cross-encoder in float16 on a GPU (CUDA or Apple MPS).
+def _gpu_options() -> dict[str, Any]:
+    """Load the cross-encoder in float16 on a GPU (CUDA or Apple MPS).
 
     Half precision roughly triples throughput and halves memory, which matters on a Mac where
     the reranker shares unified memory with the local chat model; scores move by under 0.001.
-    CPUs stay in float32, where float16 is slower.
+    CPUs stay in float32, where float16 is slower. Loading in float32 and converting afterwards
+    left 2 GB of freed weights reserved for the process (#289).
     """
-    device = getattr(encoder, "device", None)
-    if getattr(device, "type", None) in {"cuda", "mps"}:
-        encoder.model.half()
+    import torch
+
+    if torch.cuda.is_available() or torch.backends.mps.is_available():
+        return {"model_kwargs": {"torch_dtype": torch.float16}}
+    return {}
+
+
+def _predict(encoder: Any, pairs: list[tuple[str, str]]) -> Any:
+    """Score the pairs, then give a Mac's working memory back to the other programs.
+
+    PyTorch keeps about 1 GB for the next batch. On a Mac the chat model needs that memory
+    first, and when it runs out macOS swaps the reranker to disk, which made the next question
+    wait many seconds. Allocating it again takes under 0.1 s.
+    """
+    scores = encoder.predict(pairs)
+    if getattr(getattr(encoder, "device", None), "type", None) == "mps":
+        import torch
+
+        torch.mps.empty_cache()
+    return scores
 
 
 def _import_cross_encoder() -> Any:
@@ -52,8 +70,8 @@ def _load_encoder(model_name: str) -> Any:
     try:
         # Chunks are at most CHUNK_SIZE (800) characters, so 512 tokens holds a question and a
         # passage; the model's own limit (8192 for bge-reranker-v2-m3) only pads batches.
-        encoder = _import_cross_encoder()(model_name, max_length=RERANK_MAX_TOKENS)
-        _use_half_precision_on_gpu(encoder)
+        cross_encoder = _import_cross_encoder()
+        encoder = cross_encoder(model_name, max_length=RERANK_MAX_TOKENS, **_gpu_options())
     except Exception as exc:
         logger.info(
             "reranker unavailable for model %s (%s); keeping fused order. "
@@ -80,7 +98,7 @@ async def warm_up() -> None:
     if encoder is None:
         return
     try:
-        await asyncio.to_thread(encoder.predict, [("warm up", "warm up")])
+        await asyncio.to_thread(_predict, encoder, [("warm up", "warm up")])
     except Exception as exc:
         logger.info("reranker warm-up failed (%s); it will load on first use", exc)
 
@@ -184,7 +202,7 @@ async def rerank(
             return chunks
         pairs = [(query, _passage(chunk)) for chunk in chunks]
         try:
-            raw_scores = await asyncio.to_thread(encoder.predict, pairs)
+            raw_scores = await asyncio.to_thread(_predict, encoder, pairs)
         except Exception as exc:
             logger.warning("reranking failed (%s); keeping fused order", exc)
             return chunks
