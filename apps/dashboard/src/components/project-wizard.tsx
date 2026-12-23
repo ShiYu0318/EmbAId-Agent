@@ -15,7 +15,7 @@ import { useProjects } from "@/lib/project-context";
  * With an address the crawl starts at once and the user lands on the try step.
  */
 export function ProjectWizard({ onClose, onCreated }: { onClose: () => void; onCreated?: (next: string) => void }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { create, rename } = useProjects();
   const { api } = useAuth();
 
@@ -40,7 +40,7 @@ export function ProjectWizard({ onClose, onCreated }: { onClose: () => void; onC
         // A retry may come with a corrected name: apply it rather than keep the first one.
         if (created.name !== wanted) await rename(projectId, wanted);
       } else {
-        projectId = (await create({ name: wanted })).id;
+        projectId = (await create({ name: wanted, default_locale: locale })).id;
       }
       setCreated({ id: projectId, name: wanted });
       if (origin) {

@@ -8,7 +8,7 @@ import { IconArrowRight, IconCheck, IconUpload } from "@/components/icons";
 import { InstallVerifier } from "@/components/install-verifier";
 import { toEmbedConfig, useChatWidget } from "@/components/live-widget";
 import { SplitPane } from "@/components/split-pane";
-import { Button, Card, CardBody, CardHeader, Field, InlineError, InlineNotice, Input, LoadingBlock } from "@/components/ui";
+import { Button, Card, CardBody, CardHeader, Field, InlineError, InlineNotice, InlineSuccess, Input, LoadingBlock } from "@/components/ui";
 import { apiBaseUrl } from "@/lib/api/config";
 import type { ProjectTemplate, Source, WidgetConfig } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/context";
@@ -362,7 +362,7 @@ export function DeployStep({ projectId, sources }: { projectId: string; sources:
               {t(key ? "setup.allowOrigin" : "setup.makeSnippet")}
             </Button>
           </form>
-          {notice ? <InlineNotice>{notice}</InlineNotice> : null}
+          {notice ? <InlineSuccess>{notice}</InlineSuccess> : null}
           {error ? <InlineError>{error}</InlineError> : null}
           {snippet ? (
             <div className={styles.snippet}>

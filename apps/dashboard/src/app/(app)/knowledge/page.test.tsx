@@ -12,6 +12,7 @@ const api = {
       { id: "second", type: "url_crawl", config: { url: "https://example.com/docs" }, status: "ready", created_at: "2026-12-06" },
     ],
     update: vi.fn(async () => ({})),
+    create: vi.fn(async () => ({})),
   },
   documents: { list: async () => [] },
   tags: { list: async () => [] },
@@ -41,4 +42,24 @@ it("sets how often a website is read again", async () => {
   expect(select).toHaveValue("");
   fireEvent.change(select, { target: { value: "weekly" } });
   await waitFor(() => expect(api.sources.update).toHaveBeenCalledWith("second", { schedule: "weekly" }));
+});
+
+it("shows a started crawl as a success and a refused one as an alert", async () => {
+  window.localStorage.setItem("embaid.locale", "en");
+  const { container } = render(<I18nProvider><KnowledgePage /></I18nProvider>);
+  const crawl = async () => {
+    fireEvent.change(await screen.findByPlaceholderText("https://"), { target: { value: "https://example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start crawl" }));
+  };
+
+  fireEvent.click(await screen.findByRole("button", { name: "Website" }));
+  await crawl();
+  await waitFor(() => expect(container.querySelector("[class*=inlineSuccess]")).not.toBeNull());
+  expect(container.querySelector("[class*=inlineNotice]")).toBeNull();
+
+  api.sources.create.mockRejectedValueOnce(new Error("refused"));
+  fireEvent.click(screen.getByRole("button", { name: "Website" }));
+  await crawl();
+  await waitFor(() => expect(container.querySelector("[class*=inlineNotice]")).not.toBeNull());
+  expect(container.querySelector("[class*=inlineSuccess]")).toBeNull();
 });
