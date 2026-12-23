@@ -455,7 +455,7 @@ function SnippetPanel({
             )}
           </div>
 
-          {notice && <InlineNotice>{notice}</InlineNotice>}
+          {notice && <InlineSuccess>{notice}</InlineSuccess>}
 
           {deployedKey ? (
             <Button type="button" onClick={() => window.dispatchEvent(new Event(OPEN_DASHBOARD_BOT_EVENT))}>

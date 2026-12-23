@@ -422,7 +422,7 @@ async def test_retry_stage_is_reported_before_the_query_is_reformulated(
 
     monkeypatch.setattr("src.rag.pipeline.reformulate_query", fake_reformulate)
     project = Project(name="p", confidence_threshold=0.35)
-    trace = RetrievalTrace(original_query=QUESTION)
+    trace = RetrievalTrace(original_query=QUESTION, evidence_check="reranker")
 
     chunks, confidence = await _retry_rounds(
         RagRuntime(search=None, embeddings=None, chat_model=None),  # type: ignore[arg-type]

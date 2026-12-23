@@ -1,12 +1,16 @@
 import math
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from fastapi import APIRouter, Query, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import Integer, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.compiler import SQLCompiler
+from sqlalchemy.sql.functions import FunctionElement
 
 from ...db.models import (
     Document,
@@ -152,8 +156,38 @@ def _is_stale(document: Document, cutoff: datetime) -> bool:
     return verified < cutoff
 
 
-def _estimate_tokens(char_count: int) -> int:
-    return math.ceil(char_count / 4)
+class Utf8Length(FunctionElement[int]):
+    """The size of a text in UTF-8 bytes. SQLite only got octet_length in 3.43."""
+
+    type = Integer()
+    inherit_cache = True
+
+
+@compiles(Utf8Length)
+def _octet_length(element: Utf8Length, compiler: SQLCompiler, **kwargs: Any) -> str:
+    return f"octet_length({compiler.process(element.clauses, **kwargs)})"
+
+
+@compiles(Utf8Length, "sqlite")
+def _blob_length(element: Utf8Length, compiler: SQLCompiler, **kwargs: Any) -> str:
+    return f"length(CAST({compiler.process(element.clauses, **kwargs)} AS BLOB))"
+
+
+_TEXT_SIZE = (
+    func.coalesce(func.sum(func.length(DocumentChunk.content)), 0),
+    func.coalesce(func.sum(Utf8Length(DocumentChunk.content)), 0),
+)
+
+
+def _estimate_tokens(chars: int, size: int) -> int:
+    """About one token per Chinese character and one per four Latin ones.
+
+    A Chinese character takes three bytes and a Latin one a single byte, so the bytes beyond one
+    per character tell how many are Chinese. llama3 used 0.97 to 1.2 tokens per Chinese character
+    on three Chinese documents, and 1.8 on a spreadsheet that is mostly numbers.
+    """
+    wide = (size - chars) / 2
+    return math.ceil(wide + (chars - wide) / 4)
 
 
 async def _chunk_stats(session: AsyncSession, document_id: str) -> tuple[int, int]:
@@ -161,15 +195,15 @@ async def _chunk_stats(session: AsyncSession, document_id: str) -> tuple[int, in
         await session.execute(
             select(
                 func.count(DocumentChunk.id),
-                func.coalesce(func.sum(func.length(DocumentChunk.content)), 0),
+                *_TEXT_SIZE,
             ).where(DocumentChunk.document_id == document_id)
         )
     ).one()
-    return int(row[0]), int(row[1])
+    return int(row[0]), _estimate_tokens(int(row[1]), int(row[2]))
 
 
 def _document_payload(
-    document: Document, chunk_count: int, char_count: int, cutoff: datetime, tags: list[str]
+    document: Document, chunk_count: int, token_count: int, cutoff: datetime, tags: list[str]
 ) -> DocumentPayload:
     error = document.error
     # Older workers persisted raw exception strings, which can contain provider credentials.
@@ -187,7 +221,7 @@ def _document_payload(
         failed_step=document.ingestion_step if document.status == "failed" else None,
         enabled=document.enabled,
         chunk_count=chunk_count,
-        token_count=_estimate_tokens(char_count),
+        token_count=token_count,
         is_stale=_is_stale(document, cutoff),
         last_verified_at=document.last_verified_at,
         created_at=document.created_at,
@@ -253,21 +287,21 @@ async def list_documents(
             select(
                 DocumentChunk.document_id,
                 func.count(DocumentChunk.id),
-                func.coalesce(func.sum(func.length(DocumentChunk.content)), 0),
+                *_TEXT_SIZE,
             )
             .where(DocumentChunk.document_id.in_([d.id for d in documents]))
             .group_by(DocumentChunk.document_id)
         )
     ).all()
-    counts = {document_id: int(count) for document_id, count, _ in stats}
-    chars = {document_id: int(char_count) for document_id, _, char_count in stats}
+    counts = {row[0]: int(row[1]) for row in stats}
+    tokens = {row[0]: _estimate_tokens(int(row[2]), int(row[3])) for row in stats}
     tags = await _tags_for(session, [d.id for d in documents])
 
     return [
         _document_payload(
             document,
             counts.get(document.id, 0),
-            chars.get(document.id, 0),
+            tokens.get(document.id, 0),
             cutoff,
             tags.get(document.id, []),
         )
@@ -289,10 +323,11 @@ async def get_document(document_id: str, user: CurrentUser, session: SessionDep)
     )
     chunks = list(result.scalars().all())
     tags = await _tags_for(session, [document.id])
-    char_count = sum(len(chunk.content) for chunk in chunks)
+    text = "".join(chunk.content for chunk in chunks)
+    token_count = _estimate_tokens(len(text), len(text.encode()))
 
     base = _document_payload(
-        document, len(chunks), char_count, _staleness_cutoff(project), tags.get(document.id, [])
+        document, len(chunks), token_count, _staleness_cutoff(project), tags.get(document.id, [])
     )
     return DocumentDetail(
         **base.model_dump(),
@@ -330,10 +365,10 @@ async def update_document(
         document.enabled = payload.enabled
     await session.commit()
 
-    chunk_count, char_count = await _chunk_stats(session, document.id)
+    chunk_count, token_count = await _chunk_stats(session, document.id)
     tags = await _tags_for(session, [document.id])
     return _document_payload(
-        document, chunk_count, char_count, _staleness_cutoff(project), tags.get(document.id, [])
+        document, chunk_count, token_count, _staleness_cutoff(project), tags.get(document.id, [])
     )
 
 
@@ -363,10 +398,10 @@ async def verify_document(
     document.last_verified_at = datetime.now(UTC)
     await session.commit()
 
-    chunk_count, char_count = await _chunk_stats(session, document.id)
+    chunk_count, token_count = await _chunk_stats(session, document.id)
     tags = await _tags_for(session, [document.id])
     return _document_payload(
-        document, chunk_count, char_count, _staleness_cutoff(project), tags.get(document.id, [])
+        document, chunk_count, token_count, _staleness_cutoff(project), tags.get(document.id, [])
     )
 
 
@@ -398,8 +433,8 @@ async def set_document_tags(
     )
     await session.commit()
 
-    chunk_count, char_count = await _chunk_stats(session, document.id)
+    chunk_count, token_count = await _chunk_stats(session, document.id)
     tags = await _tags_for(session, [document.id])
     return _document_payload(
-        document, chunk_count, char_count, _staleness_cutoff(project), tags.get(document.id, [])
+        document, chunk_count, token_count, _staleness_cutoff(project), tags.get(document.id, [])
     )

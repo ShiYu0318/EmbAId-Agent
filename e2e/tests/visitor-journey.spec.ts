@@ -108,5 +108,16 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
   await expect(page.getByText("5 dollars per day[1]")).toBeVisible();
   await expect(page.getByText(/pp?\. 1[-–]2/)).toBeVisible();
 
+  // --- Document names stay readable at every window width.
+  await page.goto("/knowledge");
+  const nameColumn = page.locator(".kb-table tbody .kb-identity").first();
+  await expect(nameColumn).toBeVisible();
+  for (const width of [375, 740, 880, 1024, 1117, 1280, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect
+      .poll(async () => (await nameColumn.boundingBox())!.width, { message: `the name column at ${width}px` })
+      .toBeGreaterThanOrEqual(230);
+  }
+
   expect(problems).toEqual([]);
 });

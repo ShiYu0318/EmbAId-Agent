@@ -6,7 +6,7 @@ import { sortProjects } from "@/lib/projects";
 import type { Project } from "@/lib/api/types";
 import { I18nProvider } from "@/lib/i18n";
 
-const state = vi.hoisted(() => ({ setCurrentId: vi.fn(), currentId: "p1" }));
+const state = vi.hoisted(() => ({ setCurrentId: vi.fn(), currentId: "p1", loading: false }));
 
 function project(id: string, name: string, created_at: string): Project {
   return { id, name, created_at } as Project;
@@ -24,6 +24,7 @@ vi.mock("@/lib/project-context", () => ({
     current: projects.find((p) => p.id === state.currentId) ?? null,
     currentId: state.currentId,
     setCurrentId: state.setCurrentId,
+    loading: state.loading,
   }),
 }));
 vi.mock("next/link", () => ({
@@ -40,6 +41,17 @@ beforeEach(() => {
 });
 
 describe("project switcher", () => {
+  it("does not claim there are no projects while they load", () => {
+    Object.assign(state, { currentId: "", loading: true });
+    const view = <I18nProvider><ProjectSwitcher onNew={vi.fn()} /></I18nProvider>;
+    const { rerender } = render(view);
+    expect(screen.queryByText("You don't have any projects yet.")).toBeNull();
+    state.loading = false;
+    rerender(<I18nProvider><ProjectSwitcher onNew={vi.fn()} /></I18nProvider>);
+    expect(screen.getByText("You don't have any projects yet.")).toBeInTheDocument();
+    state.currentId = "p1";
+  });
+
   it("opens a searchable list and switches to the picked project", () => {
     render(
       <I18nProvider>

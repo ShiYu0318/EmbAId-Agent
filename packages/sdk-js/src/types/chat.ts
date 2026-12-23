@@ -120,7 +120,8 @@ export interface DoneEvent {
   answered: boolean;
   /**
    * Evidence score of the reply. Null when nothing was scored: small talk, a question about one
-   * whole document, or evidence the chat model judged because no reranker was available.
+   * whole document, a search that found nothing, or evidence the chat model judged because no
+   * reranker was available.
    */
   confidence: number | null;
   /** True when the question was logged as a knowledge gap. */

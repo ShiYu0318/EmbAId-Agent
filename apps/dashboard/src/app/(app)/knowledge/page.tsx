@@ -25,6 +25,7 @@ import {
   Dialog,
   Field,
   InlineNotice,
+  InlineSuccess,
   Input,
   Select,
   SkeletonLines,
@@ -497,11 +498,13 @@ function DropZone({
   const [maxPagesError, setMaxPagesError] = useState(false);
   const [crawling, setCrawling] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [started, setStarted] = useState(false);
 
   async function uploadFiles(files: File[]) {
     if (files.length === 0) return;
     setUploading(true);
     setNotice(null);
+    setStarted(false);
     try {
       for (const file of files) {
         await api.documents.upload(projectId, file);
@@ -526,6 +529,7 @@ function DropZone({
     setMaxPagesError(false);
     setCrawling(true);
     setNotice(null);
+    setStarted(false);
     try {
       await api.sources.create(projectId, {
         type: "url_crawl",
@@ -533,7 +537,7 @@ function DropZone({
       });
       setUrl("");
       setShowWeb(false);
-      setNotice(t("knowledge.crawlStarted"));
+      setStarted(true);
       onChanged();
     } catch (err) {
       setNotice(errorMessage(t, err));
@@ -637,6 +641,7 @@ function DropZone({
       )}
 
       {notice && <InlineNotice>{notice}</InlineNotice>}
+      {started && <InlineSuccess>{t("knowledge.crawlStarted")}</InlineSuccess>}
     </div>
   );
 }

@@ -124,7 +124,7 @@ async def test_create_all_database_is_adopted(engine: AsyncEngine, before_135: b
 
 
 async def test_scores_that_were_model_verdicts_are_cleared(engine: AsyncEngine) -> None:
-    """A refusal by the chat model used to be stored as confidence 0 (#284)."""
+    """Refusals without a score used to be stored as confidence 0 (#284, #294)."""
     await _create_legacy_schema(engine, before_135=False)
 
     def seed(conn: Connection) -> None:
@@ -137,6 +137,11 @@ async def test_scores_that_were_model_verdicts_are_cleared(engine: AsyncEngine) 
             "msg_reranker": (0.0, {"evidence_check": "reranker", "confidence_score": 0.0}),
             "msg_older": (0.2, {"confidence_score": 0.2}),
             "msg_empty": (None, {}),
+            "msg_nothing_found": (
+                0.0,
+                {"fused_hits": [], "reranked_hits": [], "confidence_score": 0.0},
+            ),
+            "msg_fused": (0.0, {"fused_hits": [{"score": 0}], "reranked_hits": []}),
         }
         for message_id, (score, trace) in rows.items():
             conn.execute(
@@ -163,3 +168,8 @@ async def test_scores_that_were_model_verdicts_are_cleared(engine: AsyncEngine) 
     assert stored["msg_reranker"][1]["confidence_score"] == 0.0
     assert stored["msg_older"] == (0.2, {"confidence_score": 0.2})
     assert stored["msg_empty"] == (None, {})
+    assert stored["msg_nothing_found"] == (
+        None,
+        {"fused_hits": [], "reranked_hits": [], "confidence_score": None},
+    )
+    assert stored["msg_fused"][0] == 0.0
