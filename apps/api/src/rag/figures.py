@@ -59,7 +59,7 @@ def figures(text: str) -> set[str]:
     return {_normal(match) for match in _NUMBER.findall(unicodedata.normalize("NFKC", text))}
 
 
-def _known_figures(passage: str) -> set[str]:
+def known_figures(passage: str) -> set[str]:
     """Every way the passage's figures may be written in an answer."""
     text = unicodedata.normalize("NFKC", passage).lower()
     known = figures(text)
@@ -93,7 +93,7 @@ def unsupported_figures(answer: str, passages: dict[int, str]) -> list[dict[str,
         # A list item's own number is not a claim.
         stated = re.sub(r"^\s*(?:[-*+]\s+)?\d+[.)、]\s*", "", stated)
         for number in cited:
-            known.setdefault(number, _known_figures(passages[number]))
+            known.setdefault(number, known_figures(passages[number]))
         missing = figures(stated) - set().union(*(known[number] for number in cited))
         if missing:
             findings.append(

@@ -22,6 +22,7 @@ from ...rag.figures import unsupported_figures
 from ...rag.follow_ups import suggest_follow_ups
 from ...rag.markers import CitationMarkers, strip_citations
 from ...rag.options import OptionsFilter, clarification_text
+from ...rag.support import SourceCheck
 from ...rag.text import with_title
 from ...rag.types import ChatTurn
 from ...search.factory import get_search_backend
@@ -300,7 +301,9 @@ async def chat(
         collected: list[str] = []
         choices = OptionsFilter()
         markers = CitationMarkers(
-            len(prepared.citations), inline=get_settings().inline_citations_enabled
+            len(prepared.citations),
+            inline=get_settings().inline_citations_enabled,
+            check=SourceCheck([chunk.content for chunk in prepared.chunks]),
         )
         options: list[str] = []
         failure: ModelFailure | None = None
