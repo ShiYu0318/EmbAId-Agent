@@ -45,7 +45,8 @@ async def main(output: Path, model: str, rank: int) -> None:
             locale = resolve_reply_locale(project, question, None, None)
             prompt = build_messages(project, passages(item["source"], rank), question, (), locale)
             reply = message_text((await chat.ainvoke(prompt)).content)
-            file.write(json.dumps({**item, "rank": rank, "reply": reply}, ensure_ascii=False) + "\n")
+            result = {**item, "rank": rank, "reply": reply}
+            file.write(json.dumps(result, ensure_ascii=False) + "\n")
             file.flush()
 
 
