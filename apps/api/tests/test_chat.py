@@ -216,7 +216,9 @@ async def test_low_confidence_reports_abstain_stage(
     stages = [data for name, data in parse_sse(response.text) if name == "status"]
 
     assert stages[-1]["stage"] == "abstain"
-    assert stages[-1]["confidence"] < stages[-1]["threshold"]
+    # Nothing was found, so nothing was scored (#294).
+    assert stages[-1]["confidence"] is None
+    assert stages[-1]["threshold"] > 0
 
 
 @pytest.mark.parametrize(

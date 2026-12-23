@@ -117,8 +117,8 @@ class PreparedAnswer:
     citations: list[Citation] = field(default_factory=list)
     messages: list[BaseMessage] | None = None
     answer: str | None = None
-    # None when no retrieval ran (small talk, or a request to summarise one document), or when
-    # the chat model rather than a reranker judged the evidence
+    # None when no retrieval ran (small talk, or a request to summarise one document), when it
+    # found nothing, or when the chat model rather than a reranker judged the evidence
     confidence: float | None = 0.0
     # Token usage the chat model reported for this reply: the helper calls made while
     # preparing it (routing check, query rewrite, reformulated searches), which a refusal
@@ -194,10 +194,11 @@ async def _judge(
 def _reported(confidence: float, trace: RetrievalTrace) -> float | None:
     """The confidence as a number to store, stream or show.
 
-    The chat model's yes or no is 1 or 0 only so that the gate can compare it with the threshold.
-    It is not a score, whichever way it went, so it must not reach an average or a visitor.
+    The chat model's yes or no is 1 or 0 only so that the gate can compare it with the threshold,
+    and the 0 of a search that found nothing (no evidence_check) stands for no passage at all.
+    Neither is a score, so neither may reach an average or a visitor.
     """
-    return None if trace.evidence_check == "model" else confidence
+    return None if trace.evidence_check in (None, "model") else confidence
 
 
 def _rounded(value: float | None) -> float | None:

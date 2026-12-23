@@ -167,3 +167,25 @@ async def test_the_owner_can_write_the_drafts_again(
 
     assert response.status_code == 200
     assert response.json()["questions"] == ["獎學金怎麼申請？"]
+
+
+@pytest.mark.parametrize(
+    ("locale", "reply", "stored"),
+    [
+        # The pages are Chinese; the widget speaks the project's language (#296).
+        ("en", "How do I apply for the scholarship?", ["How do I apply for the scholarship?"]),
+        ("en", "獎學金怎麼申請？", []),
+        ("zh-TW", "獎學金怎麼申請？", ["獎學金怎麼申請？"]),
+        ("zh-TW", "How do I apply for the scholarship?", []),
+        ("ko", "獎學金怎麼申請？", ["獎學金怎麼申請？"]),
+    ],
+)
+async def test_questions_are_written_in_the_language_of_the_project(
+    authed_client: AsyncClient, locale: str, reply: str, stored: list[str]
+) -> None:
+    project_id = await _project_with_pages(authed_client)
+    await authed_client.patch(f"/v1/projects/{project_id}", json={"default_locale": locale})
+    model = FakeChatModel(reply=reply)
+    assert await starters.generate_starter_questions(project_id, chat_model=model) == stored
+    written_in = "in English" if locale == "en" else "繁體中文"
+    assert written_in in str(model.prompts[0][0].content)
