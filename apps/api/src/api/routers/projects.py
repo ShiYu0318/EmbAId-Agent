@@ -9,6 +9,8 @@ from ...config import get_settings
 from ...db.models import Organization, Project
 from ...providers.registry import CHAT_PROVIDERS, EMBEDDING_PROVIDERS, ProviderNotConfiguredError
 from ...rag.starters import GENERATED_KEY, generate_starter_questions
+from ...search.factory import get_search_backend
+from ...storage import get_storage
 from .. import validation
 from ..deps import CurrentUser, SessionDep, owned_organization, owned_project
 from ..errors import ApiError, ProviderUnavailable
@@ -299,6 +301,10 @@ async def update_project(
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_project(project_id: str, user: CurrentUser, session: SessionDep) -> Response:
     project = await owned_project(session, user, project_id)
+    # First, so that a failure here leaves the project in place and it can be deleted again.
+    await get_search_backend().delete_project(project.id)
+    await get_storage().delete_prefix(f"{project.id}/")
+    # The database removes everything that refers to the project.
     await session.delete(project)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
