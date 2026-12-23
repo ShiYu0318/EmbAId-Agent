@@ -2,3 +2,4 @@ packages:
   - "apps/dashboard"
   - "apps/widget"
   - "packages/sdk-js"
+  - "e2e"
