@@ -19,6 +19,7 @@ from src.ingestion.ocr import (
     encode_grayscale_png,
     merge_pages,
     ocr_pages,
+    render_page,
     render_scale,
     transcribe_page,
 )
@@ -353,3 +354,42 @@ async def test_an_ocr_timeout_fails_at_the_ocr_step(
     assert body["status"] == "failed"
     assert body["error"] == status.OCR_TIMEOUT
     assert body["failed_step"] == "ocr"
+
+
+def test_recognised_boxes_are_read_row_by_row() -> None:
+    from src.ingestion.ocr import reading_order
+
+    boxes = [
+        (600.0, 101.0, 139.0, "5,000 元"),
+        (60.0, 20.0, 60.0, "收費標準"),
+        (60.0, 100.0, 140.0, "住宿費"),
+        (60.0, 150.0, 190.0, "保證金"),
+    ]
+    assert reading_order(boxes) == "收費標準\n住宿費 5,000 元\n保證金"
+    assert reading_order([]) == ""
+
+
+async def test_local_ocr_reads_a_scanned_page_without_a_model_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pytest.importorskip("rapidocr")
+    from src.config import get_settings
+    from src.db.models import Project
+    from src.ingestion import runtime
+
+    monkeypatch.setenv("OCR_PROVIDER", "local")
+    get_settings.cache_clear()
+    # A page with text, rendered to an image: what a scanner would have produced.
+    image = render_page(build_pdf(["Refunds are accepted within 30 days."]), 0)
+    model = runtime.ocr_model(None, Project(chat_provider="anthropic", chat_model="x"))
+    assert "within30days" in (await transcribe_page(model, image)).replace(" ", "")
+
+
+def test_local_ocr_names_the_missing_extra(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from src.ingestion.ocr import LocalOcr
+
+    monkeypatch.setitem(sys.modules, "rapidocr", None)
+    with pytest.raises(OcrUnavailableError, match="ocr-local"):
+        LocalOcr()

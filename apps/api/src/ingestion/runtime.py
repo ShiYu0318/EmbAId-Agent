@@ -71,7 +71,8 @@ def ocr_model(ctx: dict[str, Any] | None, project: Project) -> Any:
     """The chat model that transcribes scanned PDF pages.
 
     OCR_PROVIDER and OCR_MODEL override the project's chat provider and model; empty values
-    reuse them. Raises OcrUnavailableError when the provider has no credentials.
+    reuse them, and OCR_PROVIDER=local reads the pages on this machine instead. Raises
+    OcrUnavailableError when the provider has no credentials or the extra is missing.
     """
     override = _resolve(ctx, "ocr_model")
     if override is not None:
@@ -79,9 +80,11 @@ def ocr_model(ctx: dict[str, Any] | None, project: Project) -> Any:
 
     from ..config import get_settings
     from ..providers.registry import ProviderNotConfiguredError, build_chat_model
-    from .ocr import OcrUnavailableError
+    from .ocr import LocalOcr, OcrUnavailableError
 
     settings = get_settings()
+    if settings.ocr_provider == "local":
+        return LocalOcr()
     provider = settings.ocr_provider or project.chat_provider
     model = settings.ocr_model or project.chat_model
     try:

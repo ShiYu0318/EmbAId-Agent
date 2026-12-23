@@ -1,9 +1,11 @@
-"""OCR for PDF pages without a text layer, using a vision-capable chat model.
+"""OCR for PDF pages without a text layer, with a vision-capable chat model or on this machine.
 
 Scanned pages are rendered to grayscale PNG with pypdfium2 (the optional ``ocr`` extra) and
-transcribed by the configured chat model. Each page is rendered, transcribed, and released as one
-unit, and at most ``MAX_CONCURRENCY`` units run at once, so no more than that many page images are
-held in memory. The PNG is encoded with the standard library, so no image library is needed.
+transcribed by the configured chat model, or by RapidOCR (the ``ocr-local`` extra) when
+OCR_PROVIDER=local, which keeps the pages on the API host. Each page is rendered, transcribed, and
+released as one unit, and at most ``MAX_CONCURRENCY`` units run at once, so no more than that many
+page images are held in memory. The PNG is encoded with the standard library, so no image library
+is needed.
 
 PDFium is not thread-safe, so every call into it goes through one process-wide lock, even for
 different documents rendered from different threads.
@@ -95,8 +97,57 @@ def encode_grayscale_png(buffer: Any, width: int, height: int, stride: int) -> b
     )
 
 
+class LocalOcr:
+    """Reads page images on this machine. The recognition models come with the package."""
+
+    # The engine uses every core for one page already, and its sessions are shared.
+    _lock = threading.Lock()
+    _engine: Any = None
+
+    def __init__(self) -> None:
+        try:
+            from rapidocr import RapidOCR
+        except ImportError as exc:
+            raise OcrUnavailableError(
+                "OCR_PROVIDER=local needs the 'ocr-local' extra; install it with: "
+                "uv sync --extra ocr-local"
+            ) from exc
+        with LocalOcr._lock:
+            if LocalOcr._engine is None:
+                LocalOcr._engine = RapidOCR(params={"Global.log_level": "warning"})
+
+    def read(self, image: bytes) -> str:
+        with LocalOcr._lock:
+            result = LocalOcr._engine(image)
+        if result.boxes is None or result.txts is None:
+            return ""
+        return reading_order(
+            [
+                (min(p[0] for p in box), min(p[1] for p in box), max(p[1] for p in box), text)
+                for box, text in zip(result.boxes, result.txts, strict=True)
+            ]
+        )
+
+
+def reading_order(lines: Sequence[tuple[float, float, float, str]]) -> str:
+    """Join (left, top, bottom, text) boxes into rows, so table cells stay on their row."""
+    rows: list[tuple[float, float, list[tuple[float, str]]]] = []
+    for left, top, bottom, text in sorted(lines, key=lambda line: line[1] + line[2]):
+        middle = (top + bottom) / 2
+        if rows and rows[-1][0] <= middle <= rows[-1][1]:
+            rows[-1][2].append((left, text))
+        else:
+            rows.append((top, bottom, [(left, text)]))
+    return "\n".join(" ".join(text for _, text in sorted(cells)) for _, _, cells in rows)
+
+
 async def transcribe_page(model: Any, image: bytes) -> str:
-    """Ask the model to transcribe one page image."""
+    """Transcribe one page image."""
+    if isinstance(model, LocalOcr):
+        try:
+            return (await asyncio.to_thread(model.read, image)).strip()
+        except Exception as exc:
+            raise OcrUnavailableError(f"local OCR failed ({type(exc).__name__})") from exc
     message = HumanMessage(
         content=[
             {"type": "text", "text": OCR_PROMPT},

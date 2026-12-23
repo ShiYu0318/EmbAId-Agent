@@ -757,6 +757,7 @@ uv sync --extra dev --extra crawl         # 大量使用 JavaScript 的網站改
 uv run playwright install chromium        #   加入 crawl extra 後執行一次
 uv sync --extra dev --extra scrapling     # 依主機設定內容選擇器（CRAWL_CONTENT_SELECTORS）
 uv sync --extra dev --extra ocr           # 掃描版 PDF（設定 OCR_ENABLED=true）
+uv sync --extra dev --extra ocr-local     # 同上，但在本機辨識（再設定 OCR_PROVIDER=local）
 uv sync --extra dev --extra sqlite-vec    # sqlite-vec 搜尋後端
 uv sync --extra dev --extra qdrant        # Qdrant 搜尋後端
 ```
@@ -925,7 +926,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `CRAWL_CONTENT_SELECTORS` | 未設定 | 把精確主機名稱對應到內容 CSS 選擇器的 JSON；需要 `scrapling` extra。 |
 | `CRAWL_MAX_RESPONSE_BYTES` | 5000000 | 爬蟲下載的頁面或 sitemap 大小上限。 |
 | `OCR_ENABLED` | `false` | 用支援影像的模型轉錄掃描版 PDF，每頁一次呼叫；需要 `ocr` extra。 |
-| `OCR_PROVIDER`、`OCR_MODEL` | 專案的對話模型 | 模型必須能讀圖；掃描頁會送到該供應商。 |
+| `OCR_PROVIDER`、`OCR_MODEL` | 專案的對話模型 | 模型必須能讀圖；掃描頁會送到該供應商。設為 `OCR_PROVIDER=local` 會改在 API 主機上用 RapidOCR 辨識，需要 `ocr-local` extra。 |
 | `OCR_MAX_PAGES` | 50 | 超過頁數的掃描文件直接失敗，避免費用失控。 |
 | `DOCUMENT_STALENESS_DAYS` | 180 | 文件超過這個天數就降權。 |
 

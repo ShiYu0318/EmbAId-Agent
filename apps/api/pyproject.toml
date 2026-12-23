@@ -61,6 +61,12 @@ qdrant = [
 ocr = [
     "pypdfium2>=4.30",
 ]
+# OCR on this machine; the recognition models come with the package.
+ocr-local = [
+    "pypdfium2>=4.30",
+    "rapidocr>=3.10,<4",
+    "onnxruntime>=1.20",
+]
 sqlite-vec = [
     "sqlite-vec>=0.1.6,<0.2",
 ]
