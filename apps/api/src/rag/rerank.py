@@ -19,33 +19,42 @@ _ENCODER_CACHE: dict[str, Any] = {}
 RERANK_MAX_TOKENS = 512
 
 
-def _gpu_options() -> dict[str, Any]:
-    """Load the cross-encoder in float16 on a GPU (CUDA or Apple MPS).
+def _device_type(encoder: Any) -> str | None:
+    return getattr(getattr(encoder, "device", None), "type", None)
+
+
+def _use_half_precision_on_gpu(encoder: Any) -> None:
+    """Run the cross-encoder in float16 on a GPU (CUDA or Apple MPS).
 
     Half precision roughly triples throughput and halves memory, which matters on a Mac where
     the reranker shares unified memory with the local chat model; scores move by under 0.001.
-    CPUs stay in float32, where float16 is slower. Loading in float32 and converting afterwards
-    left 2 GB of freed weights reserved for the process (#289).
+    CPUs stay in float32, where float16 is slower.
+
+    Convert here, on the GPU. Asking for float16 while loading converts on the CPU with torch's
+    OpenMP threads, and on macOS those crash or hang the process when faiss is working in its own
+    OpenMP runtime at the same time.
     """
-    import torch
-
-    if torch.cuda.is_available() or torch.backends.mps.is_available():
-        return {"model_kwargs": {"torch_dtype": torch.float16}}
-    return {}
+    if _device_type(encoder) in {"cuda", "mps"}:
+        encoder.model.half()
+        _release_working_memory(encoder)
 
 
-def _predict(encoder: Any, pairs: list[tuple[str, str]]) -> Any:
-    """Score the pairs, then give a Mac's working memory back to the other programs.
+def _release_working_memory(encoder: Any) -> None:
+    """Give a Mac's memory that PyTorch only keeps for later back to the other programs.
 
-    PyTorch keeps about 1 GB for the next batch. On a Mac the chat model needs that memory
-    first, and when it runs out macOS swaps the reranker to disk, which made the next question
-    wait many seconds. Allocating it again takes under 0.1 s.
+    That is the float32 weights after loading and about 1 GB after a batch. The chat model needs
+    it first, and when memory runs out macOS swaps the reranker to disk, which made the next
+    question wait many seconds. Allocating it again takes under 0.1 s.
     """
-    scores = encoder.predict(pairs)
-    if getattr(getattr(encoder, "device", None), "type", None) == "mps":
+    if _device_type(encoder) == "mps":
         import torch
 
         torch.mps.empty_cache()
+
+
+def _predict(encoder: Any, pairs: list[tuple[str, str]]) -> Any:
+    scores = encoder.predict(pairs)
+    _release_working_memory(encoder)
     return scores
 
 
@@ -70,8 +79,8 @@ def _load_encoder(model_name: str) -> Any:
     try:
         # Chunks are at most CHUNK_SIZE (800) characters, so 512 tokens holds a question and a
         # passage; the model's own limit (8192 for bge-reranker-v2-m3) only pads batches.
-        cross_encoder = _import_cross_encoder()
-        encoder = cross_encoder(model_name, max_length=RERANK_MAX_TOKENS, **_gpu_options())
+        encoder = _import_cross_encoder()(model_name, max_length=RERANK_MAX_TOKENS)
+        _use_half_precision_on_gpu(encoder)
     except Exception as exc:
         logger.info(
             "reranker unavailable for model %s (%s); keeping fused order. "
