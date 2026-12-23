@@ -9,6 +9,7 @@ from ...db.models import CrawlProgress, Document, IngestionSource
 from ...ingestion import crawl_progress, jobs
 from ...ingestion.crawl_errors import CrawlFailure
 from ...ingestion.loaders import UnsupportedFormatError, detect_format
+from ...ingestion.schedule import Schedule
 from ...ingestion.web import DEFAULT_MAX_PAGES, crawl_page_limit
 from ...security.outbound import UnsafeUrlError, check_url
 from ...storage import get_storage
@@ -49,7 +50,7 @@ class UnsupportedUpload(ApiError):
 class SourceCreate(BaseModel):
     type: SourceType
     config: dict[str, Any] = Field(default_factory=dict)
-    schedule: str | None = Field(default=None, max_length=40)
+    schedule: Schedule | None = None
 
 
 class CrawlProgressPayload(BaseModel):
@@ -193,6 +194,22 @@ async def delete_source(source_id: str, session: SessionDep, user: CurrentUser) 
     await crawl_progress.reset(session, source_id)
     await session.delete(source)
     await session.commit()
+
+
+class SourceUpdate(BaseModel):
+    # Required, so that an empty body cannot silently stop a schedule.
+    schedule: Schedule | None
+
+
+@router.patch("/sources/{source_id}", response_model=SourcePayload)
+async def update_source(
+    source_id: str, payload: SourceUpdate, session: SessionDep, user: CurrentUser
+) -> SourcePayload:
+    source = await _owned_source(session, user, source_id)
+    source.schedule = payload.schedule
+    await session.commit()
+    await session.refresh(source)
+    return _payload(source, await session.get(CrawlProgress, source_id))
 
 
 @router.post("/sources/{source_id}/reindex", response_model=SourcePayload)

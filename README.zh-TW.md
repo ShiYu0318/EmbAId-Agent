@@ -532,6 +532,9 @@ flowchart LR
 放在主要內容裡的 CMS 選單、麵包屑和下拉選單，會依 class 名稱和連結密度辨識；只有跨頁重複出現的區塊才會被丟掉，
 所以只出現在單一頁面的清單（例如某個學院的系所列表）會留下來。
 
+**定期重新讀取。** 來源可以設定每天或每週重新讀取。內容沒變的頁面不會重新嵌入，暫時連不上的網站會在下一個週期再試。
+API 程序每分鐘檢查一次到期的來源，有沒有 worker 都可以。
+
 **進度看得到。** 每個來源都會回報目前步驟（抓取、解析、OCR、嵌入、儲存），失敗時說明是哪一步、為什麼失敗。
 租約權杖確保每份文件只由一個 worker 處理，逾時的工作會被回收。網站上消失的頁面，只有在探索和索引都完整結束後才會刪除，
 所以爬到一半的結果永遠不會刪掉好的內容。
@@ -1142,7 +1145,7 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | 方法 | 路徑 | 用途 |
 | --- | --- | --- |
 | `POST` `GET` | `/v1/projects/{id}/sources` | 新增與列出來源（爬取、Sitemap、Notion、Google Docs） |
-| `GET` `DELETE` | `/v1/sources/{source_id}` | 檢視或移除，連帶刪除文件 |
+| `GET` `PATCH` `DELETE` | `/v1/sources/{source_id}` | 檢視、設定 `schedule`（`daily`、`weekly` 或 `null`），或移除並連帶刪除文件 |
 | `POST` | `/v1/sources/{source_id}/reindex` | 重新處理單一來源 |
 | `POST` | `/v1/projects/{id}/reindex` | 重新處理所有來源 |
 | `POST` | `/v1/projects/{id}/documents/upload` | 上傳檔案 |

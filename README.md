@@ -586,6 +586,10 @@ inside the main content are recognized by their class names and link density; a 
 when it repeats across pages, so a list that appears on one page (such as a faculty's departments)
 survives.
 
+**Scheduled reading.** A source can be read again daily or weekly. Unchanged pages are not embedded again,
+and a site that is down is tried again at the next interval. The API process checks for due sources every
+minute, with or without a worker.
+
 **Progress you can follow.** Each source reports its current step (fetch, parse, OCR, embed, store)
 and, on failure, which step failed and why. A lease token gives each document a single worker, and
 timed-out jobs are recovered. Pages that disappear from the site are pruned only after discovery and
@@ -1260,7 +1264,7 @@ see [Error codes](#error-codes).
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` `GET` | `/v1/projects/{id}/sources` | Add and list sources (crawl, sitemap, Notion, Google Docs) |
-| `GET` `DELETE` | `/v1/sources/{source_id}` | Inspect or remove, cascading to documents |
+| `GET` `PATCH` `DELETE` | `/v1/sources/{source_id}` | Inspect, set `schedule` (`daily`, `weekly` or `null`), or remove, cascading to documents |
 | `POST` | `/v1/sources/{source_id}/reindex` | Re-run one source |
 | `POST` | `/v1/projects/{id}/reindex` | Re-run every source |
 | `POST` | `/v1/projects/{id}/documents/upload` | Upload a file |

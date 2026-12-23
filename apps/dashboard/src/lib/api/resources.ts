@@ -25,6 +25,7 @@ import type {
   SignupBody,
   Source,
   SourceCreateBody,
+  SourceSchedule,
   Tag,
   TokenResponse,
   TracePayload,
@@ -109,6 +110,8 @@ export function createApi(client: ApiClient) {
       create: (projectId: string, body: SourceCreateBody) =>
         client.post<Source>(`/v1/projects/${projectId}/sources`, body),
       get: (id: string) => client.get<Source>(`/v1/sources/${id}`),
+      update: (id: string, body: { schedule: SourceSchedule | null }) =>
+        client.patch<Source>(`/v1/sources/${id}`, body),
       remove: (id: string) => client.delete<void>(`/v1/sources/${id}`),
       reindex: (id: string) => client.post<Source>(`/v1/sources/${id}/reindex`),
     },

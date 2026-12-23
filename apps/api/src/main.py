@@ -10,6 +10,7 @@ from .api.deps import CurrentUser
 from .api.middleware import RateLimitMiddleware, SecurityHeadersMiddleware, SplitCORSMiddleware
 from .config import get_settings
 from .db.session import dispose_engine, migrate
+from .ingestion.schedule import run_periodically
 from .ingestion.status import recover_periodically
 from .providers.checks import check_embedding_dimensions, embedding_check
 from .providers.registry import provider_status
@@ -40,11 +41,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Runs in the background so a slow or missing model provider never delays startup.
     check = asyncio.create_task(check_embedding_dimensions())
     recovery = asyncio.create_task(recover_periodically())
+    schedule = asyncio.create_task(run_periodically())
     reranker = asyncio.create_task(warm_up_reranker())
     try:
         yield
     finally:
-        for task in (check, recovery, reranker):
+        for task in (check, recovery, schedule, reranker):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
