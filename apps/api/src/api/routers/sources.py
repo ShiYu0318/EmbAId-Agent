@@ -5,7 +5,7 @@ from fastapi import APIRouter, BackgroundTasks, File, Form, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 
-from ...db.models import CrawlProgress, Document, IngestionSource
+from ...db.models import CrawlProgress, Document, IngestionSource, Organization, Project
 from ...ingestion import crawl_progress, jobs
 from ...ingestion.crawl_errors import CrawlFailure
 from ...ingestion.loaders import UnsupportedFormatError, detect_format
@@ -125,10 +125,14 @@ def _validate_config(source_type: str, config: dict[str, Any]) -> None:
 
 
 async def _owned_source(session: SessionDep, user: CurrentUser, source_id: str) -> IngestionSource:
-    source = await session.get(IngestionSource, source_id)
+    source = await session.scalar(
+        select(IngestionSource)
+        .join(Project, IngestionSource.project_id == Project.id)
+        .join(Organization, Project.org_id == Organization.id)
+        .where(IngestionSource.id == source_id, Organization.owner_user_id == user.id)
+    )
     if source is None:
         raise NotFound("source not found")
-    await owned_project(session, user, source.project_id)
     return source
 
 
