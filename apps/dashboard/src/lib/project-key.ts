@@ -21,6 +21,11 @@ function subscribe(callback: () => void): () => void {
   };
 }
 
+/** The key as stored right now, for code that waited and may hold an older render's value. */
+export function readProjectKey(projectId: string, scope: KeyScope = "embed"): string | null {
+  return window.localStorage.getItem(storageKey(projectId, scope));
+}
+
 export function useProjectKey(
   projectId: string | null,
   scope: KeyScope = "embed",
@@ -31,7 +36,7 @@ export function useProjectKey(
 } {
   const key = useSyncExternalStore(
     subscribe,
-    () => (projectId ? window.localStorage.getItem(storageKey(projectId, scope)) : null),
+    () => (projectId ? readProjectKey(projectId, scope) : null),
     () => null,
   );
 
