@@ -581,6 +581,7 @@ flowchart LR
 | 實驗 | 量測什麼 | 結果 |
 | --- | --- | --- |
 | [檢索消融實驗](tools/retrieval_eval/README.md) | 在完整的 BEIR SciFact、NFCorpus 測試集與校園測試集上比較向量、關鍵字與 RRF，附 bootstrap 信賴區間；比較各搜尋後端 | 混合 RRF（k = 60）勝過只用向量：nDCG@10 在 SciFact 為 0.713 對 0.703、NFCorpus 0.352 對 0.347、校園測試集 0.842 對 0.759。 |
+| [證據門檻](tools/evidence_eval/README.md) | 沒有安裝 reranker 時，分數或聊天模型能不能分出答得出來與答不出來的問題 | 採用聊天模型檢查：證據已檢索到的 20 題中，Qwen3.5 4B 放行 19 題；28 題無法回答或不相關的問題全部拒答，融合分數則 28 題全部放行。 |
 | [校園測試集](tools/ncu_eval/README.md) | 針對國立中央大學網頁的 24 題中英雙語問題，附來源標註、事實要點和無法回答的負例 | 抓到一次擷取退化（nDCG@10 0.842 → 0.767），因此改成只丟掉跨頁重複的選單。 |
 | [爬蟲比較](tools/crawler_comparison/README.md) | 在重播的校園頁面上比較 Scrapling、Crawlee 和 Crawl4AI | 三者都保留了 28/28 個標註片段；Scrapling 冷啟動批次最短，因此選來做依主機的擷取。 |
 | [切塊](tools/chunk_eval/README.md) | 依章節切塊與遞迴切塊 | 有標題的文件自動使用依章節切塊。 |

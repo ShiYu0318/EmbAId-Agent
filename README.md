@@ -646,6 +646,7 @@ per-question data and a command to rerun them.
 | Experiment | What it measures | Finding |
 | --- | --- | --- |
 | [Retrieval ablations](tools/retrieval_eval/README.md) | Dense, lexical and RRF on the full BEIR SciFact and NFCorpus test sets and the campus set, with bootstrap intervals; backend comparisons | Hybrid RRF (k = 60) beats dense-only: nDCG@10 0.713 vs 0.703 on SciFact, 0.352 vs 0.347 on NFCorpus, and 0.842 vs 0.759 on the campus set. |
+| [Evidence gate](tools/evidence_eval/README.md) | Whether a score or the chat model can tell answerable questions from unanswerable ones when no reranker is installed | Adopted the chat model check: Qwen3.5 4B accepted 19 of 20 answerable questions whose evidence was retrieved and none of 28 unanswerable or unrelated ones. The fused score accepted all 28. |
 | [Campus test set](tools/ncu_eval/README.md) | 24 bilingual questions over National Central University pages with source labels, fact points and unanswerable negatives | Caught an extraction regression (nDCG@10 0.842 → 0.767) that led to the rule of dropping only menus repeated across pages. |
 | [Crawler comparison](tools/crawler_comparison/README.md) | Scrapling, Crawlee and Crawl4AI on replayed campus pages | All three kept 28/28 labelled spans; Scrapling had the shortest cold batches and was chosen for per-host extraction. |
 | [Chunking](tools/chunk_eval/README.md) | Section-aware versus recursive splitting | Section-aware splitting is used automatically for documents with headings. |

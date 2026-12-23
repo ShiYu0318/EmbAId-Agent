@@ -18,28 +18,26 @@ from src.providers.registry import build_chat_model, build_embeddings
 from src.rag import evidence as evidence_module
 from src.rag.evidence import passages_answer
 from src.rag.retriever import fuse
-from src.rag.text import lexical_query, with_title
+from src.rag.text import has_cjk, lexical_query, with_title
 from src.rag.types import RetrievedChunk
 from src.search.base import IndexedChunk
 from src.search.sqlite_faiss import SqliteFaissBackend
 
 NCU = Path(__file__).parents[1] / "ncu_eval"
+LANGS = ("zh", "en")
 TOP_K = 6
 
 
-def questions() -> list[tuple[str, str, list[str]]]:
+def questions(language: str | None) -> list[tuple[str, str, list[str]]]:
     answerable = json.loads((NCU / "questions.json").read_text())
     missing = json.loads((NCU / "negatives.json").read_text())
     unrelated = json.loads(Path(__file__).with_name("unrelated.json").read_text())
-    return [
-        *(
-            ("answerable", row[lang], row["evidence"])
-            for row in answerable.values()
-            for lang in ("zh", "en")
-        ),
+    rows = [
+        *(("answerable", q[lang], q["evidence"]) for q in answerable.values() for lang in LANGS),
         *(("missing", text, []) for pair in missing.values() for text in pair),
         *(("unrelated", text, []) for text in unrelated),
     ]
+    return [row for row in rows if language in (None, "zh" if has_cjk(row[1]) else "en")]
 
 
 def separation(high: list[float], low: list[float]) -> float:
@@ -57,7 +55,9 @@ async def main(args: argparse.Namespace) -> None:
     if args.chat_url:
         os.environ["OPENAI_COMPATIBLE_BASE_URL"] = args.chat_url
         get_settings.cache_clear()
-    model = build_chat_model(args.chat_provider, args.chat_model) if args.chat_model else None
+    model = None
+    if args.chat_model:
+        model = build_chat_model(args.chat_provider, args.chat_model, streaming=False)
 
     chunks: dict[str, RetrievedChunk] = {}
     for line in (args.data / "corpus.jsonl").read_text().splitlines():
@@ -86,7 +86,7 @@ async def main(args: argparse.Namespace) -> None:
                 for chunk, text, vector in zip(chunks.values(), texts, vectors, strict=True)
             ]
         )
-        for kind, question, evidence in questions():
+        for kind, question, evidence in questions(args.language):
             vector = await embeddings.aembed_query(question)
             dense = await backend.vector_search("eval", vector, 30)
             hits = fuse(dense, await backend.lexical_search("eval", lexical_query(question), 30))
@@ -138,6 +138,7 @@ async def main(args: argparse.Namespace) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("data", type=Path, help="directory written by tools/ncu_eval/build.py")
+    parser.add_argument("--language", choices=LANGS)
     parser.add_argument("--embedding-provider", default="ollama")
     parser.add_argument("--embedding-model", default="nomic-embed-text")
     parser.add_argument("--embedding-url", help="address for the openai_compatible provider")
