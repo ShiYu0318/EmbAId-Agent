@@ -28,6 +28,7 @@ from ..rag.text import with_title
 from ..search.base import IndexedChunk
 from ..security.api_keys import sign_payload
 from ..security.outbound import pinned_client
+from ..storage import document_prefix
 from ..tasks.queue import enqueue
 from . import crawl_progress, runtime, status
 from .chunking import chunk_text
@@ -86,7 +87,7 @@ def safe_filename(filename: str | None) -> str:
 
 
 def storage_key_for(project_id: str, document_id: str, filename: str) -> str:
-    return f"{project_id}/{document_id}/{safe_filename(filename)}"
+    return f"{document_prefix(project_id, document_id)}{safe_filename(filename)}"
 
 
 def canonical_payload(payload: dict[str, Any]) -> bytes:
@@ -531,12 +532,14 @@ async def _store_crawled_pages(
 async def _remove_documents(
     ctx: dict[str, Any], session: AsyncSession, project_id: str, document_ids: list[str]
 ) -> None:
-    """Delete documents with their chunks, tags and index entries."""
+    """Delete documents with their chunks, tags, index entries and stored files."""
     if not document_ids:
         return
     backend = runtime.search_backend(ctx)
+    store = runtime.storage(ctx)
     for document_id in document_ids:
         await backend.delete_document(project_id, document_id)
+        await store.delete_prefix(document_prefix(project_id, document_id))
     # Bulk deletes skip ORM cascades, so remove the dependent rows by hand.
     await session.execute(delete(DocumentTag).where(DocumentTag.document_id.in_(document_ids)))
     await session.execute(delete(DocumentChunk).where(DocumentChunk.document_id.in_(document_ids)))
