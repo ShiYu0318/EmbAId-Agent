@@ -2075,6 +2075,24 @@ select {
   overflow-wrap: anywhere;
 }
 
+.kb-schedule {
+  width: fit-content;
+  max-width: 100%;
+  min-height: 24px;
+  margin-top: 4px;
+  padding: 2px 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.kb-schedule:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 button.kb-name__label {
   background-color: transparent;
   border: none;

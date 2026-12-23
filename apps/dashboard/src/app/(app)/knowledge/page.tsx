@@ -35,7 +35,7 @@ import {
 } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { ApiError } from "@/lib/api/errors";
-import type { DocumentSummary, Source, Tag } from "@/lib/api/types";
+import type { DocumentSummary, Source, SourceSchedule, Tag } from "@/lib/api/types";
 import { formatDateTime, formatNumber, pageLabel } from "@/lib/format";
 import { errorMessage, useAsyncData, usePoll } from "@/lib/hooks";
 import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
@@ -774,6 +774,7 @@ function SourceRow({
   locale,
   t,
   onToggleExpand,
+  onSchedule,
   onReindex,
   onDelete,
 }: {
@@ -784,6 +785,7 @@ function SourceRow({
   locale: Locale;
   t: TranslateFn;
   onToggleExpand: () => void;
+  onSchedule: (schedule: SourceSchedule | null) => void;
   onReindex: () => void;
   onDelete: () => void;
 }) {
@@ -822,6 +824,19 @@ function SourceRow({
               <span className="kb-source-address" title={`${address.host}${address.path}`}>
                 {address.host}<wbr />{address.path}
               </span>
+            )}
+            {source.type !== "upload" && (
+              <select
+                className="kb-schedule"
+                aria-label={t("knowledge.rowAction", { action: t("knowledge.schedule"), title: sourceName })}
+                value={source.schedule ?? ""}
+                disabled={busy}
+                onChange={(e) => onSchedule((e.target.value || null) as SourceSchedule | null)}
+              >
+                <option value="">{t("knowledge.scheduleNone")}</option>
+                <option value="daily">{t("knowledge.scheduleDaily")}</option>
+                <option value="weekly">{t("knowledge.scheduleWeekly")}</option>
+              </select>
             )}
           </div>
         </div>
@@ -1137,6 +1152,9 @@ function KnowledgeBase({
                             locale={locale}
                             t={t}
                             onToggleExpand={() => toggleExpand(source.id)}
+                            onSchedule={(schedule) =>
+                              void withBusy(source.id, () => api.sources.update(source.id, { schedule }))
+                            }
                             onReindex={() =>
                               void withBusy(source.id, () => api.sources.reindex(source.id))
                             }

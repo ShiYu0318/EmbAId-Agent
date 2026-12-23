@@ -193,12 +193,14 @@ export interface CrawlProgress {
 
 export type IngestionStep = "fetch" | "parse" | "ocr" | "embed" | "store";
 
+export type SourceSchedule = "daily" | "weekly";
+
 export interface Source {
   id: string;
   project_id: string;
   type: string;
   config: Record<string, unknown>;
-  schedule: string | null;
+  schedule: SourceSchedule | null;
   status: string;
   last_run_at: string | null;
   last_error: string | null;
@@ -211,7 +213,7 @@ export interface Source {
 export interface SourceCreateBody {
   type: SourceType;
   config: Record<string, unknown>;
-  schedule?: string | null;
+  schedule?: SourceSchedule | null;
 }
 
 export interface DocumentSummary {

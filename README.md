@@ -424,7 +424,7 @@ into confident, cited answers.
 
 | Step | What happens | Notes |
 | --- | --- | --- |
-| Loading | PDF, DOCX, Markdown and text are parsed; web pages are reduced to their readable content; text is decoded as UTF-8, Big5 or GB18030 | 25 MB per file |
+| Loading | PDF, DOCX, PPTX, XLSX, EPUB, Markdown and text are parsed (slides, sheets and chapters become sections, every table row keeps its column names, and speaker notes, hidden slides and hidden sheets are left out); web pages are reduced to their readable content; text is decoded as UTF-8, Big5 or GB18030 | 25 MB per file |
 | Chunking | `CHUNK_STRATEGY=auto` splits documents with recognized Markdown headings by section, keeping the section path as context; other text is split recursively on the largest natural boundary that fits (headings, paragraphs, lines, CJK and Latin sentence punctuation, then words) | 800 characters with 120 overlap |
 | Contextual retrieval | The chat model writes one sentence that locates each chunk in its document, from the document's opening and the text around the chunk; that sentence is embedded with the chunk but never shown in citations | On by default, bounded concurrency |
 | Embedding | Chunks are embedded in batches | — |
@@ -534,7 +534,7 @@ source through its steps, so a large crawl never blocks a request.
 ```mermaid
 flowchart LR
     subgraph sources["Sources"]
-        up["File upload<br/>PDF · DOCX · Markdown · text"]
+        up["File upload<br/>PDF · DOCX · PPTX · XLSX<br/>EPUB · Markdown · text"]
         crawl["Website crawl<br/>same-origin BFS"]
         sm["Sitemap"]
         conn["Notion · Google Docs"]
@@ -585,6 +585,10 @@ details in footers built from plain `div`s are kept. CMS menus, breadcrumbs and 
 inside the main content are recognized by their class names and link density; a block is dropped only
 when it repeats across pages, so a list that appears on one page (such as a faculty's departments)
 survives.
+
+**Scheduled reading.** A source can be read again daily or weekly. Unchanged pages are not embedded again,
+and a site that is down is tried again at the next interval. The API process checks for due sources every
+minute, with or without a worker.
 
 **Progress you can follow.** Each source reports its current step (fetch, parse, OCR, embed, store)
 and, on failure, which step failed and why. A lease token gives each document a single worker, and
@@ -838,6 +842,7 @@ uv sync --extra dev --extra crawl         # headless-browser fallback for JavaSc
 uv run playwright install chromium        #   once, after adding the crawl extra
 uv sync --extra dev --extra scrapling     # per-host content selectors (CRAWL_CONTENT_SELECTORS)
 uv sync --extra dev --extra ocr           # scanned PDF pages (set OCR_ENABLED=true)
+uv sync --extra dev --extra ocr-local     # the same, read on this machine (and OCR_PROVIDER=local)
 uv sync --extra dev --extra sqlite-vec    # the sqlite-vec search backend
 uv sync --extra dev --extra qdrant        # the Qdrant search backend
 ```
@@ -1025,7 +1030,7 @@ Current defaults live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `CRAWL_CONTENT_SELECTORS` | unset | JSON mapping exact hosts to content CSS selectors; needs the `scrapling` extra. |
 | `CRAWL_MAX_RESPONSE_BYTES` | 5000000 | Largest page or sitemap the crawler downloads. |
 | `OCR_ENABLED` | `false` | Transcribe scanned PDF pages with a vision-capable model, one call per page; needs the `ocr` extra. |
-| `OCR_PROVIDER`, `OCR_MODEL` | project's chat model | The model must accept images; scanned pages are sent to that provider. |
+| `OCR_PROVIDER`, `OCR_MODEL` | project's chat model | The model must accept images; scanned pages are sent to that provider. `OCR_PROVIDER=local` reads them on the API host with RapidOCR instead and needs the `ocr-local` extra. |
 | `OCR_MAX_PAGES` | 50 | Larger scanned documents fail instead of running up costs. |
 | `DOCUMENT_STALENESS_DAYS` | 180 | Age after which a document is down-weighted. |
 
@@ -1260,7 +1265,7 @@ see [Error codes](#error-codes).
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` `GET` | `/v1/projects/{id}/sources` | Add and list sources (crawl, sitemap, Notion, Google Docs) |
-| `GET` `DELETE` | `/v1/sources/{source_id}` | Inspect or remove, cascading to documents |
+| `GET` `PATCH` `DELETE` | `/v1/sources/{source_id}` | Inspect, set `schedule` (`daily`, `weekly` or `null`), or remove, cascading to documents |
 | `POST` | `/v1/sources/{source_id}/reindex` | Re-run one source |
 | `POST` | `/v1/projects/{id}/reindex` | Re-run every source |
 | `POST` | `/v1/projects/{id}/documents/upload` | Upload a file |

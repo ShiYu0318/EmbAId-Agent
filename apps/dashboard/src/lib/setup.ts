@@ -4,9 +4,12 @@ import type { LaunchStatus } from "@/lib/launch";
 
 /** File types the document upload accepts. */
 export const UPLOAD_ACCEPT = [
-  ".pdf", ".docx", ".md", ".markdown", ".txt", ".text",
+  ".pdf", ".docx", ".pptx", ".xlsx", ".epub", ".md", ".markdown", ".txt", ".text",
   "application/pdf", "application/x-pdf", "text/markdown", "text/x-markdown", "text/plain",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/epub+zip",
 ].join(",");
 
 /** The three steps of getting a project onto a website: add content, try it, deploy it. */

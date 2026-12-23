@@ -9,6 +9,7 @@ from ...db.models import CrawlProgress, Document, IngestionSource
 from ...ingestion import crawl_progress, jobs
 from ...ingestion.crawl_errors import CrawlFailure
 from ...ingestion.loaders import UnsupportedFormatError, detect_format
+from ...ingestion.schedule import Schedule
 from ...ingestion.web import DEFAULT_MAX_PAGES, crawl_page_limit
 from ...security.outbound import UnsafeUrlError, check_url
 from ...storage import get_storage
@@ -21,7 +22,15 @@ router = APIRouter(prefix="/v1", tags=["ingestion"])
 SourceType = Literal["upload", "url_crawl", "sitemap", "notion", "google_docs"]
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 UPLOAD_CHUNK_BYTES = 1024 * 1024
-UPLOAD_EXTENSIONS = {"docx": ".docx", "markdown": ".md", "pdf": ".pdf", "text": ".txt"}
+UPLOAD_EXTENSIONS = {
+    "docx": ".docx",
+    "epub": ".epub",
+    "markdown": ".md",
+    "pdf": ".pdf",
+    "pptx": ".pptx",
+    "text": ".txt",
+    "xlsx": ".xlsx",
+}
 
 
 class UploadTooLarge(ApiError):
@@ -35,13 +44,13 @@ class UnsupportedUpload(ApiError):
     code = "unsupported_document_format"
 
     def __init__(self) -> None:
-        super().__init__("Upload a PDF, DOCX, Markdown or plain text file.", 415)
+        super().__init__("Upload a PDF, DOCX, PPTX, XLSX, EPUB, Markdown or plain text file.", 415)
 
 
 class SourceCreate(BaseModel):
     type: SourceType
     config: dict[str, Any] = Field(default_factory=dict)
-    schedule: str | None = Field(default=None, max_length=40)
+    schedule: Schedule | None = None
 
 
 class CrawlProgressPayload(BaseModel):
@@ -185,6 +194,22 @@ async def delete_source(source_id: str, session: SessionDep, user: CurrentUser) 
     await crawl_progress.reset(session, source_id)
     await session.delete(source)
     await session.commit()
+
+
+class SourceUpdate(BaseModel):
+    # Required, so that an empty body cannot silently stop a schedule.
+    schedule: Schedule | None
+
+
+@router.patch("/sources/{source_id}", response_model=SourcePayload)
+async def update_source(
+    source_id: str, payload: SourceUpdate, session: SessionDep, user: CurrentUser
+) -> SourcePayload:
+    source = await _owned_source(session, user, source_id)
+    source.schedule = payload.schedule
+    await session.commit()
+    await session.refresh(source)
+    return _payload(source, await session.get(CrawlProgress, source_id))
 
 
 @router.post("/sources/{source_id}/reindex", response_model=SourcePayload)

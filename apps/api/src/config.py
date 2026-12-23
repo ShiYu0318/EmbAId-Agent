@@ -123,7 +123,8 @@ class Settings(BaseSettings):
     inline_citations_enabled: bool = True
     chunk_strategy: Literal["auto", "recursive", "adaptive"] = "auto"
     # OCR for PDF pages without a text layer: a vision-capable chat model transcribes them.
-    # Empty provider and model reuse the project's chat model. Needs the 'ocr' extra.
+    # Empty provider and model reuse the project's chat model. Needs the 'ocr' extra. Provider
+    # "local" recognises the pages on this machine instead (the 'ocr-local' extra).
     ocr_enabled: bool = False
     ocr_provider: str = ""
     ocr_model: str = ""

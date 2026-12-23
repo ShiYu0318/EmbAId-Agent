@@ -3,10 +3,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
+from .packages import PackageError, open_package, read_epub, read_pptx, read_xlsx
+
 _CONTENT_TYPES = {
     "application/pdf": "pdf",
     "application/x-pdf": "pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/epub+zip": "epub",
     "text/markdown": "markdown",
     "text/x-markdown": "markdown",
     "text/plain": "text",
@@ -15,22 +20,27 @@ _CONTENT_TYPES = {
 _EXTENSIONS = {
     ".pdf": "pdf",
     ".docx": "docx",
+    ".pptx": "pptx",
+    ".xlsx": "xlsx",
+    ".epub": "epub",
     ".md": "markdown",
     ".markdown": "markdown",
     ".txt": "text",
     ".text": "text",
 }
 
+_PACKAGES = frozenset({"docx", "pptx", "xlsx", "epub"})
+
 _DECODINGS = ("utf-8-sig", "utf-8", "big5", "gb18030")
 
-SUPPORTED_FORMATS = frozenset({"pdf", "docx", "markdown", "text"})
+SUPPORTED_FORMATS = frozenset({"pdf", "docx", "pptx", "xlsx", "epub", "markdown", "text"})
 
 
 class UnsupportedFormatError(ValueError):
     def __init__(self, filename: str | None, content_type: str | None) -> None:
         super().__init__(
             f"unsupported document format (filename={filename!r}, content_type={content_type!r}); "
-            f"supported: pdf, docx, txt, md"
+            f"supported: pdf, docx, pptx, xlsx, epub, txt, md"
         )
         self.filename = filename
         self.content_type = content_type
@@ -52,7 +62,7 @@ class LoadedDocument:
     # PDFs only: the text of every page, and the indexes of pages without a text layer.
     page_texts: tuple[str, ...] = ()
     scanned_pages: tuple[int, ...] = ()
-    # PDFs only: (offset in text, page number) of every page that has text.
+    # PDFs and slides: (offset in text, page number) of every page that has text.
     page_starts: tuple[tuple[int, int], ...] = ()
 
 
@@ -106,8 +116,11 @@ def load_document(
                 "PDF, which needs OCR (set OCR_ENABLED=true with a vision-capable model)"
             )
         text, page_starts = join_pages(pages)
-    elif document_format == "docx":
-        text, embedded_title = _read_docx(data), None
+    elif document_format in _PACKAGES:
+        try:
+            text, page_starts, embedded_title = _read_package(document_format, data)
+        except PackageError as exc:
+            raise DocumentParseError(f"could not read {document_format}: {exc}") from exc
     else:
         text = _clean(decode_text(data))
         embedded_title = _markdown_heading(text) if document_format == "markdown" else None
@@ -159,9 +172,24 @@ def _read_pdf(data: bytes) -> tuple[list[str], str | None]:
     return pages, title
 
 
+def _read_package(
+    document_format: str, data: bytes
+) -> tuple[str, tuple[tuple[int, int], ...], str | None]:
+    if document_format == "pptx":
+        # A slide is what a reader calls a page: a citation can then say which one.
+        return *join_pages(read_pptx(data)), None
+    if document_format == "xlsx":
+        return _clean(read_xlsx(data)), (), None
+    if document_format == "epub":
+        text, title = read_epub(data)
+        return _clean(text), (), title
+    return _read_docx(data), (), None
+
+
 def _read_docx(data: bytes) -> str:
     import docx2txt
 
+    open_package(data).close()
     try:
         return _clean(docx2txt.process(io.BytesIO(data)) or "")
     except Exception as exc:

@@ -30,6 +30,7 @@ dependencies = [
     "faiss-cpu>=1.9",
     "pypdf>=5.1",
     "docx2txt>=0.8",
+    "openpyxl>=3.1.5",
     "beautifulsoup4>=4.12",
     "lxml>=5.3",
     "opencc-python-reimplemented>=0.1.7",
@@ -59,6 +60,12 @@ qdrant = [
 ]
 ocr = [
     "pypdfium2>=4.30",
+]
+# OCR on this machine; the recognition models come with the package.
+ocr-local = [
+    "pypdfium2>=4.30",
+    "rapidocr>=3.10,<4",
+    "onnxruntime>=1.20",
 ]
 sqlite-vec = [
     "sqlite-vec>=0.1.6,<0.2",

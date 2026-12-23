@@ -20,7 +20,10 @@ RECOVERY_INTERVAL_SECONDS = 30
 INTERRUPTED = "Ingestion was interrupted before it finished. Retry ingestion."
 EXPIRED = "Ingestion timed out or the worker stopped responding. Retry ingestion."
 EMPTY = "No readable text was found."
-SCANNED = "This PDF has no text layer. Set OCR_ENABLED=true with a vision-capable model to read it."
+SCANNED = (
+    "This PDF has no text layer. Set OCR_ENABLED=true with a vision-capable model, or with "
+    "OCR_PROVIDER=local, to read it."
+)
 OCR_FAILED = (
     "OCR could not read the scanned pages. Check the ocr extra, that the OCR model accepts "
     "images, and OCR_MAX_PAGES."

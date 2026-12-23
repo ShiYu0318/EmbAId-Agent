@@ -394,7 +394,7 @@ Cross-encoder 拿這個問題去比對標題是「聯絡我們 – 國立中央�
 
 | 步驟 | 做了什麼 | 備註 |
 | --- | --- | --- |
-| 載入 | 解析 PDF、DOCX、Markdown 和純文字；網頁縮減成可讀內容；文字以 UTF-8、Big5 或 GB18030 解碼 | 每個檔案 25 MB |
+| 載入 | 解析 PDF、DOCX、PPTX、XLSX、EPUB、Markdown 和純文字（投影片、工作表和章節會變成段落標題，表格每一列都保留欄位名稱；講者備忘稿、隱藏的投影片和工作表不會匯入）；網頁縮減成可讀內容；文字以 UTF-8、Big5 或 GB18030 解碼 | 每個檔案 25 MB |
 | 切塊 | `CHUNK_STRATEGY=auto` 會把有 Markdown 標題的文件依章節切開，保留章節路徑當上下文；其他文字則遞迴地在放得下的最大自然邊界切開（標題、段落、行、中英文句末標點，最後是字詞） | 800 字元，重疊 120 |
 | Contextual Retrieval | 對話模型根據文件開頭和段落前後的文字，為每個段落寫一句話，說明它在文件中的位置；這句話和段落一起嵌入，但不會出現在引用裡 | 預設開啟，並發數有上限 |
 | 嵌入 | 段落分批嵌入 | — |
@@ -484,7 +484,7 @@ abstain  otherwise
 ```mermaid
 flowchart LR
     subgraph sources["來源"]
-        up["上傳檔案<br/>PDF · DOCX · Markdown · 純文字"]
+        up["上傳檔案<br/>PDF · DOCX · PPTX · XLSX<br/>EPUB · Markdown · 純文字"]
         crawl["網站爬取<br/>同源 BFS"]
         sm["Sitemap"]
         conn["Notion · Google Docs"]
@@ -531,6 +531,9 @@ flowchart LR
 **擷取可讀內容，不是版面外框。** 導覽列、頁首、頁尾和側欄會被移除，但用一般 `div` 做的頁尾裡的聯絡資訊會保留。
 放在主要內容裡的 CMS 選單、麵包屑和下拉選單，會依 class 名稱和連結密度辨識；只有跨頁重複出現的區塊才會被丟掉，
 所以只出現在單一頁面的清單（例如某個學院的系所列表）會留下來。
+
+**定期重新讀取。** 來源可以設定每天或每週重新讀取。內容沒變的頁面不會重新嵌入，暫時連不上的網站會在下一個週期再試。
+API 程序每分鐘檢查一次到期的來源，有沒有 worker 都可以。
 
 **進度看得到。** 每個來源都會回報目前步驟（抓取、解析、OCR、嵌入、儲存），失敗時說明是哪一步、為什麼失敗。
 租約權杖確保每份文件只由一個 worker 處理，逾時的工作會被回收。網站上消失的頁面，只有在探索和索引都完整結束後才會刪除，
@@ -754,6 +757,7 @@ uv sync --extra dev --extra crawl         # 大量使用 JavaScript 的網站改
 uv run playwright install chromium        #   加入 crawl extra 後執行一次
 uv sync --extra dev --extra scrapling     # 依主機設定內容選擇器（CRAWL_CONTENT_SELECTORS）
 uv sync --extra dev --extra ocr           # 掃描版 PDF（設定 OCR_ENABLED=true）
+uv sync --extra dev --extra ocr-local     # 同上，但在本機辨識（再設定 OCR_PROVIDER=local）
 uv sync --extra dev --extra sqlite-vec    # sqlite-vec 搜尋後端
 uv sync --extra dev --extra qdrant        # Qdrant 搜尋後端
 ```
@@ -922,7 +926,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `CRAWL_CONTENT_SELECTORS` | 未設定 | 把精確主機名稱對應到內容 CSS 選擇器的 JSON；需要 `scrapling` extra。 |
 | `CRAWL_MAX_RESPONSE_BYTES` | 5000000 | 爬蟲下載的頁面或 sitemap 大小上限。 |
 | `OCR_ENABLED` | `false` | 用支援影像的模型轉錄掃描版 PDF，每頁一次呼叫；需要 `ocr` extra。 |
-| `OCR_PROVIDER`、`OCR_MODEL` | 專案的對話模型 | 模型必須能讀圖；掃描頁會送到該供應商。 |
+| `OCR_PROVIDER`、`OCR_MODEL` | 專案的對話模型 | 模型必須能讀圖；掃描頁會送到該供應商。設為 `OCR_PROVIDER=local` 會改在 API 主機上用 RapidOCR 辨識，需要 `ocr-local` extra。 |
 | `OCR_MAX_PAGES` | 50 | 超過頁數的掃描文件直接失敗，避免費用失控。 |
 | `DOCUMENT_STALENESS_DAYS` | 180 | 文件超過這個天數就降權。 |
 
@@ -1142,7 +1146,7 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | 方法 | 路徑 | 用途 |
 | --- | --- | --- |
 | `POST` `GET` | `/v1/projects/{id}/sources` | 新增與列出來源（爬取、Sitemap、Notion、Google Docs） |
-| `GET` `DELETE` | `/v1/sources/{source_id}` | 檢視或移除，連帶刪除文件 |
+| `GET` `PATCH` `DELETE` | `/v1/sources/{source_id}` | 檢視、設定 `schedule`（`daily`、`weekly` 或 `null`），或移除並連帶刪除文件 |
 | `POST` | `/v1/sources/{source_id}/reindex` | 重新處理單一來源 |
 | `POST` | `/v1/projects/{id}/reindex` | 重新處理所有來源 |
 | `POST` | `/v1/projects/{id}/documents/upload` | 上傳檔案 |
