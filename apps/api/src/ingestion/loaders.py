@@ -52,6 +52,8 @@ class LoadedDocument:
     # PDFs only: the text of every page, and the indexes of pages without a text layer.
     page_texts: tuple[str, ...] = ()
     scanned_pages: tuple[int, ...] = ()
+    # PDFs only: (offset in text, page number) of every page that has text.
+    page_starts: tuple[tuple[int, int], ...] = ()
 
 
 def detect_format(filename: str | None = None, content_type: str | None = None) -> str:
@@ -92,6 +94,7 @@ def load_document(
     document_format = detect_format(filename, content_type)
     page_texts: tuple[str, ...] = ()
     scanned_pages: tuple[int, ...] = ()
+    page_starts: tuple[tuple[int, int], ...] = ()
 
     if document_format == "pdf":
         pages, embedded_title = _read_pdf(data)
@@ -102,7 +105,7 @@ def load_document(
                 f"none of the {len(pages)} page(s) has a text layer; this looks like a scanned "
                 "PDF, which needs OCR (set OCR_ENABLED=true with a vision-capable model)"
             )
-        text = join_pages(pages)
+        text, page_starts = join_pages(pages)
     elif document_format == "docx":
         text, embedded_title = _read_docx(data), None
     else:
@@ -115,11 +118,24 @@ def load_document(
         format=document_format,
         page_texts=page_texts,
         scanned_pages=scanned_pages,
+        page_starts=page_starts,
     )
 
 
-def join_pages(pages: Sequence[str]) -> str:
-    return _clean("\n\n".join(page for page in pages if page.strip()))
+def join_pages(pages: Sequence[str]) -> tuple[str, tuple[tuple[int, int], ...]]:
+    """The text of all pages, and (offset, page number) where each page with text begins."""
+    kept = [(number, page) for number, page in enumerate(pages, start=1) if page.strip()]
+    text = _clean("\n\n".join(page for _, page in kept))
+    starts: list[tuple[int, int]] = []
+    offset = 0
+    for number, page in kept:
+        # Cleaning only drops whitespace, so a page is its own cleaned text, whose leading
+        # spaces survive unless it comes first.
+        cleaned = _clean(page)
+        offset = text.index(cleaned, offset)
+        starts.append((offset, number))
+        offset += len(cleaned)
+    return text, tuple(starts)
 
 
 def _read_pdf(data: bytes) -> tuple[list[str], str | None]:

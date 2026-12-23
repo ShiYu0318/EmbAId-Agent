@@ -36,7 +36,7 @@ import {
 import { useAuth } from "@/lib/auth/context";
 import { ApiError } from "@/lib/api/errors";
 import type { DocumentSummary, Source, Tag } from "@/lib/api/types";
-import { formatDateTime, formatNumber } from "@/lib/format";
+import { formatDateTime, formatNumber, pageLabel } from "@/lib/format";
 import { errorMessage, useAsyncData, usePoll } from "@/lib/hooks";
 import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
 import { LAUNCH_CHANGED_EVENT } from "@/lib/launch";
@@ -162,6 +162,7 @@ function ChunkViewer({
               <div className="chunk-item__head">
                 <span className="chunk-item__ordinal">
                   {t("knowledge.chunk")} #{chunk.ordinal + 1}
+                  {chunk.page ? ` · ${pageLabel(t, chunk.page, chunk.page_end)}` : null}
                 </span>
                 <span className="chunk-item__trust">
                   {t("knowledge.chunkTrust")} {chunk.trust_score.toFixed(2)}

@@ -188,3 +188,28 @@ describe("conversation operations", () => {
     );
   });
 });
+
+it("lists numbered sources and the figures they lack", async () => {
+  mocks.params = new URLSearchParams("id=convo-1");
+  const [question, answer] = conversation.messages;
+  mocks.get.mockResolvedValue({
+    ...conversation,
+    messages: [question, {
+      ...answer,
+      content: "Delivery takes three days, 150 dollars[1].",
+      citations: {
+        items: [
+          { chunk_id: "a", document_id: "d", title: "Shipping", url: null, snippet: "120 dollars", page: 4, page_end: 5 },
+          { chunk_id: "b", document_id: "e", title: "Terms", url: "javascript:alert(1)", snippet: "" },
+        ],
+        checks: [{ sentence: "Delivery takes three days, 150 dollars.", citations: [1], figures: ["150"] }],
+      },
+    }],
+  });
+  renderPage(<ConversationsPage />);
+
+  expect(await screen.findByText("p. 4–5")).toBeInTheDocument();
+  expect(screen.getByText(/150 not in \[1\]/)).toBeInTheDocument();
+  // An address that is not a web page is never made clickable.
+  expect(screen.queryByRole("link", { name: "Terms" })).not.toBeInTheDocument();
+});

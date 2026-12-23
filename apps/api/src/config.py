@@ -118,6 +118,9 @@ class Settings(BaseSettings):
     max_retrieval_rounds: int = 2
     contextual_embedding_enabled: bool = True
     context_compression_enabled: bool = True
+    # Number the passages an answer uses, [1] [2], in its text. Off: the text carries no numbers
+    # and every passage the model was given is listed as a source.
+    inline_citations_enabled: bool = True
     chunk_strategy: Literal["auto", "recursive", "adaptive"] = "auto"
     # OCR for PDF pages without a text layer: a vision-capable chat model transcribes them.
     # Empty provider and model reuse the project's chat model. Needs the 'ocr' extra.

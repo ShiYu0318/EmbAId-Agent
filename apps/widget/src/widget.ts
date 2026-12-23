@@ -2,7 +2,7 @@ import { registerDraftTool } from "./webmcp";
 import { ApiClient, DEFAULT_CONFIG } from "./api";
 import { LAUNCHER_ICON_PATHS, clampSize, isDark, readableOn } from "./appearance";
 import { createTranslator, format, resolveLocale, type MessageKey, type Translator } from "./i18n";
-import { renderMarkdown } from "./markdown";
+import { renderMarkdown, type CitationRenderer } from "./markdown";
 import { STYLES } from "./styles";
 import { ServerError } from "./types";
 import type { Citation, DoneInfo, EmbedOptions, Transport, WidgetConfig } from "./types";
@@ -260,12 +260,13 @@ export class ChatWidget {
       userRow.appendChild(question);
       const answerRow = this.messageRow("assistant");
       const answer = this.el("div", "bubble");
-      answer.appendChild(renderMarkdown(exchange.answer, this.doc));
+      const citations = Array.isArray(exchange.citations) ? exchange.citations : [];
+      answer.appendChild(renderMarkdown(exchange.answer, this.doc, this.citationRenderer(answerRow, citations)));
       answerRow.appendChild(answer);
       this.log.append(userRow, answerRow);
       this.renderFooter(
         answerRow,
-        Array.isArray(exchange.citations) ? exchange.citations : [],
+        citations,
         null,
         exchange.messageId ?? null,
       );
@@ -898,7 +899,14 @@ export class ChatWidget {
 
   private paint(turn: Turn, withCaret: boolean): void {
     if (!turn.bubble) return;
-    const fragment = renderMarkdown(turn.received.slice(0, turn.shown), this.doc);
+    // A number still being revealed would flash as "[1" before it closes.
+    const text = turn.received.slice(0, turn.shown).replace(withCaret ? /\[\d{0,2}$/ : /$^/, "");
+    const fragment = renderMarkdown(
+      text,
+      this.doc,
+      // The sources arrive after the text, so numbers are plain until the answer is complete.
+      withCaret ? (n) => this.citationMark(n) : this.citationRenderer(turn.container, turn.citations),
+    );
     turn.bubble.replaceChildren(fragment);
     if (withCaret) {
       const caret = this.el("span", "caret");
@@ -1090,6 +1098,47 @@ export class ChatWidget {
     if (row === this.log.lastElementChild) this.scroll();
   }
 
+  private citationMark(number: number): HTMLElement {
+    const mark = this.el("sup", "cite");
+    mark.textContent = String(number);
+    return mark;
+  }
+
+  private citationTitle(citation: Citation): string {
+    const title = citation.title || citation.url || "";
+    if (!citation.page) return title;
+    const last = citation.pageEnd ?? citation.page;
+    const pages = last > citation.page ? `${citation.page}–${last}` : String(citation.page);
+    return `${title} · ${format(this.t("citationPage"), { p: pages })}`;
+  }
+
+  /** Numbers that lead to their source: its page when it has one, else the source list. */
+  private citationRenderer(row: HTMLElement | null, citations: Citation[]): CitationRenderer {
+    return (number) => {
+      const citation = citations[number - 1];
+      if (!citation) return null;
+      const mark = this.citationMark(number);
+      mark.textContent = "";
+      const target = this.doc.createElement(citation.url ? "a" : "button");
+      if (citation.url) {
+        target.setAttribute("href", citation.url);
+        target.setAttribute("target", "_blank");
+        target.setAttribute("rel", "noopener noreferrer");
+      } else {
+        target.setAttribute("type", "button");
+        target.addEventListener("click", () => {
+          const toggle = row?.querySelector<HTMLButtonElement>(".sources-toggle");
+          if (toggle?.getAttribute("aria-expanded") === "false") toggle.click();
+        });
+      }
+      target.textContent = String(number);
+      target.title = citation.snippet;
+      target.setAttribute("aria-label", format(this.t("citationNumber"), { n: number, title: this.citationTitle(citation) }));
+      mark.appendChild(target);
+      return mark;
+    };
+  }
+
   private citationList(citations: Citation[]): HTMLElement {
     const block = this.el("div", "citations");
     block.setAttribute("aria-label", this.t("citationsLabel"));
@@ -1106,7 +1155,7 @@ export class ChatWidget {
       const number = this.el("span", "n");
       number.textContent = String(index + 1);
       const label = this.doc.createElement("span");
-      label.textContent = citation.title || citation.url || "";
+      label.textContent = this.citationTitle(citation);
       chip.append(number, label);
       block.appendChild(chip);
     });

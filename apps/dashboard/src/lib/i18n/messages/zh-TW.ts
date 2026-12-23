@@ -125,6 +125,7 @@ const zhTW = {
     originsCta: "設定網域",
   },
   common: {
+    page: "第 {page} 頁",
     resizePanes: "拖曳調整左右欄寬",
     moreInfo: "詳細資訊",
     appName: "EmbAId Agent",
@@ -539,6 +540,9 @@ const zhTW = {
     thinkingAndDuration: "思考 {thinking} 秒 · 總耗時 {seconds} 秒",
     durationHint: "思考：開始回答前的時間，與 widget 顯示的「已思考」相同。總耗時：包含生成整段回答。",
     refusedReply: "固定拒答回覆",
+    sources: "參考資料",
+    figureCheck: "引用的來源裡找不到這些數字，請檢查以下句子：",
+    figureCheckItem: "{sentence}（{citations} 沒有 {figures}）",
     total: "共 {count} 段對話",
   },
   knowledgeGaps: {

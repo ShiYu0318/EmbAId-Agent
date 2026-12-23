@@ -243,6 +243,8 @@ export interface DocumentChunk {
   ordinal: number;
   content: string;
   trust_score: number;
+  page?: number | null;
+  page_end?: number | null;
 }
 
 export interface DocumentDetail extends DocumentSummary {
@@ -262,10 +264,21 @@ export interface Citation {
   title: string;
   url: string | null;
   snippet: string;
+  page?: number | null;
+  page_end?: number | null;
+}
+
+/** A cited sentence with figures that its sources do not contain. */
+export interface CitationCheck {
+  sentence: string;
+  citations: number[];
+  figures: string[];
 }
 
 export interface MessageCitations {
+  /** Item n (1-based) is what [n] in the message refers to. */
   items: Citation[];
+  checks?: CitationCheck[];
 }
 
 export interface ConversationMessage {

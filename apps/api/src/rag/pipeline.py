@@ -111,6 +111,7 @@ class PreparedAnswer:
     trace: RetrievalTrace
     locale: str
     chunks: list[RetrievedChunk] = field(default_factory=list)
+    # One per passage the model was given, in the order of their S ids.
     citations: list[Citation] = field(default_factory=list)
     messages: list[BaseMessage] | None = None
     answer: str | None = None

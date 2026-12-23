@@ -15,6 +15,12 @@ class RetrievedChunk:
     rerank_score: float | None = None
     trust_score: float = 1.0
     is_stale: bool = False
+    # Pages of a PDF (1-based) and characters of the extracted text; None for passages
+    # indexed before locations were recorded.
+    page: int | None = None
+    page_end: int | None = None
+    start: int | None = None
+    end: int | None = None
 
 
 @dataclass(slots=True)
@@ -24,6 +30,10 @@ class Citation:
     title: str
     url: str | None
     snippet: str
+    page: int | None = None
+    page_end: int | None = None
+    start: int | None = None
+    end: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -32,6 +42,10 @@ class Citation:
             "title": self.title,
             "url": self.url,
             "snippet": self.snippet,
+            "page": self.page,
+            "page_end": self.page_end,
+            "start": self.start,
+            "end": self.end,
         }
 
 

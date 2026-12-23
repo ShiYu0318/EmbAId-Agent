@@ -536,7 +536,7 @@ async def test_clarifying_choices_arrive_as_quick_replies(
     assert found["done"]["flagged"] is False
 
 
-async def test_source_ids_the_model_echoes_are_not_shown_or_stored(
+async def test_source_ids_become_numbers_in_what_is_shown_and_stored(
     authed_client: AsyncClient, backend: FakeSearchBackend, stub_providers: FakeChatModel
 ) -> None:
     project_id, raw_key = await _project_with_key(authed_client)
@@ -553,7 +553,7 @@ async def test_source_ids_the_model_echoes_are_not_shown_or_stored(
     conversation_id = dict(events)["conversation"]["conversation_id"]
     stored = await authed_client.get(f"/v1/conversations/{conversation_id}")
 
-    assert shown == "根據退貨規定，七天內可以退貨。"
+    assert shown == "根據退貨規定[1]，七天內可以退貨[1]。"
     assert stored.json()["messages"][-1]["content"] == shown
 
 
@@ -678,6 +678,7 @@ async def test_similar_followup_runs_retrieval_and_generation_again(
     assert str(prompt[-1].content).endswith(
         "</user_question>\n\n"
         "Answer only the latest question. Include only facts needed to answer it. "
+        "Put the source id, such as [S1], after each fact. "
         "Write your answer in English."
     )
 

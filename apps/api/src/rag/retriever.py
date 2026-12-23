@@ -193,6 +193,11 @@ class Retriever:
                     lexical_score=hit.lexical_score,
                     trust_score=chunk.trust_score,
                     is_stale=stale,
+                    **{
+                        key: value
+                        for key in ("page", "page_end", "start", "end")
+                        if isinstance(value := (chunk.meta or {}).get(key), int)
+                    },
                 )
             )
 

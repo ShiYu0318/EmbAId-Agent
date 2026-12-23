@@ -83,6 +83,8 @@ function parseCitations(payload: unknown): Citation[] {
         title: String(record.title ?? ""),
         url: typeof record.url === "string" ? record.url : null,
         snippet: String(record.snippet ?? ""),
+        page: typeof record.page === "number" ? record.page : null,
+        pageEnd: typeof record.page_end === "number" ? record.page_end : null,
       },
     ];
   });
