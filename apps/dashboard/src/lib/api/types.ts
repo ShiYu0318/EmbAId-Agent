@@ -255,6 +255,11 @@ export interface DocumentSummary {
   token_count: number;
   is_stale: boolean;
   last_verified_at: string | null;
+  valid_from?: string | null;
+  /** The first moment no longer covered. */
+  valid_until?: string | null;
+  /** False outside the validity period: kept, but not used in answers. */
+  in_effect?: boolean;
   created_at: string;
   tags: string[];
 }
@@ -262,6 +267,8 @@ export interface DocumentSummary {
 export interface DocumentUpdateBody {
   title?: string;
   enabled?: boolean;
+  valid_from?: string | null;
+  valid_until?: string | null;
 }
 
 export interface DocumentChunk {
