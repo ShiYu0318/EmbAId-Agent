@@ -80,6 +80,10 @@ export interface Project {
   retrieval_candidates?: number | null;
   retrieval_top_k?: number | null;
   rerank_min_score?: number | null;
+  /** null keeps conversations until they are deleted by hand. */
+  conversation_retention_days?: number | null;
+  /** null sets no limit. */
+  monthly_token_limit?: number | null;
   retrieval_defaults?: { candidates: number; top_k: number; rerank_min_score: number };
   created_at: string;
 }
@@ -110,6 +114,18 @@ export interface ProjectUpdateBody {
   retrieval_candidates?: number | null;
   retrieval_top_k?: number | null;
   rerank_min_score?: number | null;
+  conversation_retention_days?: number | null;
+  monthly_token_limit?: number | null;
+}
+
+/** Tokens used by answers this calendar month, UTC. */
+export interface Usage {
+  month: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  monthly_token_limit: number | null;
+  limit_reached: boolean;
+  resets_at: string;
 }
 
 /** Starter questions the API wrote from the crawled site, offered as drafts. */

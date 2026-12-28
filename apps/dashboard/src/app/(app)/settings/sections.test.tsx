@@ -14,6 +14,7 @@ const auth = vi.hoisted(() => ({
   updateUser: vi.fn(),
   api: {
     projects: { list: vi.fn(), update: vi.fn(), remove: vi.fn(), templates: vi.fn() },
+    usage: { get: vi.fn() },
     auth: { updateMe: vi.fn(), changePassword: vi.fn() },
   },
 }));
@@ -86,6 +87,56 @@ describe("settings navigation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Profile" }));
     expect(screen.getByRole("heading", { name: "Profile" })).toBeVisible();
     expect(window.location.hash).toBe("#profile");
+  });
+});
+
+describe("data and usage settings", () => {
+  const usage = {
+    month: "2026-12", prompt_tokens: 900, completion_tokens: 300, monthly_token_limit: null,
+    limit_reached: false, resets_at: "2027-01-01T00:00:00Z",
+  };
+
+  it("asks before a period that deletes conversations is saved", async () => {
+    auth.api.usage.get.mockResolvedValue(usage);
+    auth.api.projects.update.mockResolvedValue({ ...project, conversation_retention_days: 30 });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    renderAt("data");
+    expect(await screen.findByText(/1,200 tokens used this month/)).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText(/Keep conversations for/), { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(confirm.mock.calls[0]![0]).toContain("last 30 days");
+    expect(auth.api.projects.update).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(auth.api.projects.update).toHaveBeenCalledWith("proj-1", {
+      conversation_retention_days: 30,
+      monthly_token_limit: null,
+    }));
+  });
+
+  it("clears a limit without asking and refuses anything but whole numbers", async () => {
+    auth.api.projects.list.mockResolvedValue([
+      { ...project, conversation_retention_days: 30, monthly_token_limit: 1000 },
+    ]);
+    auth.api.usage.get.mockResolvedValue({ ...usage, monthly_token_limit: 1000, limit_reached: true });
+    auth.api.projects.update.mockResolvedValue(project);
+    const confirm = vi.spyOn(window, "confirm");
+    renderAt("data");
+    expect(await screen.findByText(/Limit reached/)).toBeVisible();
+
+    const limit = screen.getByLabelText(/Tokens per month/);
+    fireEvent.change(limit, { target: { value: "1.5" } });
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByText(/Enter whole numbers/)).toBeVisible();
+
+    fireEvent.change(limit, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(auth.api.projects.update).toHaveBeenCalledWith("proj-1", {
+      conversation_retention_days: 30,
+      monthly_token_limit: null,
+    }));
+    expect(confirm).not.toHaveBeenCalled();
   });
 });
 
