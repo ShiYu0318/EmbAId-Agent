@@ -401,3 +401,22 @@ async def test_a_thumbs_down_can_say_why(authed_client: AsyncClient) -> None:
     assert await stored() == ("up", None)
     for body in ({"value": "up", "reason": "outdated"}, {"value": "down", "reason": "rude"}):
         assert (await authed_client.post(url, json=body, headers=headers)).status_code == 422
+
+
+async def test_the_owner_decides_how_long_a_conversation_is_remembered(
+    authed_client: AsyncClient,
+) -> None:
+    project_id, publishable, _ = await _project_with_keys(authed_client)
+    url = f"/v1/projects/{project_id}/widget-config"
+
+    async def public() -> str:
+        response = await authed_client.get("/v1/widget-config", headers={"X-API-Key": publishable})
+        return response.json()["conversation_memory"]
+
+    assert await public() == "tab"
+    config = (await authed_client.get(url)).json()
+    saved = await authed_client.put(url, json=config | {"conversation_memory": "browser"})
+    assert saved.status_code == 200
+    assert await public() == "browser"
+    refused = await authed_client.put(url, json=config | {"conversation_memory": "forever"})
+    assert refused.status_code == 422

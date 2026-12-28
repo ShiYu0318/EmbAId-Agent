@@ -66,6 +66,7 @@ async def public_widget_config(context: KeyDep) -> dict[str, object]:
             "width": config.get("window_width") or 400,
             "height": config.get("window_height") or 640,
         },
+        "conversation_memory": config.get("conversation_memory") or "tab",
         "contact_form": {
             "enabled": bool(config.get("contact_form_enabled")),
             "privacy_notice": config.get("contact_privacy_notice") or "",

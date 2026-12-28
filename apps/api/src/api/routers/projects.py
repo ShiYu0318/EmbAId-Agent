@@ -118,6 +118,9 @@ class WidgetConfigPayload(BaseModel):
     mascot_size: int = Field(default=120, ge=64, le=240)
     window_width: int = Field(default=400, ge=320, le=720)
     window_height: int = Field(default=640, ge=420, le=900)
+    # "browser" keeps a visitor's conversation across tabs and visits, for a day after the last
+    # message. Not the default, because the next person at a shared computer could read it.
+    conversation_memory: Literal["tab", "browser"] = "tab"
     # Off until the owner turns it on: it collects personal data the owner answers for.
     contact_form_enabled: bool = False
     # Shown above the form's button; empty shows the widget's own sentence.
