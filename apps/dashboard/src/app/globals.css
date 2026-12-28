@@ -1805,6 +1805,17 @@ select {
   font-size: 15px;
 }
 
+/* What a visitor left with a contact request. */
+.contact-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0 0 14px;
+  font-size: 14px;
+}
+.contact-details dt { color: var(--text-muted); }
+.contact-details dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+
 /* Tags */
 .tag-list {
   display: flex;

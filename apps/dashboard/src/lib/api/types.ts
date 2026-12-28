@@ -136,6 +136,10 @@ export interface WidgetConfig {
   mascot_size: number;
   window_width: number;
   window_height: number;
+  contact_form_enabled: boolean;
+  /** Empty shows the widget's own sentence. */
+  contact_privacy_notice: string;
+  contact_privacy_url: string | null;
 }
 
 export interface ProjectTemplate {
@@ -423,6 +427,29 @@ export interface KnowledgeGap {
   status: GapStatus;
   created_at: string;
   updated_at: string;
+}
+
+export type ContactStatus = "open" | "handled";
+
+export interface ContactRequest {
+  id: string;
+  project_id: string;
+  conversation_id: string;
+  message_id: string;
+  channel: string;
+  question_text: string;
+  contact: string;
+  note: string | null;
+  status: ContactStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ContactRequestPage {
+  items: ContactRequest[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface GapDraft {

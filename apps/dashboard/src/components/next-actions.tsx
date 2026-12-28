@@ -63,7 +63,15 @@ export function NextActions({ projectId, analytics }: { projectId: string; analy
     return { open: open.length, drafts: drafts.length };
   }, [projectId]).data;
 
+  const waiting = useAsyncData(
+    () => api.contactRequests.list(projectId, { status: "open", limit: 1 }),
+    [projectId],
+  ).data?.total;
+
   const actions: Action[] = [];
+  // First: someone is waiting for a reply.
+  if (waiting)
+    actions.push({ key: "contacts", tone: "warning", title: t("actions.contactsTitle", { n: waiting }), text: t("actions.contactsText"), href: "/contact-requests", cta: t("actions.contactsCta") });
   if (gaps && gaps.open > 0)
     actions.push({ key: "gaps", tone: "warning", title: t("actions.gapsTitle", { n: gaps.open }), text: t("actions.gapsText"), href: "/knowledge-gaps", cta: t("actions.gapsCta") });
   if (gaps && gaps.drafts > 0)
