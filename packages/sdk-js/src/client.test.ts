@@ -214,3 +214,18 @@ describe("retry behaviour", () => {
     await expect(client.projects.get("nope")).rejects.toBeInstanceOf(EmbAIdNotFoundError);
   });
 });
+
+describe("documents", () => {
+  it("updates only the fields given, and clears a date with null", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(200, { id: "doc_1", in_effect: true }));
+    const client = new EmbAId({ apiKey: "sk_abc", projectId: "proj_1", fetch: fetchMock });
+
+    const updated = await client.documents.update("doc_1", { valid_until: null });
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toMatch(/\/v1\/documents\/doc_1$/);
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body as string)).toEqual({ valid_until: null });
+    expect(updated.in_effect).toBe(true);
+  });
+});

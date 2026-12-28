@@ -8,6 +8,7 @@ import type {
   ContactRequest,
   ContactRequestPage,
   DocumentSummary,
+  DocumentUpdateParams,
   KnowledgeGap,
   Project,
   ProjectCreateParams,
@@ -75,6 +76,8 @@ export class ManagementResources {
       this.http.get<DocumentSummary[]>(`/v1/projects/${this.projectId}/documents`, query, o),
     get: (id: string, o?: RequestOptions) =>
       this.http.get<DocumentSummary>(`/v1/documents/${id}`, undefined, o),
+    update: (id: string, params: DocumentUpdateParams, o?: RequestOptions) =>
+      this.http.patch<DocumentSummary>(`/v1/documents/${id}`, params, o),
     remove: (id: string, o?: RequestOptions) => this.http.delete<void>(`/v1/documents/${id}`, o),
     verify: (id: string, o?: RequestOptions) =>
       this.http.post<DocumentSummary>(`/v1/documents/${id}/verify`, undefined, o),

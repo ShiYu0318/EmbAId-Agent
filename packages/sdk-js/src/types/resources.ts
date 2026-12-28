@@ -133,8 +133,21 @@ export interface DocumentSummary {
   chunk_count: number;
   is_stale: boolean;
   last_verified_at: Timestamp | null;
+  valid_from: Timestamp | null;
+  /** The first moment no longer covered. */
+  valid_until: Timestamp | null;
+  /** False outside the validity period: kept, but not used in answers. */
+  in_effect: boolean;
   created_at: Timestamp;
   tags: string[];
+}
+
+export interface DocumentUpdateParams {
+  title?: string;
+  enabled?: boolean;
+  /** ISO 8601 with a time zone; null clears it. */
+  valid_from?: Timestamp | null;
+  valid_until?: Timestamp | null;
 }
 
 export interface Tag {
