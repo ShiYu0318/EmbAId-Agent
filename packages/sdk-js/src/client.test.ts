@@ -44,6 +44,22 @@ describe("permission gating", () => {
     const client = new EmbAId({ apiKey: "sk_abc", projectId: "proj_1" });
     expect(() => client.projects).not.toThrow();
   });
+
+  it("revokes a key under its project, where the API serves it", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(204, null));
+    const client = new EmbAId({
+      apiKey: "sk_abc",
+      projectId: "proj_1",
+      baseUrl: "https://api.example.com",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    await client.apiKeys.revoke("key_1");
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe("https://api.example.com/v1/projects/proj_1/api-keys/key_1");
+    expect(init?.method).toBe("DELETE");
+  });
 });
 
 describe("chat.send", () => {
