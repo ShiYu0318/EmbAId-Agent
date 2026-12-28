@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 from sqlalchemy import or_, select, update
 
+from .. import events
 from ..db.models import CrawlProgress, Document, IngestionSource
 from ..db.session import session_scope
 from ..providers.registry import ProviderNotConfiguredError
@@ -110,7 +111,7 @@ async def recover_stale_jobs() -> None:
             .scalars()
             .all()
         )
-        await session.execute(
+        expired = await session.scalars(
             update(IngestionSource)
             .where(
                 *stale_sources,
@@ -119,7 +120,12 @@ async def recover_stale_jobs() -> None:
                 ),
             )
             .values(status="failed", last_error=EXPIRED, last_run_at=now, ingestion_deadline=None)
+            .returning(IngestionSource.id)
+            .execution_options(synchronize_session=False)
         )
+        expired_ids = expired.all()
+    for source_id in expired_ids:
+        await events.publish_source_failed(source_id)
     for run_id in runs:
         await crawl_progress.fail(run_id, EXPIRED, expired_at=now)
 

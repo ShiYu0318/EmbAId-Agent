@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ... import events
 from ...config import get_settings
 from ...db.models import Conversation, Message, Project
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
@@ -213,7 +214,17 @@ async def chat(
     assistant_id = assistant.id
     conversation_locale = conversation.locale
     chat_provider, chat_model = project.chat_provider, project.chat_model
+    project_id = project.id
+    started = {
+        "project_id": project_id,
+        "conversation_id": conversation_id,
+        "channel": conversation.channel,
+        "is_sandbox": conversation.is_sandbox,
+        "locale": conversation_locale,
+    }
     await session.commit()
+    if payload.conversation_id is None:
+        await events.publish(project_id, "conversation.started", started)
 
     async def event_stream() -> AsyncIterator[str]:
         # A failure after the response has started cannot change the status code, so it
@@ -296,7 +307,18 @@ async def chat(
             stored.citations = {"items": [citation.as_dict() for citation in prepared.citations]}
             stored.confidence_score = prepared.confidence
             stored.retrieval_trace = prepared.trace.as_dict()
-            await session.commit()
+        await session.commit()
+        if (gap := prepared.new_gap) is not None:
+            await events.publish(
+                project_id,
+                "knowledge_gap.created",
+                {
+                    "project_id": project_id,
+                    "knowledge_gap_id": gap.id,
+                    "question": gap.question_text,
+                    "conversation_id": conversation_id,
+                },
+            )
 
         collected: list[str] = []
         choices = OptionsFilter()

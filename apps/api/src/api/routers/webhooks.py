@@ -7,12 +7,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ... import events
 from ...config import get_settings
 from ...db.models import Organization, Project, WebhookDelivery, WebhookEndpoint
+from ...ingestion import jobs
 from ...security.outbound import UnsafeUrlError, check_url
 from ..deps import Actor, ManagingActor, SessionDep, owned_project
 from ..errors import ApiError, InvalidWebhookUrl, NotFound
-from ..services import events
 
 router = APIRouter(prefix="/v1", tags=["webhooks"])
 
@@ -173,7 +174,7 @@ async def test_webhook(
         session, endpoint, events.TEST_EVENT, {"project_id": endpoint.project_id}
     )
     await session.commit()
-    await events.dispatch(delivery.id)
+    await jobs.dispatch_webhook(delivery.id)
     await session.refresh(delivery)
 
     return DeliveryPayload(
