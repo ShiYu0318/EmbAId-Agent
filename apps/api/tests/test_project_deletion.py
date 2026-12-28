@@ -22,6 +22,9 @@ from src.db.models import (
     FlaggedQuestion,
     IngestionSource,
     Message,
+    QualityCase,
+    QualityResult,
+    QualityRun,
     Tag,
     WebhookDelivery,
     WebhookEndpoint,
@@ -43,6 +46,9 @@ OWNED = (
     FlaggedQuestion,
     IngestionSource,
     Message,
+    QualityCase,
+    QualityResult,
+    QualityRun,
     Tag,
     WebhookDelivery,
     WebhookEndpoint,
@@ -71,7 +77,9 @@ async def _fill(project_id: str, backend: FakeSearchBackend, storage: LocalStora
         tag = Tag(project_id=project_id, name="t")
         conversation = Conversation(project_id=project_id)
         endpoint = WebhookEndpoint(project_id=project_id, url="https://example.com", secret="s")
-        session.add_all([source, tag, conversation, endpoint])
+        case = QualityCase(project_id=project_id, question="q")
+        run = QualityRun(project_id=project_id)
+        session.add_all([source, tag, conversation, endpoint, case, run])
         await session.flush()
         document = Document(project_id=project_id, source_id=source.id, title="Guide")
         message = Message(conversation_id=conversation.id, role="assistant", content="private")
@@ -91,6 +99,7 @@ async def _fill(project_id: str, backend: FakeSearchBackend, storage: LocalStora
                 FlaggedQuestion(project_id=project_id, question_text="q", normalized_text="q"),
                 message,
                 WebhookDelivery(endpoint_id=endpoint.id, event="e"),
+                QualityResult(run_id=run.id, case_id=case.id, question="q", expected="answer"),
                 ContactRequest(
                     project_id=project_id,
                     conversation_id=conversation.id,

@@ -146,6 +146,7 @@ def register_routers(app: FastAPI) -> None:
         messages,
         page_chat,
         projects,
+        quality,
         sources,
         webhooks,
     )
@@ -164,6 +165,7 @@ def register_routers(app: FastAPI) -> None:
         messages,
         knowledge_gaps,
         contact_requests,
+        quality,
         analytics,
         webhooks,
     ):

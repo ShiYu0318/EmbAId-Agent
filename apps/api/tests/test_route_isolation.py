@@ -22,6 +22,8 @@ from src.db.models import (
     FlaggedQuestion,
     IngestionSource,
     Message,
+    QualityCase,
+    QualityRun,
     Tag,
     WebhookEndpoint,
 )
@@ -52,6 +54,7 @@ BODIES: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/v1/messages/{message_id}/contact-request"): {"json": {"contact": "a@b.example"}},
     ("PATCH", "/v1/contact-requests/{request_id}"): {"json": {"status": "handled"}},
     ("POST", "/v1/knowledge-gaps/{gap_id}/approve"): {"json": {"answer": "Taken"}},
+    ("POST", "/v1/projects/{project_id}/quality-cases"): {"json": {"question": "Taken?"}},
     ("POST", "/v1/projects/{project_id}/webhooks"): {"json": {"url": "https://example.com/hook"}},
     ("PATCH", "/v1/webhooks/{endpoint_id}"): {"json": {"active": False}},
 }
@@ -111,6 +114,8 @@ async def fill_project(project_id: str) -> dict[str, str]:
                 normalized_text="private",
                 draft_answer="Private",
             ),
+            "case_id": QualityCase(project_id=project_id, question="Private?"),
+            "run_id": QualityRun(project_id=project_id),
             "endpoint_id": WebhookEndpoint(
                 project_id=project_id, url="https://example.com/private", secret="private"
             ),

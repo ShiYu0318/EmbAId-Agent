@@ -1,6 +1,6 @@
 from typing import Any
 
-from arq import cron
+from arq import cron, func
 
 from .. import events
 from ..db.session import dispose_engine, migrate
@@ -21,6 +21,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 
 
 def _job_functions() -> list[Any]:
+    from .. import quality
     from ..ingestion import jobs
 
     return [
@@ -29,6 +30,7 @@ def _job_functions() -> list[Any]:
         jobs.reindex_project,
         jobs.deliver_webhook,
         jobs.generate_starters,
+        func(quality.run_quality, name="run_quality", timeout=quality.RUN_TIMEOUT_SECONDS),
     ]
 
 
