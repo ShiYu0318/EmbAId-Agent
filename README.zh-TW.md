@@ -1088,6 +1088,7 @@ await admin.sources.create({
 
 專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`analytics`、`webhooks`）從建構子讀取專案。
 用非私密金鑰呼叫任何一個，都會在送出請求前丟出 `EmbAIdPermissionError`，所以管理操作永遠不會經由可在瀏覽器使用的金鑰外洩。
+建立或刪除專案和建立金鑰需要登入的帳號，因此 API 對這些呼叫會回應 `403`。
 SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 
 ---
@@ -1172,11 +1173,11 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `POST` | `/v1/guest/device` | 無 | 核發匿名裝置權杖 |
 | `PUT` `DELETE` | `/v1/guest/pages` | 裝置權杖 | 把爬到的頁面加入私有網站索引，或清除 |
 | `POST` | `/v1/guest/chat` | 裝置權杖 | 針對目前頁面與網站提問；以 SSE 串流回傳 |
-| `GET` | `/v1/conversations` | JWT | 瀏覽對話；可依 `channel`（`widget`、`dashboard`、`api`）篩選 |
-| `GET` `DELETE` | `/v1/conversations/{id}` | JWT | 讀取或刪除一段對話 |
-| `GET` | `/v1/conversations/export` | JWT | 匯出 CSV |
+| `GET` | `/v1/conversations` | JWT, `sk_` | 瀏覽對話；可依 `channel`（`widget`、`dashboard`、`api`）篩選 |
+| `GET` `DELETE` | `/v1/conversations/{id}` | JWT, `sk_` | 讀取或刪除一段對話 |
+| `GET` | `/v1/conversations/export` | JWT, `sk_` | 匯出 CSV |
 | `POST` | `/v1/messages/{id}/feedback` | API 金鑰 | 讚或倒讚 |
-| `GET` | `/v1/messages/{id}/trace` | JWT | 檢索軌跡，使用的段落以頁面名稱標示 |
+| `GET` | `/v1/messages/{id}/trace` | JWT, `sk_` | 檢索軌跡，使用的段落以頁面名稱標示 |
 
 ### 洞察、整合與系統
 
@@ -1345,7 +1346,7 @@ erDiagram
 | 憑證 | 前綴 | 該放在哪 | 能做什麼 |
 | --- | --- | --- | --- |
 | **可公開金鑰** | `pub_` | 瀏覽器、公開 HTML | 一個專案的對話端點，限定在來源白名單內 |
-| **私密金鑰** | `sk_` | 只能放在你的後端 | 完整管理權限 |
+| **私密金鑰** | `sk_` | 只能放在你的後端 | 管理所屬專案的內容、設定、對話和 webhook；不能建立或刪除專案，也不能建立或修改金鑰 |
 | **沙盒金鑰** | `sbx_` | 測試 | 和可公開金鑰相同，但對話會標為測試，永遠不算正式安裝 |
 | **訪客裝置權杖** | — | Chrome 擴充功能 | 只能用訪客端點；不能存取任何專案 |
 
@@ -1391,8 +1392,18 @@ erDiagram
 
 **知識缺口。** 見[知識缺口循環](#知識缺口循環)。
 
-**Webhook。** 可訂閱 `document.indexed`、`source.failed`、`conversation.started` 和 `knowledge_gap.created`。
-推送有簽章、失敗時以退避方式重試，並記錄回應狀態碼；也可以從後台送一次測試推送。
+**Webhook。** 推送有簽章，最多嘗試三次，並記錄回應狀態碼；也可以從後台送一次測試推送。每個事件都帶有 `project_id`：
+
+| 事件 | 何時送出 | 其他欄位 |
+| --- | --- | --- |
+| `document.indexed` | 新增或有變動的文件完成索引；重讀沒有變動的內容不會送出 | `document_id`、`source_id`、`title`、`url`、`chunks` |
+| `source.failed` | 爬取、Sitemap 或連接器執行失敗，或 worker 中途停止 | `source_id`、`type`、`url`、`error` |
+| `conversation.started` | 訪客送出第一則訊息，測試也算（`is_sandbox`，或 `dashboard` 管道） | `conversation_id`、`channel`、`is_sandbox`、`locale` |
+| `knowledge_gap.created` | 問題第一次被婉拒；再問一次只會增加次數 | `knowledge_gap_id`、`question`、`conversation_id` |
+
+請求內容就是上述欄位的 JSON。事件名稱在 `X-Embaid-Event`，用來辨認重試的推送編號在 `X-Embaid-Delivery`，
+`X-Embaid-Signature` 是以端點密鑰對原始內容計算的 HMAC-SHA256（十六進位）。請在 15 秒內回應 2xx。
+沒有使用佇列時，API 停止當下還在等候的推送不會送出。
 
 **日誌與錯誤。** 模型失敗會記錄原因代碼、供應商、模型和耗時。設定 `SENTRY_DSN` 即可回報例外。
 

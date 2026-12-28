@@ -736,7 +736,7 @@ const zhTW = {
     keyTypeSandbox: "沙盒（sandbox）",
     keyShownOnceTitle: "請立即複製你的金鑰",
     keyShownOnce: "此金鑰只會顯示這一次，關閉後將無法再次查看。請妥善保存。",
-    keyWarning: "私密金鑰擁有完整管理權限，切勿寫入前端或提交至版本庫。",
+    keyWarning: "私密金鑰可以管理這個專案除了金鑰以外的一切，切勿寫入前端或提交至版本庫。",
     copyKey: "複製金鑰",
     copyPrefix: "複製前綴",
     copyPrefixHint: "完整金鑰僅在建立當下顯示，這裡只能複製前綴。",

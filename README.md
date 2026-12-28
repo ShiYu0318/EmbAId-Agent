@@ -1207,7 +1207,8 @@ await admin.sources.create({
 Project-scoped resources (`sources`, `documents`, `apiKeys`, `tags`, `knowledgeGaps`, `analytics`,
 `webhooks`) read the project from the constructor. Calling any of them with a non-secret key throws
 `EmbAIdPermissionError` before a request is sent, so a management call never leaks through a
-browser-safe key. The SDK ships ESM, CJS and type declarations with no runtime dependencies.
+browser-safe key. Creating and deleting projects and creating keys need a signed-in account, so the
+API answers `403` to those calls. The SDK ships ESM, CJS and type declarations with no runtime dependencies.
 
 ---
 
@@ -1295,11 +1296,11 @@ see [Error codes](#error-codes).
 | `POST` | `/v1/guest/device` | none | Issue an anonymous device token |
 | `PUT` `DELETE` | `/v1/guest/pages` | device token | Add crawled pages to, or forget, the private site index |
 | `POST` | `/v1/guest/chat` | device token | Ask about the open page and site; SSE stream back |
-| `GET` | `/v1/conversations` | JWT | Browse; filter by `channel` (`widget`, `dashboard`, `api`) |
-| `GET` `DELETE` | `/v1/conversations/{id}` | JWT | Read or delete a transcript |
-| `GET` | `/v1/conversations/export` | JWT | CSV export |
+| `GET` | `/v1/conversations` | JWT, `sk_` | Browse; filter by `channel` (`widget`, `dashboard`, `api`) |
+| `GET` `DELETE` | `/v1/conversations/{id}` | JWT, `sk_` | Read or delete a transcript |
+| `GET` | `/v1/conversations/export` | JWT, `sk_` | CSV export |
 | `POST` | `/v1/messages/{id}/feedback` | API key | Thumbs up or down |
-| `GET` | `/v1/messages/{id}/trace` | JWT | Retrieval trace, with the passages used named by page |
+| `GET` | `/v1/messages/{id}/trace` | JWT, `sk_` | Retrieval trace, with the passages used named by page |
 
 ### Insights, integrations and system
 
@@ -1473,7 +1474,7 @@ queries filter on it explicitly. Guest mode writes none of these tables.
 | Credential | Prefix | Belongs in | Can do |
 | --- | --- | --- | --- |
 | **Publishable key** | `pub_` | Browser, public HTML | Chat endpoints for one project, within its origin allowlist |
-| **Secret key** | `sk_` | Your backend only | Full management access |
+| **Secret key** | `sk_` | Your backend only | Manage its own project: content, settings, conversations, webhooks. It cannot create or delete projects, or create or change keys |
 | **Sandbox key** | `sbx_` | Testing | Like publishable, but conversations are marked as tests and never count as a live install |
 | **Guest device token** | — | The Chrome extension | Guest endpoints only; no project access |
 
@@ -1537,10 +1538,20 @@ usage, with period-over-period deltas.
 
 **Knowledge gaps.** See [the knowledge-gap loop](#the-knowledge-gap-loop).
 
-**Webhooks.** Subscribe to `document.indexed`, `source.failed`, `conversation.started` and
-`knowledge_gap.created`. Deliveries
-are signed, retried with backoff and logged with response codes, and a test delivery can be sent from
-the dashboard.
+**Webhooks.** Deliveries are signed, tried up to three times and logged with response codes, and a
+test delivery can be sent from the dashboard. Every event carries `project_id`:
+
+| Event | Sent when | Also carries |
+| --- | --- | --- |
+| `document.indexed` | A document is indexed, new or changed. Reading unchanged content again sends nothing. | `document_id`, `source_id`, `title`, `url`, `chunks` |
+| `source.failed` | A crawl, sitemap or connector run fails, or its worker stops | `source_id`, `type`, `url`, `error` |
+| `conversation.started` | A visitor sends the first message, including tests (`is_sandbox`, or the `dashboard` channel) | `conversation_id`, `channel`, `is_sandbox`, `locale` |
+| `knowledge_gap.created` | A question is declined for the first time. Asking it again only raises its count. | `knowledge_gap_id`, `question`, `conversation_id` |
+
+The body is the JSON above. The event name is in `X-Embaid-Event`, a delivery id to recognise retries
+in `X-Embaid-Delivery`, and `X-Embaid-Signature` is the hex HMAC-SHA256 of the raw body under the
+endpoint's secret. Answer with a 2xx status within 15 seconds. Without a queue, deliveries still
+waiting when the API stops are not sent.
 
 **Logs and errors.** Model failures are logged with their cause code, provider, model and elapsed time.
 Set `SENTRY_DSN` to report exceptions.
