@@ -41,6 +41,9 @@ export interface WidgetConfig {
   bot_avatar_url: string | null;
   persona: string;
   accent_color: string;
+  contact_form_enabled?: boolean;
+  contact_privacy_notice?: string;
+  contact_privacy_url?: string | null;
 }
 
 export interface ProjectTemplate {
@@ -131,6 +134,28 @@ export interface KnowledgeGap {
   status: "open" | "draft_ready" | "resolved";
   created_at: Timestamp;
   updated_at: Timestamp;
+}
+
+/** A visitor who asked for a person after a declined answer. */
+export interface ContactRequest {
+  id: string;
+  project_id: string;
+  conversation_id: string;
+  message_id: string;
+  channel: string;
+  question_text: string;
+  contact: string;
+  note: string | null;
+  status: "open" | "handled";
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface ContactRequestPage {
+  items: ContactRequest[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface Analytics {
