@@ -132,6 +132,9 @@ export interface KnowledgeGap {
   occurrence_count: number;
   draft_answer: string | null;
   status: "open" | "draft_ready" | "resolved";
+  checked_at: Timestamp | null;
+  /** Since when the knowledge base answers it; settle it with `knowledgeGaps.resolve`. */
+  answerable_at: Timestamp | null;
   created_at: Timestamp;
   updated_at: Timestamp;
 }

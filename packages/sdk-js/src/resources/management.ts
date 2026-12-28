@@ -110,6 +110,14 @@ export class ManagementResources {
       ),
     dismiss: (id: string, o?: RequestOptions) =>
       this.http.delete<void>(`/v1/knowledge-gaps/${id}`, o),
+    resolve: (id: string, o?: RequestOptions) =>
+      this.http.post<KnowledgeGap>(`/v1/knowledge-gaps/${id}/resolve`, undefined, o),
+    recheck: (o?: RequestOptions) =>
+      this.http.post<{ questions: number }>(
+        `/v1/projects/${this.projectId}/knowledge-gaps/recheck`,
+        undefined,
+        o,
+      ),
   };
 
   readonly contactRequests = {
