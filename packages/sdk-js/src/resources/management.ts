@@ -20,6 +20,7 @@ import type {
   Source,
   SourceCreateParams,
   Tag,
+  Usage,
   Webhook,
   WebhookCreated,
   WebhookCreateParams,
@@ -155,6 +156,20 @@ export class ManagementResources {
       this.http.post<QualityRun>(`/v1/projects/${this.projectId}/quality-runs`, undefined, o),
     run: (id: string, query?: { compare_to?: string }, o?: RequestOptions) =>
       this.http.get<QualityRunDetail>(`/v1/quality-runs/${id}`, query, o),
+  };
+
+  readonly usage = {
+    get: (o?: RequestOptions) =>
+      this.http.get<Usage>(`/v1/projects/${this.projectId}/usage`, undefined, o),
+  };
+
+  readonly visitors = {
+    /** Delete every conversation started with this `visitorId`. */
+    remove: (visitorId: string, o?: RequestOptions) =>
+      this.http.delete<{ conversations: number }>(
+        `/v1/projects/${this.projectId}/visitors/${encodeURIComponent(visitorId)}`,
+        o,
+      ),
   };
 
   readonly analytics = {
