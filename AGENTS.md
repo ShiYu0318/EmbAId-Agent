@@ -17,6 +17,7 @@ name the Issue, tests with every behavior change, and a review by someone else b
 | `apps/dashboard` | Next.js admin; strings in `src/lib/i18n/messages/{en,zh-TW}.ts` |
 | `apps/widget` | The visitor's chat, one script in a closed shadow root with no runtime dependency |
 | `packages/sdk-js` | Public client; its types mirror the API's SSE events |
+| `packages/sdk-python` | Public Python client; its tests compare every call with the API's OpenAPI schema |
 | `e2e` | One browser journey through dashboard, API and widget with scripted models |
 | `tools` | Setup CLI, MCP server, and the measurements behind the defaults |
 

@@ -26,6 +26,7 @@ workflow. Internal collaborators can branch in this repository; external contrib
 | Dashboard | `apps/dashboard` | Administration, knowledge management, configuration and traces |
 | Widget | `apps/widget` | Embeddable visitor interface and streaming client |
 | SDK | `packages/sdk-js` | Public JavaScript and TypeScript client |
+| Python SDK | `packages/sdk-python` | Public Python client |
 | Landing | `apps/landing` | Product website and demo entry point |
 | Browser journey | `e2e` | One end-to-end path through the dashboard, API and widget |
 | Operations | `docker`, `.github/workflows` | Deployment images, service configuration and CI |
