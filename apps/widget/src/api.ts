@@ -177,6 +177,13 @@ export class ApiClient {
       handlers.onError?.(new ServerError("too many messages", "rate_limited"));
       return;
     }
+    if (response.status === 403) {
+      const detail = await response.json().then((body) => (body as { detail?: { code?: unknown } }).detail, () => null);
+      if (detail?.code === "usage_limit_reached") {
+        handlers.onError?.(new ServerError("the assistant is out of tokens", "usage_limit_reached"));
+        return;
+      }
+    }
     if (!response.ok || !response.body) {
       handlers.onError?.(new Error(`request failed with status ${response.status}`));
       return;

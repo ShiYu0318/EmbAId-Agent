@@ -274,6 +274,15 @@ describe("the server's answers", () => {
     expect(log(root)).not.toContain("Connection problem");
   });
 
+  it("does not blame the visitor's network when the month's tokens are used up", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response(JSON.stringify({ detail: { code: "usage_limit_reached" } }), { status: 403 })));
+    const { widget, root } = await mount();
+    await widget.ask("Hi");
+    expect(log(root)).toContain("can't answer right now");
+    expect(log(root)).not.toContain("Connection problem");
+  });
+
   it("asks why after a thumbs down, and takes the question back after a thumbs up", async () => {
     const sent: unknown[] = [];
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
