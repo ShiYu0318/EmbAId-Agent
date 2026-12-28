@@ -30,6 +30,7 @@ def _job_functions() -> list[Any]:
         jobs.reindex_project,
         jobs.deliver_webhook,
         jobs.generate_starters,
+        jobs.recheck_gaps,
         func(quality.run_quality, name="run_quality", timeout=quality.RUN_TIMEOUT_SECONDS),
     ]
 
