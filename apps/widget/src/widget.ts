@@ -5,7 +5,7 @@ import { createTranslator, format, resolveLocale, type MessageKey, type Translat
 import { renderMarkdown, type CitationRenderer } from "./markdown";
 import { STYLES } from "./styles";
 import { ServerError } from "./types";
-import type { Citation, DoneInfo, EmbedOptions, Transport, WidgetConfig } from "./types";
+import type { Citation, DoneInfo, EmbedOptions, FeedbackReason, Transport, WidgetConfig } from "./types";
 
 /** Dispatched on the document to open a floating widget from outside, e.g. the extension. */
 export const OPEN_EVENT = "embaid:open";
@@ -24,7 +24,19 @@ interface StoredExchange {
   messageId: string | null;
   /** Set on a declined answer: whether the visitor has already asked for a person. */
   contact?: "offered" | "sent";
+  /** The visitor stopped this answer before it was complete. */
+  stopped?: boolean;
 }
+// How long a conversation kept in the browser outlives its last message.
+const MEMORY_MS = 24 * 60 * 60 * 1000;
+// The send button turns into the stop button, so a double click must not stop at once.
+const STOP_GUARD_MS = 500;
+const FEEDBACK_REASONS: Record<FeedbackReason, MessageKey> = {
+  incorrect: "reasonIncorrect",
+  incomplete: "reasonIncomplete",
+  outdated: "reasonOutdated",
+  irrelevant: "reasonIrrelevant",
+};
 // Each reported stage stays on screen at least this long, so fast pipelines still read as steps.
 const MIN_STEP_MS = 320;
 const TYPING_DELAY_MS = 250;
@@ -64,9 +76,10 @@ interface Turn {
   done: DoneInfo | null;
   quickReplies: string[];
   followUps: string[];
+  stopped: boolean;
 }
 
-type IconKind = "chat" | "close" | "up" | "down" | "send";
+type IconKind = "chat" | "close" | "up" | "down" | "send" | "stop" | "restart";
 
 export class ChatWidget {
   private readonly host: HTMLElement;
@@ -91,6 +104,7 @@ export class ChatWidget {
   private log!: HTMLElement;
   private input!: HTMLTextAreaElement;
   private sendButton!: HTMLButtonElement;
+  private restartButton!: HTMLButtonElement;
   private status!: HTMLElement;
   private presence!: HTMLElement;
   private starterTray!: HTMLElement;
@@ -135,6 +149,7 @@ export class ChatWidget {
     // The EmbAId browser extension cannot reach into the closed shadow root, so it asks
     // a site's own widget to open with this event instead.
     if (!this.inline) this.doc.addEventListener(OPEN_EVENT, this.onOpenRequest);
+    if (this.persist) this.doc.defaultView?.addEventListener("storage", this.onStorage);
     if (tools) {
       await registerDraftTool(this.doc, tools.signal, (question) => {
         if (!this.panel.isConnected || this.busy || this.input.value !== "") return false;
@@ -155,14 +170,7 @@ export class ChatWidget {
   /** Clear the conversation and show the greeting again. */
   reset(): void {
     this.conversationId = null;
-    if (this.persist) {
-      try {
-        this.doc.defaultView?.sessionStorage.removeItem(this.conversationStorageKey());
-        this.doc.defaultView?.sessionStorage.removeItem(this.transcriptStorageKey());
-      } catch {
-        // storage unavailable: nothing to clear
-      }
-    }
+    if (this.persist) this.forget(this.storage());
     this.render();
   }
 
@@ -170,6 +178,7 @@ export class ChatWidget {
     this.toolLifetime?.abort();
     this.toolLifetime = null;
     this.doc.removeEventListener(OPEN_EVENT, this.onOpenRequest);
+    this.doc.defaultView?.removeEventListener("storage", this.onStorage);
     this.generation += 1;
     this.cancelActiveTurn();
     this.host.remove();
@@ -196,6 +205,24 @@ export class ChatWidget {
 
   private readonly onOpenRequest = (): void => this.openPanel();
 
+  /** Another tab continued, or cleared, the conversation this one shows. */
+  private readonly onStorage = (event: StorageEvent): void => {
+    if (this.config.conversationMemory !== "browser") return;
+    if (event.key !== this.conversationStorageKey() && event.key !== this.transcriptStorageKey()) return;
+    // Never under a reply being written or a contact form being filled in.
+    if (this.busy || this.log.querySelector(".contact-form")) return;
+    this.conversationId = this.readStoredConversation();
+    this.latestTurn = null;
+    this.remainingStarters = this.starters();
+    this.log.replaceChildren();
+    this.showSuggestions([], "clarification");
+    this.showFollowUps([]);
+    this.restartButton.hidden = true;
+    this.renderGreeting();
+    this.replayTranscript();
+    this.scroll();
+  };
+
   /** Open the floating chat from a host control. */
   openPanel(): void {
     if (this.panel?.isConnected) this.setOpen(true);
@@ -212,11 +239,41 @@ export class ChatWidget {
     this.generation += 1;
     this.cancelActiveTurn();
     this.busy = false;
-    this.remainingStarters = this.config.starterQuestions.map((question) => question.trim()).filter(Boolean);
+    this.remainingStarters = this.starters();
     this.t = createTranslator(resolveLocale(this.config.locale));
     this.shadow.replaceChildren();
     this.build();
     this.applyTheme();
+  }
+
+  private starters(): string[] {
+    return this.config.starterQuestions.map((question) => question.trim()).filter(Boolean);
+  }
+
+  // ---------- stored conversation ----------
+
+  /** Where the conversation is kept; null when the browser blocks storage. */
+  private storage(memory = this.config.conversationMemory): Storage | null {
+    try {
+      const view = this.doc.defaultView;
+      return (memory === "browser" ? view?.localStorage : view?.sessionStorage) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private forget(storage: Storage | null): void {
+    try {
+      storage?.removeItem(this.conversationStorageKey());
+      storage?.removeItem(this.transcriptStorageKey());
+      storage?.removeItem(this.activityStorageKey());
+    } catch {
+      // storage unavailable: nothing to clear
+    }
+  }
+
+  private activityStorageKey(): string {
+    return `${this.conversationStorageKey()}:active-at`;
   }
 
   private conversationStorageKey(): string {
@@ -231,7 +288,7 @@ export class ChatWidget {
   private readTranscript(): StoredExchange[] {
     if (!this.persist || !this.conversationId) return [];
     try {
-      const raw = this.doc.defaultView?.sessionStorage.getItem(this.transcriptStorageKey());
+      const raw = this.storage()?.getItem(this.transcriptStorageKey());
       const parsed: unknown = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed)
         ? parsed.filter((item): item is StoredExchange =>
@@ -244,9 +301,11 @@ export class ChatWidget {
 
   private storeExchange(exchange: StoredExchange): void {
     if (!this.persist) return;
+    // Another tab may have started a new conversation meanwhile; its transcript is not ours.
+    if (!this.conversationId || this.storedConversationId() !== this.conversationId) return;
     const transcript = [...this.readTranscript(), exchange].slice(-MAX_STORED_EXCHANGES);
     try {
-      this.doc.defaultView?.sessionStorage.setItem(this.transcriptStorageKey(), JSON.stringify(transcript));
+      this.storage()?.setItem(this.transcriptStorageKey(), JSON.stringify(transcript));
     } catch {
       // storage full or unavailable: the conversation still works, it just won't be redrawn
     }
@@ -257,7 +316,7 @@ export class ChatWidget {
     const transcript = this.readTranscript().map((exchange) =>
       exchange.messageId === messageId ? { ...exchange, contact: "sent" as const } : exchange);
     try {
-      this.doc.defaultView?.sessionStorage.setItem(this.transcriptStorageKey(), JSON.stringify(transcript));
+      this.storage()?.setItem(this.transcriptStorageKey(), JSON.stringify(transcript));
     } catch {
       // storage unavailable: a reload offers the form again, and sending it again is harmless
     }
@@ -274,7 +333,7 @@ export class ChatWidget {
       const answerRow = this.messageRow("assistant");
       const answer = this.el("div", "bubble");
       const citations = Array.isArray(exchange.citations) ? exchange.citations : [];
-      answer.appendChild(renderMarkdown(exchange.answer, this.doc, this.citationRenderer(answerRow, citations)));
+      answer.appendChild(renderMarkdown(exchange.answer, this.doc, this.citationRenderer(answerRow, citations, exchange.stopped)));
       answerRow.appendChild(answer);
       this.log.append(userRow, answerRow);
       this.renderFooter(
@@ -283,6 +342,7 @@ export class ChatWidget {
         null,
         exchange.messageId ?? null,
       );
+      if (exchange.stopped) this.renderStopped(answerRow);
       if (exchange.contact && exchange.messageId) {
         this.renderContact(answerRow, exchange.messageId, exchange.contact === "sent");
       }
@@ -291,24 +351,42 @@ export class ChatWidget {
       // Starters introduce a new conversation; this one is already under way.
       this.remainingStarters = [];
       this.showSuggestions([], "starter");
+      this.restartButton.hidden = false;
     }
   }
 
-  private readStoredConversation(): string | null {
+  private storedConversationId(): string | null {
     try {
-      return this.doc.defaultView?.sessionStorage.getItem(this.conversationStorageKey()) ?? null;
+      return this.storage()?.getItem(this.conversationStorageKey()) ?? null;
     } catch {
       return null;
     }
   }
 
+  private readStoredConversation(): string | null {
+    if (this.config.conversationMemory !== "browser") {
+      // Left over from before the owner chose to end conversations with the tab.
+      this.forget(this.storage("browser"));
+      return this.storedConversationId();
+    }
+    try {
+      const activeAt = Number(this.storage()?.getItem(this.activityStorageKey()));
+      if (!(Date.now() - activeAt < MEMORY_MS)) this.forget(this.storage());
+    } catch {
+      return null;
+    }
+    return this.storedConversationId();
+  }
+
   private storeConversation(id: string): void {
-    const previous = this.conversationId;
     this.conversationId = id;
     try {
       // A new conversation (the stored one expired or was never there) starts a new transcript.
-      if (previous !== id) this.doc.defaultView?.sessionStorage.removeItem(this.transcriptStorageKey());
-      this.doc.defaultView?.sessionStorage.setItem(this.conversationStorageKey(), id);
+      if (this.storedConversationId() !== id) this.storage()?.removeItem(this.transcriptStorageKey());
+      this.storage()?.setItem(this.conversationStorageKey(), id);
+      if (this.config.conversationMemory === "browser") {
+        this.storage()?.setItem(this.activityStorageKey(), String(Date.now()));
+      }
     } catch {
       return;
     }
@@ -402,8 +480,8 @@ export class ChatWidget {
     const button = this.doc.createElement("button");
     button.className = "launcher";
     button.type = "button";
-    button.setAttribute("aria-label", this.t("launcherOpen"));
-    button.setAttribute("aria-expanded", "false");
+    button.setAttribute("aria-label", this.t(this.open ? "launcherClose" : "launcherOpen"));
+    button.setAttribute("aria-expanded", String(this.open));
     button.addEventListener("click", () => this.setOpen(!this.open));
 
     if (launcher.kind === "mascot" && launcher.mascotUrl) {
@@ -576,7 +654,19 @@ export class ChatWidget {
     close.appendChild(this.icon("close", 18));
     close.addEventListener("click", () => this.setOpen(false));
 
-    header.append(avatar, titleWrap);
+    this.restartButton = this.doc.createElement("button");
+    this.restartButton.className = "icon-button restart";
+    this.restartButton.type = "button";
+    this.restartButton.hidden = true;
+    this.restartButton.title = this.t("newConversation");
+    this.restartButton.setAttribute("aria-label", this.t("newConversation"));
+    this.restartButton.appendChild(this.icon("restart", 16));
+    this.restartButton.addEventListener("click", () => {
+      this.reset();
+      this.input.focus();
+    });
+
+    header.append(avatar, titleWrap, this.restartButton);
     if (!this.inline) header.append(close);
     return header;
   }
@@ -600,9 +690,10 @@ export class ChatWidget {
     this.sendButton = this.doc.createElement("button");
     this.sendButton.className = "send";
     this.sendButton.type = "button";
-    this.sendButton.setAttribute("aria-label", this.t("send"));
-    this.sendButton.appendChild(this.icon("send", 17));
-    this.sendButton.addEventListener("click", () => void this.submit());
+    this.sendButton.addEventListener("click", () => {
+      if (this.busy) this.stop();
+      else void this.submit();
+    });
 
     composer.append(this.input, this.sendButton);
     this.syncComposer();
@@ -612,7 +703,12 @@ export class ChatWidget {
   private syncComposer(): void {
     this.input.style.height = "auto";
     this.input.style.height = `${Math.min(this.input.scrollHeight, 120)}px`;
-    this.sendButton.disabled = this.busy || this.input.value.trim() === "";
+    this.sendButton.disabled = !this.busy && this.input.value.trim() === "";
+    const action = this.busy ? "stop" : "send";
+    if (this.sendButton.dataset.action === action) return;
+    this.sendButton.dataset.action = action;
+    this.sendButton.setAttribute("aria-label", this.t(action));
+    this.sendButton.replaceChildren(this.icon(action, 17));
   }
 
   private buildBranding(): HTMLElement {
@@ -739,6 +835,8 @@ export class ChatWidget {
       up: "M7 10v12 M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z",
       down: "M17 14V2 M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3 3.88Z",
       send: "M12 19V5 M5 12l7-7 7 7",
+      stop: "M8 8h8v8H8z",
+      restart: "M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5",
     };
     const path = this.doc.createElementNS("http://www.w3.org/2000/svg", "path");
     path.setAttribute("d", paths[kind]);
@@ -920,7 +1018,7 @@ export class ChatWidget {
       text,
       this.doc,
       // The sources arrive after the text, so numbers are plain until the answer is complete.
-      withCaret ? (n) => this.citationMark(n) : this.citationRenderer(turn.container, turn.citations),
+      withCaret ? (n) => this.citationMark(n) : this.citationRenderer(turn.container, turn.citations, turn.stopped),
     );
     turn.bubble.replaceChildren(fragment);
     if (withCaret) {
@@ -1012,17 +1110,57 @@ export class ChatWidget {
     this.clearTyping(turn);
   }
 
-  private fail(turn: Turn, error?: Error): void {
-    if (this.activeTurn !== turn) return;
+  /** Stop the reply being written and keep what has arrived, as the server does. */
+  private stop(): void {
+    const turn = this.activeTurn;
+    if (!turn || performance.now() - turn.startedAt < STOP_GUARD_MS) return;
+    turn.queue = [];
+    if (turn.streamDone) {
+      // Everything is here already; only the typing animation is skipped.
+      this.doc.defaultView?.clearTimeout(turn.revealTimer);
+      if (turn.received) this.ensureAnswer(turn);
+      turn.shown = turn.received.length;
+      this.finish(turn);
+      return;
+    }
+
+    turn.stopped = true;
     this.cancelActiveTurn();
     this.settleThought(turn);
-    const row = turn.container ?? this.messageRow("assistant");
-    const bubble = turn.bubble ?? this.el("div", "bubble");
-    bubble.textContent = this.t(error instanceof ServerError ? "errorAssistant" : "errorNetwork");
-    if (!turn.container) {
-      row.appendChild(bubble);
+    turn.received = turn.received.replace(/\[\d{0,2}$/, "").trimEnd();
+    if (turn.received) {
+      this.ensureAnswer(turn);
+      turn.shown = turn.received.length;
+      this.paint(turn, false);
+      this.renderFooter(turn.container!, turn.citations, null, turn.messageId);
+      this.renderStopped(turn.container!);
+      this.storeExchange({
+        question: turn.question,
+        answer: turn.received,
+        citations: turn.citations,
+        messageId: turn.messageId,
+        stopped: true,
+      });
+    } else {
+      const row = this.messageRow("assistant");
+      this.renderStopped(row);
+      row.appendChild(this.retryButton(turn, row));
       this.log.appendChild(row);
     }
+    this.setPresence("presenceOnline");
+    this.setBusy(false);
+    this.status.textContent = this.t("stopped");
+    this.input.focus();
+    this.scroll();
+  }
+
+  private renderStopped(row: HTMLElement): void {
+    const note = this.el("div", "stopped-note");
+    note.textContent = this.t("stopped");
+    row.appendChild(note);
+  }
+
+  private retryButton(turn: Turn, row: HTMLElement): HTMLButtonElement {
     const retry = this.doc.createElement("button");
     retry.className = "retry";
     retry.type = "button";
@@ -1035,7 +1173,24 @@ export class ChatWidget {
       this.input.focus();
       void this.send(turn.question, turn.source);
     });
-    row.appendChild(retry);
+    return retry;
+  }
+
+  private fail(turn: Turn, error?: Error): void {
+    if (this.activeTurn !== turn) return;
+    this.cancelActiveTurn();
+    this.settleThought(turn);
+    const row = turn.container ?? this.messageRow("assistant");
+    const bubble = turn.bubble ?? this.el("div", "bubble");
+    const known = error instanceof ServerError;
+    bubble.textContent = this.t(
+      known ? (error.code === "rate_limited" ? "errorBusy" : "errorAssistant") : "errorNetwork",
+    );
+    if (!turn.container) {
+      row.appendChild(bubble);
+      this.log.appendChild(row);
+    }
+    row.appendChild(this.retryButton(turn, row));
     this.setPresence("presenceOnline");
     this.setBusy(false);
     this.scroll();
@@ -1100,7 +1255,7 @@ export class ChatWidget {
       row.appendChild(toggle);
     }
 
-    if (messageId) row.appendChild(this.feedbackButtons(messageId));
+    if (messageId) row.appendChild(this.feedbackButtons(messageId, target));
     if (row.childElementCount > 0) target.appendChild(row);
     if (panel) target.appendChild(panel);
 
@@ -1130,10 +1285,11 @@ export class ChatWidget {
   }
 
   /** Numbers that lead to their source: its page when it has one, else the source list. */
-  private citationRenderer(row: HTMLElement | null, citations: Citation[]): CitationRenderer {
+  private citationRenderer(row: HTMLElement | null, citations: Citation[], stopped = false): CitationRenderer {
     return (number) => {
       const citation = citations[number - 1];
-      if (!citation) return null;
+      // The sources of a stopped answer never arrived, so its numbers lead nowhere.
+      if (!citation) return stopped ? this.doc.createTextNode("") : null;
       const mark = this.citationMark(number);
       mark.textContent = "";
       const target = this.doc.createElement(citation.url ? "a" : "button");
@@ -1287,7 +1443,7 @@ export class ChatWidget {
     return form;
   }
 
-  private feedbackButtons(messageId: string): HTMLElement {
+  private feedbackButtons(messageId: string, target: HTMLElement): HTMLElement {
     const row = this.el("div", "feedback");
     for (const value of ["up", "down"] as const) {
       const button = this.doc.createElement("button");
@@ -1311,10 +1467,39 @@ export class ChatWidget {
         button.dataset.pop = value;
         this.status.textContent = this.t("feedbackThanks");
         void this.api.sendFeedback(messageId, value);
+        target.querySelector(".reasons")?.remove();
+        if (value === "down") {
+          target.appendChild(this.feedbackReasons(messageId));
+          this.scrollIntoViewIfLast(target);
+        }
       });
       row.appendChild(button);
     }
     return row;
+  }
+
+  private feedbackReasons(messageId: string): HTMLElement {
+    const box = this.el("div", "reasons");
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", this.t("reasonsLabel"));
+    const label = this.el("span", "reasons-label");
+    label.setAttribute("aria-hidden", "true");
+    label.textContent = this.t("reasonsLabel");
+    box.appendChild(label);
+    for (const [reason, key] of Object.entries(FEEDBACK_REASONS) as [FeedbackReason, MessageKey][]) {
+      const button = this.doc.createElement("button");
+      button.type = "button";
+      button.textContent = this.t(key);
+      button.setAttribute("aria-pressed", "false");
+      button.addEventListener("click", () => {
+        if (button.getAttribute("aria-pressed") === "true") return;
+        for (const other of box.querySelectorAll("button")) other.setAttribute("aria-pressed", String(other === button));
+        this.status.textContent = this.t("feedbackThanks");
+        void this.api.sendFeedback(messageId, "down", reason);
+      });
+      box.appendChild(button);
+    }
+    return box;
   }
 
   // ---------- send ----------
@@ -1332,6 +1517,7 @@ export class ChatWidget {
     bubble.textContent = message;
     userRow.appendChild(bubble);
     this.log.appendChild(userRow);
+    this.restartButton.hidden = false;
     this.setBusy(true);
     this.scroll();
 
@@ -1361,6 +1547,7 @@ export class ChatWidget {
       done: null,
       quickReplies: [],
       followUps: [],
+      stopped: false,
     };
 
     this.activeTurn = turn;
@@ -1406,7 +1593,7 @@ export class ChatWidget {
         }),
         onFollowUps: (items) => {
           // Sent after done, so it bypasses the live() gate; a newer turn or a reset wins.
-          if (this.latestTurn !== turn) return;
+          if (this.latestTurn !== turn || turn.stopped) return;
           turn.followUps = items.slice(0, 2);
           if (this.activeTurn !== turn && turn.received.trim()) this.showFollowUps(turn.followUps);
         },

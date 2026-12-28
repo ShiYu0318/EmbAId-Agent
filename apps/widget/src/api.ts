@@ -1,6 +1,6 @@
 import { SseParser } from "./sse";
 import { ServerError } from "./types";
-import type { Citation, EmbedOptions, Feedback, StreamHandlers, WidgetConfig } from "./types";
+import type { Citation, EmbedOptions, Feedback, FeedbackReason, StreamHandlers, WidgetConfig } from "./types";
 
 export const DEFAULT_CONFIG: WidgetConfig = {
   primaryColor: "#0033ff",
@@ -15,6 +15,7 @@ export const DEFAULT_CONFIG: WidgetConfig = {
   panelBackground: null,
   launcher: { kind: "icon", icon: "chat", emoji: "", color: null, mascotUrl: null, mascotSize: 120 },
   windowSize: { width: 400, height: 640 },
+  conversationMemory: "tab",
   contactForm: { enabled: false, privacyNotice: "", privacyUrl: null },
 };
 
@@ -66,6 +67,7 @@ function normalizeConfig(raw: Record<string, unknown>): WidgetConfig {
     width: size(windowSize.width, DEFAULT_CONFIG.windowSize.width),
     height: size(windowSize.height, DEFAULT_CONFIG.windowSize.height),
   };
+  config.conversationMemory = raw.conversation_memory === "browser" ? "browser" : "tab";
   const contactForm = (raw.contact_form ?? {}) as Record<string, unknown>;
   const privacyUrl = text(contactForm.privacy_url);
   config.contactForm = {
@@ -99,6 +101,8 @@ function parseCitations(payload: unknown): Citation[] {
 }
 
 export class ApiClient {
+  private feedback: Promise<void> = Promise.resolve();
+
   constructor(private readonly options: EmbedOptions) {}
 
   private headers(): Record<string, string> {
@@ -120,12 +124,16 @@ export class ApiClient {
     }
   }
 
-  async sendFeedback(messageId: string, value: Feedback): Promise<void> {
-    await fetch(`${this.options.apiUrl}/v1/messages/${messageId}/feedback`, {
-      method: "POST",
-      headers: this.headers(),
-      body: JSON.stringify({ value }),
-    }).catch(() => undefined);
+  sendFeedback(messageId: string, value: Feedback, reason?: FeedbackReason): Promise<void> {
+    // One at a time: a reason follows its thumbs down, and the last press has to win.
+    this.feedback = this.feedback.then(async () => {
+      await fetch(`${this.options.apiUrl}/v1/messages/${messageId}/feedback`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(reason ? { value, reason } : { value }),
+      }).catch(() => undefined);
+    });
+    return this.feedback;
   }
 
   /** Whether the request was stored; the visitor is told when it was not. */
@@ -148,19 +156,27 @@ export class ApiClient {
     handlers: StreamHandlers,
     signal?: AbortSignal,
   ): Promise<void> {
-    let response: Response;
-    try {
-      response = await fetch(`${this.options.apiUrl}/v1/chat`, {
+    const post = (id: string | null): Promise<Response> =>
+      fetch(`${this.options.apiUrl}/v1/chat`, {
         method: "POST",
         headers: this.headers(),
-        body: JSON.stringify({ message, conversation_id: conversationId }),
+        body: JSON.stringify({ message, conversation_id: id }),
         ...(signal ? { signal } : {}),
       });
+    let response: Response;
+    try {
+      response = await post(conversationId);
+      // The owner deleted the conversation this browser still remembers: start a new one.
+      if (response.status === 404 && conversationId) response = await post(null);
     } catch (error) {
       handlers.onError?.(error as Error);
       return;
     }
 
+    if (response.status === 429) {
+      handlers.onError?.(new ServerError("too many messages", "rate_limited"));
+      return;
+    }
     if (!response.ok || !response.body) {
       handlers.onError?.(new Error(`request failed with status ${response.status}`));
       return;

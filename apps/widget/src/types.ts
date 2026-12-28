@@ -31,6 +31,11 @@ export interface WidgetConfig {
   launcher: LauncherConfig;
   /** The owner's default; a visitor's own resize wins. */
   windowSize: { width: number; height: number };
+  /**
+   * "tab": the conversation ends with the tab. "browser": it follows the visitor across tabs
+   * and visits until a day after the last message.
+   */
+  conversationMemory: "tab" | "browser";
   /** Lets a visitor ask for a person when an answer was declined. */
   contactForm: ContactFormConfig;
 }
@@ -107,3 +112,6 @@ export interface Citation {
 }
 
 export type Feedback = "up" | "down";
+
+/** Why an answer did not help; goes with a thumbs down. */
+export type FeedbackReason = "incorrect" | "incomplete" | "outdated" | "irrelevant";
