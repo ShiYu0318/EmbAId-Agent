@@ -177,6 +177,7 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 | **檢索軌跡** | 任何一則回答的改寫後查詢、各後端的命中結果與排名分數、融合與可信度加權、重排序分數、實際使用的段落（以頁面標題加摘錄標示）、信心分數與門檻的比較、使用的模型，以及各階段耗時。 |
 | **聯絡請求** | 問題被婉拒後希望由真人回覆的訪客：原本的問題、聯絡方式和對話。可以標為已處理，或連同聯絡方式一起刪除。表單在客製化工作室開啟。 |
 | **知識缺口** | 依被問次數排序的未回答問題。根據相關段落起草答案，補上標示 *[待補]* 的地方，核准後直接索引回知識庫。詳見[知識缺口循環](#知識缺口循環)。 |
+| **品質測試** | 最多 50 個必須持續答對的問題，各自設定預期結果（回答或婉拒），也可以指定必須引用的文件。更換模型、設定或內容後執行一次：變差的排在最前面，並列出前後兩次的回答和不同的設定。 |
 | **數據分析** | 對話與訊息數、每日回答與婉拒、相對門檻的信心分布、頻道、滿意度、token 用量與過期文件，可看 7、30 或 90 天並附期間比較，每張圖表都有資料表檢視。 |
 | **設定** | 每個專案的名稱、語言、對話與嵌入模型、回答行為、檢索調校和 Webhook；帳號資料、密碼、組織、主題與語言；刪除專案前需要輸入專案名稱的危險區域。 |
 
@@ -1088,7 +1089,7 @@ await admin.sources.create({
 });
 ```
 
-專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`contactRequests`、`analytics`、`webhooks`）從建構子讀取專案。
+專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`contactRequests`、`quality`、`analytics`、`webhooks`）從建構子讀取專案。
 用非私密金鑰呼叫任何一個，都會在送出請求前丟出 `EmbAIdPermissionError`，所以管理操作永遠不會經由可在瀏覽器使用的金鑰外洩。
 建立或刪除專案和建立金鑰需要登入的帳號，因此 API 對這些呼叫會回應 `403`。
 SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
@@ -1193,6 +1194,10 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `DELETE` | `/v1/knowledge-gaps/{id}` | 略過 |
 | `GET` | `/v1/projects/{id}/contact-requests` | 希望由真人回覆的訪客，新的在前；可依 `status`（`open`、`handled`）篩選，以 `limit` 和 `offset` 分頁 |
 | `GET` `PATCH` `DELETE` | `/v1/contact-requests/{id}` | 讀取、標為 `open` 或 `handled`，或連同聯絡方式一起刪除 |
+| `GET` `POST` | `/v1/projects/{id}/quality-cases` | 測試問題：`{ question, expected, document_id }`，`expected` 為 `answer` 或 `refuse` |
+| `DELETE` | `/v1/quality-cases/{id}` | 移除一個測試問題；先前的結果會保留 |
+| `GET` `POST` | `/v1/projects/{id}/quality-runs` | 最近 20 次執行，或開始一次新的執行（`202`；已有執行中的測試時回 `409`） |
+| `GET` | `/v1/quality-runs/{id}` | 結果，和前一次完成的執行比較，或以 `compare_to` 指定 |
 | `GET` | `/v1/webhook-events` | 可訂閱的事件類型 |
 | `POST` `GET` | `/v1/projects/{id}/webhooks` | 註冊與列出端點 |
 | `PATCH` `DELETE` | `/v1/webhooks/{id}` | 更新或移除 |
@@ -1277,6 +1282,9 @@ erDiagram
     PROJECT ||--o{ CONVERSATION : serves
     PROJECT ||--o{ FLAGGED_QUESTION : "collects gaps"
     PROJECT ||--o{ CONTACT_REQUEST : receives
+    PROJECT ||--o{ QUALITY_CASE : "must keep answering"
+    PROJECT ||--o{ QUALITY_RUN : "asks them again"
+    QUALITY_RUN ||--o{ QUALITY_RESULT : records
     PROJECT ||--o{ WEBHOOK_ENDPOINT : notifies
 
     INGESTION_SOURCE ||--o{ DOCUMENT : produces
@@ -1405,6 +1413,19 @@ erDiagram
 **數據分析。** 對話與訊息量、每日回答與婉拒、相對門檻的信心分布、頻道、滿意度、婉拒率、過期文件和 token 用量，附期間比較。
 
 **知識缺口。** 見[知識缺口循環](#知識缺口循環)。
+
+**品質測試。** 執行時會把每個存下的問題送進訪客使用的同一套流程，但不會新增對話或知識缺口，並檢查兩件不需要主觀判斷的事：
+問題是被回答還是被婉拒，以及預期的文件有沒有出現在顯示的來源裡。它不評斷文字好壞，請自行對照前後兩次的回答。
+每個問題的模型呼叫量和訪客提問相同。連續三次模型失敗會中止執行。搭配私密金鑰也可以當成發布前的檢查：
+
+```ts
+let run = await client.quality.start();
+while (run.status === "queued" || run.status === "running") {
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  run = await client.quality.run(run.id);
+}
+if (run.status === "failed" || run.passed < run.total) process.exit(1);
+```
 
 **Webhook。** 推送有簽章，最多嘗試三次，並記錄回應狀態碼；也可以從後台送一次測試推送。每個事件都帶有 `project_id`：
 
