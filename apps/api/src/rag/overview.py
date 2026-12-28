@@ -17,6 +17,7 @@ from ..db.models import Document, DocumentChunk, Project
 from .options import MAX_OPTION_CHARS, MAX_OPTIONS
 from .prompt import OPTIONS_CLOSE, OPTIONS_OPEN
 from .types import RetrievedChunk, chunk_location
+from .validity import usable
 
 MAX_DOCUMENTS = 2000
 MIN_TITLE_CHARS = 2
@@ -117,7 +118,7 @@ async def _documents(session: AsyncSession, project: Project, limit: int) -> Seq
             select(Document)
             .where(
                 Document.project_id == project.id,
-                Document.enabled.isnot(False),
+                usable(),
                 select(DocumentChunk.id).where(DocumentChunk.document_id == Document.id).exists(),
             )
             .order_by(Document.created_at, Document.id)

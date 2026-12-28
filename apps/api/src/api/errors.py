@@ -24,6 +24,13 @@ class EmptyFile(ApiError):
     code = "empty_file"
 
 
+class InvalidPeriod(ApiError):
+    code = "invalid_period"
+
+    def __init__(self, message: str = "valid_until must be later than valid_from") -> None:
+        super().__init__(message, status.HTTP_422_UNPROCESSABLE_CONTENT)
+
+
 class InvalidWebhookUrl(ApiError):
     """Not an absolute public http(s) address, or not https in production."""
 

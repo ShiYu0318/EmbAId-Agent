@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Query, Response, status
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import Integer, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +23,7 @@ from ...db.models import (
 from ...search.factory import get_search_backend
 from ...storage import document_prefix, get_storage
 from ..deps import Actor, ManagingActor, SessionDep, owned_project
-from ..errors import Conflict, NotFound
+from ..errors import Conflict, InvalidPeriod, NotFound
 
 router = APIRouter(prefix="/v1", tags=["documents"])
 
@@ -134,6 +134,10 @@ class DocumentPayload(BaseModel):
     token_count: int
     is_stale: bool
     last_verified_at: datetime | None
+    valid_from: datetime | None = None
+    valid_until: datetime | None = None
+    # False before valid_from and from valid_until on: the document is not used in answers.
+    in_effect: bool = True
     created_at: datetime
     tags: list[str] = Field(default_factory=list)
 
@@ -202,6 +206,11 @@ async def _chunk_stats(session: AsyncSession, document_id: str) -> tuple[int, in
     return int(row[0]), _estimate_tokens(int(row[1]), int(row[2]))
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    """SQLite returns the stored UTC time without its zone."""
+    return value.replace(tzinfo=UTC) if value is not None and value.tzinfo is None else value
+
+
 def _document_payload(
     document: Document, chunk_count: int, token_count: int, cutoff: datetime, tags: list[str]
 ) -> DocumentPayload:
@@ -209,6 +218,8 @@ def _document_payload(
     # Older workers persisted raw exception strings, which can contain provider credentials.
     if error and document.ingestion_step is None and re.match(r"^[A-Za-z_]\w*:", error):
         error = "A previous ingestion attempt failed. Retry ingestion for updated details."
+    now = datetime.now(UTC)
+    starts, ends = _as_utc(document.valid_from), _as_utc(document.valid_until)
     return DocumentPayload(
         id=document.id,
         project_id=document.project_id,
@@ -224,6 +235,9 @@ def _document_payload(
         token_count=token_count,
         is_stale=_is_stale(document, cutoff),
         last_verified_at=document.last_verified_at,
+        valid_from=starts,
+        valid_until=ends,
+        in_effect=(starts is None or starts <= now) and (ends is None or ends > now),
         created_at=document.created_at,
         tags=tags,
     )
@@ -350,6 +364,9 @@ async def get_document(
 class DocumentUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=500)
     enabled: bool | None = None
+    # With a time zone, so the period does not depend on where the server runs. Null clears it.
+    valid_from: AwareDatetime | None = None
+    valid_until: AwareDatetime | None = None
 
 
 @router.patch("/documents/{document_id}", response_model=DocumentPayload)
@@ -365,6 +382,12 @@ async def update_document(
         document.title = payload.title
     if payload.enabled is not None:
         document.enabled = payload.enabled
+    for name in {"valid_from", "valid_until"} & payload.model_fields_set:
+        value = getattr(payload, name)
+        setattr(document, name, value.astimezone(UTC) if value else None)
+    starts, ends = _as_utc(document.valid_from), _as_utc(document.valid_until)
+    if starts and ends and starts >= ends:
+        raise InvalidPeriod
     await session.commit()
 
     chunk_count, token_count = await _chunk_stats(session, document.id)
