@@ -16,7 +16,7 @@ from .providers.checks import check_embedding_dimensions, embedding_check
 from .providers.registry import provider_status
 from .rag.evidence import gate_method
 from .rag.rerank import warm_up as warm_up_reranker
-from .search.factory import prepare_search_backend
+from .search.factory import close_search_backend, prepare_search_backend
 
 MIN_SECRET_LENGTH = 32
 
@@ -50,6 +50,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+        await close_search_backend()
         await dispose_engine()
 
 

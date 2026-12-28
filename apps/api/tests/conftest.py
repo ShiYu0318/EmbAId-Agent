@@ -62,11 +62,13 @@ def isolated_settings(monkeypatch: pytest.MonkeyPatch, data_dir: Path) -> Iterat
 async def app() -> AsyncIterator[FastAPI]:
     from src.db import session as session_module
     from src.main import create_app
+    from src.search.factory import close_search_backend
 
     await session_module.dispose_engine()
     application = create_app()
     await session_module.migrate()
     yield application
+    await close_search_backend()
     await session_module.dispose_engine()
 
 
