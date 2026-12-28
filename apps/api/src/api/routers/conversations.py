@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from ...db.models import Conversation, Message, Organization, Project
+from ...retention import delete_conversations, delete_visitor
 from ..deps import Actor, ManagingActor, SessionDep, owned_project
 from ..errors import NotFound
 
@@ -26,6 +27,7 @@ def _escape_like(term: str) -> str:
 
 
 router = APIRouter(prefix="/v1/conversations", tags=["conversations"])
+visitors = APIRouter(prefix="/v1/projects", tags=["conversations"])
 
 MAX_EXPORT_ROWS = 5000
 
@@ -123,6 +125,10 @@ class ConversationSummary(BaseModel):
 
 class ConversationDetail(ConversationSummary):
     messages: list[MessagePayload]
+
+
+class VisitorDeletion(BaseModel):
+    conversations: int
 
 
 class ConversationPage(BaseModel):
@@ -373,5 +379,14 @@ async def delete_conversation(
     conversation_id: str, actor: ManagingActor, session: SessionDep
 ) -> None:
     conversation = await _owned_conversation(session, actor, conversation_id)
-    await session.delete(conversation)
+    await delete_conversations(session, conversation.project_id, [conversation.id])
     await session.commit()
+
+
+@visitors.delete("/{project_id}/visitors/{visitor_id:path}")
+async def delete_visitor_data(
+    project_id: str, visitor_id: str, actor: ManagingActor, session: SessionDep
+) -> VisitorDeletion:
+    """Delete every conversation started with this ``visitor_id``."""
+    project = await owned_project(session, actor, project_id)
+    return VisitorDeletion(conversations=await delete_visitor(project.id, visitor_id))

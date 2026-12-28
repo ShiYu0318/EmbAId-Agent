@@ -65,6 +65,15 @@ class RateLimited(ApiError):
         super().__init__(message, status.HTTP_429_TOO_MANY_REQUESTS)
 
 
+class UsageLimitReached(ApiError):
+    """Not a 429: sending the question again shortly would not help."""
+
+    code = "usage_limit_reached"
+
+    def __init__(self, message: str = "this project has used its tokens for the month") -> None:
+        super().__init__(message, status.HTTP_403_FORBIDDEN)
+
+
 class ModelFailure(ApiError):
     """A model call failed. ``code`` names the cause without exposing provider details."""
 

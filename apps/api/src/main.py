@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-from . import events
+from . import events, retention
 from .api.deps import CurrentUser
 from .api.middleware import RateLimitMiddleware, SecurityHeadersMiddleware, SplitCORSMiddleware
 from .config import get_settings
@@ -43,11 +43,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     check = asyncio.create_task(check_embedding_dimensions())
     recovery = asyncio.create_task(recover_periodically())
     schedule = asyncio.create_task(run_periodically())
+    expiry = asyncio.create_task(retention.run_periodically())
     reranker = asyncio.create_task(warm_up_reranker())
     try:
         yield
     finally:
-        for task in (check, recovery, schedule, reranker):
+        for task in (check, recovery, schedule, expiry, reranker):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
@@ -171,6 +172,7 @@ def register_routers(app: FastAPI) -> None:
         webhooks,
     ):
         app.include_router(module.router)
+    app.include_router(conversations.visitors)
 
 
 app = create_app()

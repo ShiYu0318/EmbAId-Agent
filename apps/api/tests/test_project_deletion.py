@@ -26,6 +26,7 @@ from src.db.models import (
     QualityResult,
     QualityRun,
     Tag,
+    TokenUsage,
     WebhookDelivery,
     WebhookEndpoint,
 )
@@ -50,6 +51,7 @@ OWNED = (
     QualityResult,
     QualityRun,
     Tag,
+    TokenUsage,
     WebhookDelivery,
     WebhookEndpoint,
 )
@@ -99,6 +101,7 @@ async def _fill(project_id: str, backend: FakeSearchBackend, storage: LocalStora
                 FlaggedQuestion(project_id=project_id, question_text="q", normalized_text="q"),
                 message,
                 WebhookDelivery(endpoint_id=endpoint.id, event="e"),
+                TokenUsage(project_id=project_id, month="2026-12"),
                 QualityResult(run_id=run.id, case_id=case.id, question="q", expected="answer"),
                 ContactRequest(
                     project_id=project_id,

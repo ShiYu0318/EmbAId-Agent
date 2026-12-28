@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -81,9 +82,26 @@ class Project(Base):
     retrieval_candidates: Mapped[int | None] = mapped_column(Integer, default=None)
     retrieval_top_k: Mapped[int | None] = mapped_column(Integer, default=None)
     rerank_min_score: Mapped[float | None] = mapped_column(Float, default=None)
+    # None keeps conversations until they are deleted by hand.
+    conversation_retention_days: Mapped[int | None] = mapped_column(Integer, default=None)
+    # None sets no limit.
+    monthly_token_limit: Mapped[int | None] = mapped_column(BigInteger, default=None)
     created_at: Mapped[datetime] = _now_column()
 
     organization: Mapped[Organization] = relationship(back_populates="projects")
+
+
+class TokenUsage(Base):
+    """Tokens a project's answers used in one calendar month, UTC."""
+
+    __tablename__ = "token_usage"
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    month: Mapped[str] = mapped_column(String(7), primary_key=True)
+    prompt_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    completion_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
 class ApiKey(Base):

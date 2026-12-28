@@ -96,7 +96,7 @@ async def sign_up(client: AsyncClient, email: str) -> dict[str, str]:
 async def fill_project(project_id: str) -> dict[str, str]:
     """One row of everything a path can name."""
     async with session_module.get_session_factory()() as session:
-        conversation = Conversation(project_id=project_id)
+        conversation = Conversation(project_id=project_id, visitor_id="visitor")
         session.add(conversation)
         await session.flush()
         rows: dict[str, Any] = {
@@ -137,6 +137,7 @@ async def fill_project(project_id: str) -> dict[str, str]:
             "project_id": project_id,
             "key_id": key_id,
             "conversation_id": conversation.id,
+            "visitor_id": "visitor",
             **{name: row.id for name, row in rows.items()},
         }
 
