@@ -200,6 +200,7 @@ async def chat(
 
     # Database defaults can give both messages the same timestamp in a transaction.
     sent_at = datetime.now(UTC)
+    conversation.last_message_at = sent_at
     session.add(
         Message(
             conversation_id=conversation.id,
