@@ -193,13 +193,13 @@ The dashboard is organized the way the work happens: set up, check the answers, 
 | **Knowledge base** | Sources grouped as folders with their crawled pages. Status, type, chunk count and estimated tokens per document; open one to read the extracted text and chunks. Enable or disable a document for retrieval, tag it, rename it, re-index a source, or delete with confirmation. |
 | **Customization studio** | Name, avatar, greeting, persona, colours, launcher, layout, starter questions, how long conversations are kept and the contact form, with the real widget as the live preview. Starter questions generated from your site are offered one click away. |
 | **Embed** | Publishable keys, the websites allowed to use each key, the snippet, and install verification that turns green when the first conversation arrives from a real website. |
-| **Conversations** | Every transcript with its channel (widget, dashboard, API), answers, confidence and feedback; export to CSV. |
+| **Conversations** | Every transcript with its channel (widget, dashboard, API), answers, confidence and feedback; export to CSV, or delete one, or all of a visitor's. |
 | **Retrieval trace** | For any answer: the rewritten query, hits from each backend with ranks and scores, fusion and trust weighting, rerank scores, the passages used (named by page title with an excerpt), confidence against the threshold, models and per-stage timings. |
 | **Contact requests** | Visitors who asked for a person after a declined answer: the question, how to reach them and the conversation. Mark each one handled, or delete it with its contact details. Turn the form on in the customization studio. |
 | **Knowledge gaps** | Unanswered questions ranked by how often they were asked. Draft an answer from the relevant passages, fill in anything marked *[To fill in]*, approve it, and it is indexed straight back into the knowledge base. See [the knowledge-gap loop](#the-knowledge-gap-loop). |
 | **Quality tests** | Up to 50 questions that must keep working, each with its expected outcome (answered or declined) and, if you like, the document it has to cite. Run them after changing the model, a setting or the content: what got worse comes first, with both answers and the settings that differ. |
 | **Analytics** | Conversations and messages, answered versus declined per day, the confidence distribution against your threshold, channels, satisfaction, token usage and stale documents, over 7, 30 or 90 days with period-over-period deltas and a data-table view for every chart. |
-| **Settings** | Per-project name, language, chat and embedding models, answer behaviour, retrieval tuning and webhooks; account profile, password, organization, theme and language; a danger zone that asks for the project name before deleting. |
+| **Settings** | Per-project name, language, chat and embedding models, answer behaviour, retrieval tuning, how long conversations are kept, a monthly token limit and webhooks; account profile, password, organization, theme and language; a danger zone that asks for the project name before deleting. |
 
 Across the console: a ⌘K command palette for pages, actions and projects (searchable in Chinese and
 English), light and dark themes, a collapsible sidebar, and every control named for screen readers.
@@ -1311,6 +1311,7 @@ see [Error codes](#error-codes).
 | `POST` | `/v1/guest/chat` | device token | Ask about the open page and site; SSE stream back |
 | `GET` | `/v1/conversations` | JWT, `sk_` | Browse; filter by `channel` (`widget`, `dashboard`, `api`) |
 | `GET` `DELETE` | `/v1/conversations/{id}` | JWT, `sk_` | Read or delete a transcript |
+| `DELETE` | `/v1/projects/{id}/visitors/{visitor_id}` | JWT, `sk_` | Delete every conversation started with this `visitor_id`; returns how many |
 | `GET` | `/v1/conversations/export` | JWT, `sk_` | CSV export |
 | `POST` | `/v1/messages/{id}/feedback` | API key | Thumbs up or down: `{ value, reason }`. `reason` is optional and goes with `down`: `incorrect`, `incomplete`, `outdated` or `irrelevant` |
 | `POST` | `/v1/messages/{id}/contact-request` | API key | Ask for a person after a declined answer: `{ contact, note }`. 403 while the form is off, 409 for an answered question; sending it again corrects the first |
@@ -1321,6 +1322,7 @@ see [Error codes](#error-codes).
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/v1/projects/{id}/analytics` | Volume, answered vs declined per day, confidence histogram, channels, satisfaction, tokens, and the previous period for deltas |
+| `GET` | `/v1/projects/{id}/usage` | Tokens used by answers this month (UTC), the limit and when counting starts again |
 | `GET` | `/v1/projects/{id}/knowledge-gaps` | Unanswered questions by frequency |
 | `POST` | `/v1/knowledge-gaps/{id}/draft-answer` | Draft from relevant passages, with blanks for what they do not state |
 | `POST` | `/v1/knowledge-gaps/{id}/approve` | Publish the answer into the knowledge base (refused while blanks remain or once resolved) |
@@ -1383,6 +1385,7 @@ dashboard and extension translate the codes people can act on.
 | `not_found` | 404 | The resource does not exist in your tenancy |
 | `conflict` | 409 | The resource changed state, such as a gap that is already resolved |
 | `rate_limited` | 429 | A per-key, per-address or guest limit was reached; see `Retry-After` |
+| `usage_limit_reached` | 403 | The project used its tokens for the month; new questions wait for the next month or a higher limit |
 | `payload_too_large` | 413 | The upload or page text is too large |
 | `unsupported_document_format`, `unsupported_image` | 415 | The file type is not accepted |
 | `empty_file` | 400 | The uploaded file has no content |
@@ -1425,6 +1428,7 @@ erDiagram
     PROJECT ||--o{ QUALITY_RUN : "asks them again"
     QUALITY_RUN ||--o{ QUALITY_RESULT : records
     PROJECT ||--o{ WEBHOOK_ENDPOINT : notifies
+    PROJECT ||--o{ TOKEN_USAGE : "counts per month"
 
     INGESTION_SOURCE ||--o{ DOCUMENT : produces
     DOCUMENT ||--o{ DOCUMENT_CHUNK : "split into"
@@ -1441,6 +1445,8 @@ erDiagram
         string chat_model
         float confidence_threshold
         int staleness_days
+        int conversation_retention_days
+        int monthly_token_limit
         string system_prompt
         json widget_config
     }
@@ -1548,6 +1554,10 @@ chat messages from a domain you approved, at a bounded rate.
 - Webhook payloads are signed with HMAC-SHA256.
 - Uploads are capped at 25 MB, read in bounded chunks and validated before parsing; filenames are
   reduced to one safe path segment. Avatar images are validated and SVGs with scripts refused.
+- Conversations can be deleted one by one, per visitor, or automatically once their last message is
+  older than the project keeps them (off by default, checked every hour). Messages, contact requests
+  and webhook deliveries that quote the conversation go with it. The wording of an unanswered question
+  stays in the knowledge-gap queue, and a copy your own systems received through a webhook is theirs.
 - CSV exports neutralize cells a spreadsheet would run as formulas.
 - Widget settings are validated: http(s) avatar URLs, hex colours, bare `scheme://host[:port]` origins.
 - The dashboard asks before destructive actions: deleting a document or source needs confirmation, and
@@ -1565,7 +1575,10 @@ title with an excerpt), confidence against the threshold, the models used and pe
 (rewrite, embed, search, fuse, rerank, load, generate).
 
 **Usage.** Per message: tokens across every model call (routing, rewrite, reformulation and the
-answer), the answering model and the duration.
+answer), the answering model and the duration. Per project and calendar month: the tokens of all
+answers, which a monthly limit can cap. The limit is checked before an answer starts, so answers under
+way are finished and a month can end slightly above it. Indexing, contextual sentences, drafts,
+follow-up suggestions and quality tests are not counted.
 
 **Analytics.** Conversation and message volume, answered versus declined per day, the confidence
 distribution against the threshold, channels, satisfaction, refusal rate, stale documents and token
@@ -1598,6 +1611,7 @@ test delivery can be sent from the dashboard. Every event carries `project_id`:
 | `conversation.started` | A visitor sends the first message, including tests (`is_sandbox`, or the `dashboard` channel) | `conversation_id`, `channel`, `is_sandbox`, `locale` |
 | `knowledge_gap.created` | A question is declined for the first time. Asking it again only raises its count. | `knowledge_gap_id`, `question`, `conversation_id` |
 | `contact_request.created` | A visitor asks for a person. The contact details are left out, because deliveries are kept; read them with `GET /v1/contact-requests/{id}`. | `contact_request_id`, `question`, `conversation_id` |
+| `usage.limit_reached` | Answers used up the project's tokens for the month. Sent once each time the limit is passed. | `month`, `monthly_token_limit` |
 
 The body is the JSON above. The event name is in `X-Embaid-Event`, a delivery id to recognise retries
 in `X-Embaid-Delivery`, and `X-Embaid-Signature` is the hex HMAC-SHA256 of the raw body under the
