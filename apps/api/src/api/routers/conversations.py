@@ -42,6 +42,7 @@ EXPORT_COLUMNS = (
     "confidence_score",
     "feedback",
     "created_at",
+    "feedback_reason",
 )
 
 
@@ -52,6 +53,7 @@ class MessagePayload(BaseModel):
     citations: dict[str, Any]
     confidence_score: float | None
     feedback: str | None
+    feedback_reason: str | None = None
     prompt_tokens: int
     completion_tokens: int
     chat_model: str | None = None
@@ -246,6 +248,7 @@ def _raw_export_row(conversation: Conversation, message: Message | None) -> tupl
         "" if confidence is None else confidence,
         "" if message is None else (message.feedback or ""),
         "" if message is None else message.created_at.isoformat(),
+        "" if message is None else (message.feedback_reason or ""),
     )
 
 
@@ -347,6 +350,7 @@ async def get_conversation(
             citations=message.citations,
             confidence_score=message.confidence_score,
             feedback=message.feedback,
+            feedback_reason=message.feedback_reason,
             prompt_tokens=message.prompt_tokens,
             completion_tokens=message.completion_tokens,
             chat_model=_chat_model(message.retrieval_trace),

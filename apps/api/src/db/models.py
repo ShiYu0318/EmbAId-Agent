@@ -254,6 +254,8 @@ class Message(Base):
     confidence_score: Mapped[float | None] = mapped_column(Float, default=None)
     retrieval_trace: Mapped[dict[str, Any]] = mapped_column(default=dict)
     feedback: Mapped[str | None] = mapped_column(String(10), default=None)
+    # Only with a thumbs down, and only when the visitor gave one.
+    feedback_reason: Mapped[str | None] = mapped_column(String(20), default=None)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = _now_column()

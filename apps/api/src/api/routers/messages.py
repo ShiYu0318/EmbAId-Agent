@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,13 +22,24 @@ from ..errors import Forbidden, NotFound, Unauthorized
 router = APIRouter(prefix="/v1/messages", tags=["messages"])
 
 
+FeedbackReason = Literal["incorrect", "incomplete", "outdated", "irrelevant"]
+
+
 class FeedbackRequest(BaseModel):
     value: Literal["up", "down"]
+    reason: FeedbackReason | None = None
+
+    @model_validator(mode="after")
+    def _reason_explains_a_thumbs_down(self) -> "FeedbackRequest":
+        if self.reason is not None and self.value != "down":
+            raise ValueError("a reason goes with a thumbs down")
+        return self
 
 
 class FeedbackPayload(BaseModel):
     message_id: str
     feedback: str
+    reason: str | None = None
 
 
 EXCERPT_CHARS = 120
@@ -104,8 +115,9 @@ async def submit_feedback(
         raise NotFound("message not found")
 
     message.feedback = payload.value
+    message.feedback_reason = payload.reason
     await session.commit()
-    return FeedbackPayload(message_id=message.id, feedback=payload.value)
+    return FeedbackPayload(message_id=message.id, feedback=payload.value, reason=payload.reason)
 
 
 async def _authorize_trace(

@@ -374,3 +374,30 @@ async def test_webhooks_scoped_to_owner(authed_client: AsyncClient, client: Asyn
         f"/v1/webhooks/{endpoint_id}", json={"active": False}, headers=headers
     )
     assert response.status_code == 404
+
+
+async def test_a_thumbs_down_can_say_why(authed_client: AsyncClient) -> None:
+    project_id, publishable, _ = await _project_with_keys(authed_client)
+    message_id = await _seed_answer(project_id, answered=True)
+    url = f"/v1/messages/{message_id}/feedback"
+    headers = {"X-API-Key": publishable}
+
+    async def stored() -> tuple[str | None, str | None]:
+        async with session_scope() as session:
+            message = await session.get(Message, message_id)
+            assert message is not None
+            return message.feedback, message.feedback_reason
+
+    sent = await authed_client.post(
+        url, json={"value": "down", "reason": "outdated"}, headers=headers
+    )
+    assert sent.json() == {"message_id": message_id, "feedback": "down", "reason": "outdated"}
+    assert await stored() == ("down", "outdated")
+    analytics = await authed_client.get(f"/v1/projects/{project_id}/analytics")
+    assert analytics.json()["feedback_reasons"] == {"outdated": 1}
+
+    # A change of mind takes the reason with it, and a thumbs up never has one.
+    await authed_client.post(url, json={"value": "up"}, headers=headers)
+    assert await stored() == ("up", None)
+    for body in ({"value": "up", "reason": "outdated"}, {"value": "down", "reason": "rude"}):
+        assert (await authed_client.post(url, json=body, headers=headers)).status_code == 422
