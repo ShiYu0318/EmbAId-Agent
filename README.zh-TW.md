@@ -152,6 +152,7 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 - **串流、附引用的回答。** 文字逐字輸出，遇到標點會稍微停頓，讀起來節奏自然。Markdown 直接渲染，編號引用可開啟來源頁面。
 - **誠實婉拒。** 低於信心門檻時，Agent 會用訪客的語言說明文件沒有涵蓋這個問題，並替網站管理者記錄缺口。
   試圖推翻系統指示的要求同樣會被婉拒，但不會進入佇列，因此永遠不會變成待撰寫的內容。
+- **需要時有真人接手。** 管理者開啟聯絡表單後，問題被婉拒的訪客可以留下聯絡方式，旁邊會顯示管理者的隱私說明。預設關閉。
 - **開場與延伸問題。** 開場問題由爬取的內容、以專案的語言產生，每一題在提供前都先確認答得出來。回答後最多提供兩個延伸問題，引導下一步。
 - **狀態與回饋。** 在線、思考中、輸入中的狀態、已讀標示、每則回答都能按讚或倒讚，網路中斷時可以重試。
 - **語言。** 回覆跟隨最新一個問題的語言（可辨識中文、英文、日文），否則沿用對話或專案的語言設定。
@@ -170,10 +171,11 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 | **專案** | 每個專案一張卡片，顯示模型、對話數與婉拒率。範本（客服、銷售、技術文件、內部知識）會預先填好提示詞、招呼語和開場問題。 |
 | **總覽** | 依缺口、待審草稿、婉拒率、過期文件與金鑰安全計算出建議的下一步；KPI 附迷你趨勢圖。 |
 | **知識庫** | 來源以資料夾呈現，裡面是爬到的頁面。每份文件顯示狀態、類型、段落數與估計的 token 數；點開可看擷取出的文字和段落。可以啟用或停用文件的檢索、加標籤、重新命名、重新索引來源，刪除前會先確認。 |
-| **客製化工作室** | 名稱、頭像、招呼語、角色、配色、啟動按鈕、版面和開場問題，以真正的 Widget 即時預覽。根據你網站產生的開場問題，一鍵就能採用。 |
+| **客製化工作室** | 名稱、頭像、招呼語、角色、配色、啟動按鈕、版面、開場問題和聯絡表單，以真正的 Widget 即時預覽。根據你網站產生的開場問題，一鍵就能採用。 |
 | **嵌入** | 可公開金鑰、允許使用各金鑰的網站、嵌入程式碼，以及安裝驗證：第一個來自真實網站的對話出現時就會變綠。 |
 | **對話** | 每段對話的頻道（Widget、後台、API）、回答、信心分數與回饋；可匯出 CSV。 |
 | **檢索軌跡** | 任何一則回答的改寫後查詢、各後端的命中結果與排名分數、融合與可信度加權、重排序分數、實際使用的段落（以頁面標題加摘錄標示）、信心分數與門檻的比較、使用的模型，以及各階段耗時。 |
+| **聯絡請求** | 問題被婉拒後希望由真人回覆的訪客：原本的問題、聯絡方式和對話。可以標為已處理，或連同聯絡方式一起刪除。表單在客製化工作室開啟。 |
 | **知識缺口** | 依被問次數排序的未回答問題。根據相關段落起草答案，補上標示 *[待補]* 的地方，核准後直接索引回知識庫。詳見[知識缺口循環](#知識缺口循環)。 |
 | **數據分析** | 對話與訊息數、每日回答與婉拒、相對門檻的信心分布、頻道、滿意度、token 用量與過期文件，可看 7、30 或 90 天並附期間比較，每張圖表都有資料表檢視。 |
 | **設定** | 每個專案的名稱、語言、對話與嵌入模型、回答行為、檢索調校和 Webhook；帳號資料、密碼、組織、主題與語言；刪除專案前需要輸入專案名稱的危險區域。 |
@@ -1086,7 +1088,7 @@ await admin.sources.create({
 });
 ```
 
-專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`analytics`、`webhooks`）從建構子讀取專案。
+專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`contactRequests`、`analytics`、`webhooks`）從建構子讀取專案。
 用非私密金鑰呼叫任何一個，都會在送出請求前丟出 `EmbAIdPermissionError`，所以管理操作永遠不會經由可在瀏覽器使用的金鑰外洩。
 建立或刪除專案和建立金鑰需要登入的帳號，因此 API 對這些呼叫會回應 `403`。
 SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
@@ -1177,6 +1179,7 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `GET` `DELETE` | `/v1/conversations/{id}` | JWT, `sk_` | 讀取或刪除一段對話 |
 | `GET` | `/v1/conversations/export` | JWT, `sk_` | 匯出 CSV |
 | `POST` | `/v1/messages/{id}/feedback` | API 金鑰 | 讚或倒讚 |
+| `POST` | `/v1/messages/{id}/contact-request` | API 金鑰 | 問題被婉拒後請真人回覆：`{ contact, note }`。表單關閉時回 403，問題已有回答時回 409；再送一次會更正前一次的內容 |
 | `GET` | `/v1/messages/{id}/trace` | JWT, `sk_` | 檢索軌跡，使用的段落以頁面名稱標示 |
 
 ### 洞察、整合與系統
@@ -1188,6 +1191,8 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `POST` | `/v1/knowledge-gaps/{id}/draft-answer` | 根據相關段落起草，段落沒寫到的部分留空 |
 | `POST` | `/v1/knowledge-gaps/{id}/approve` | 把答案發布進知識庫（還有空格或已經解決時會拒絕） |
 | `DELETE` | `/v1/knowledge-gaps/{id}` | 略過 |
+| `GET` | `/v1/projects/{id}/contact-requests` | 希望由真人回覆的訪客，新的在前；可依 `status`（`open`、`handled`）篩選，以 `limit` 和 `offset` 分頁 |
+| `GET` `PATCH` `DELETE` | `/v1/contact-requests/{id}` | 讀取、標為 `open` 或 `handled`，或連同聯絡方式一起刪除 |
 | `GET` | `/v1/webhook-events` | 可訂閱的事件類型 |
 | `POST` `GET` | `/v1/projects/{id}/webhooks` | 註冊與列出端點 |
 | `PATCH` `DELETE` | `/v1/webhooks/{id}` | 更新或移除 |
@@ -1271,12 +1276,14 @@ erDiagram
     PROJECT ||--o{ TAG : defines
     PROJECT ||--o{ CONVERSATION : serves
     PROJECT ||--o{ FLAGGED_QUESTION : "collects gaps"
+    PROJECT ||--o{ CONTACT_REQUEST : receives
     PROJECT ||--o{ WEBHOOK_ENDPOINT : notifies
 
     INGESTION_SOURCE ||--o{ DOCUMENT : produces
     DOCUMENT ||--o{ DOCUMENT_CHUNK : "split into"
     DOCUMENT }o--o{ TAG : "labelled by"
     CONVERSATION ||--o{ MESSAGE : records
+    MESSAGE ||--o| CONTACT_REQUEST : "declined, then passed on"
     WEBHOOK_ENDPOINT ||--o{ WEBHOOK_DELIVERY : logs
 
     PROJECT {
@@ -1330,6 +1337,13 @@ erDiagram
         string normalized_text
         int occurrence_count
         text draft_answer
+        string status
+    }
+    CONTACT_REQUEST {
+        string id PK
+        text question_text
+        string contact
+        text note
         string status
     }
 ```
@@ -1400,6 +1414,7 @@ erDiagram
 | `source.failed` | 爬取、Sitemap 或連接器執行失敗，或 worker 中途停止 | `source_id`、`type`、`url`、`error` |
 | `conversation.started` | 訪客送出第一則訊息，測試也算（`is_sandbox`，或 `dashboard` 管道） | `conversation_id`、`channel`、`is_sandbox`、`locale` |
 | `knowledge_gap.created` | 問題第一次被婉拒；再問一次只會增加次數 | `knowledge_gap_id`、`question`、`conversation_id` |
+| `contact_request.created` | 訪客希望由真人回覆。推送紀錄會保留，所以不含聯絡方式；請用 `GET /v1/contact-requests/{id}` 讀取 | `contact_request_id`、`question`、`conversation_id` |
 
 請求內容就是上述欄位的 JSON。事件名稱在 `X-Embaid-Event`，用來辨認重試的推送編號在 `X-Embaid-Delivery`，
 `X-Embaid-Signature` 是以端點密鑰對原始內容計算的 HMAC-SHA256（十六進位）。請在 15 秒內回應 2xx。
