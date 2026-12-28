@@ -425,6 +425,9 @@ export interface KnowledgeGap {
   occurrence_count: number;
   draft_answer: string | null;
   status: GapStatus;
+  checked_at: string | null;
+  /** Since when the knowledge base answers it. */
+  answerable_at: string | null;
   created_at: string;
   updated_at: string;
 }

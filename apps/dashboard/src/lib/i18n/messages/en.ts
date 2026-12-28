@@ -629,6 +629,11 @@ const en: LocaleMessages = {
     hide: "Hide answers",
   },
   knowledgeGaps: {
+    answerable: "The knowledge base can answer this now. Mark it resolved if that settles it.",
+    markResolved: "Mark as resolved",
+    recheck: "Check again",
+    recheckHint: "Open questions are asked again when the content changes.",
+    recheckStarted: "Checking {count} {count|question|questions}. Refresh in a moment to see the result.",
     title: "Knowledge gaps",
     subtitle: "Questions users asked that the knowledge base couldn't answer, ranked by frequency.",
     occurrences: "Asked {count} {count|time|times}",

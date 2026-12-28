@@ -626,6 +626,11 @@ const zhTW = {
     hide: "收合回答",
   },
   knowledgeGaps: {
+    answerable: "知識庫現在答得出這個問題。如果已經沒問題，可以標為已解決。",
+    markResolved: "標為已解決",
+    recheck: "重新檢查",
+    recheckHint: "內容有變動時，會自動重新詢問還沒解決的問題。",
+    recheckStarted: "正在檢查 {count} 個問題，稍後重新整理就能看到結果。",
     title: "知識缺口",
     subtitle: "使用者問了、但知識庫答不出來的問題，依出現次數排序。",
     occurrences: "出現 {count} 次",
