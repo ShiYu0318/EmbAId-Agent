@@ -13,6 +13,10 @@ import type {
   ProjectCreateParams,
   ProjectTemplate,
   ProjectUpdateParams,
+  QualityCase,
+  QualityExpected,
+  QualityRun,
+  QualityRunDetail,
   Source,
   SourceCreateParams,
   Tag,
@@ -124,6 +128,25 @@ export class ManagementResources {
       this.http.patch<ContactRequest>(`/v1/contact-requests/${id}`, { status }, o),
     remove: (id: string, o?: RequestOptions) =>
       this.http.delete<void>(`/v1/contact-requests/${id}`, o),
+  };
+
+  /** Saved questions, and the runs that ask them again after a change. */
+  readonly quality = {
+    cases: (o?: RequestOptions) =>
+      this.http.get<QualityCase[]>(`/v1/projects/${this.projectId}/quality-cases`, undefined, o),
+    addCase: (
+      params: { question: string; expected?: QualityExpected; document_id?: string | null },
+      o?: RequestOptions,
+    ) => this.http.post<QualityCase>(`/v1/projects/${this.projectId}/quality-cases`, params, o),
+    removeCase: (id: string, o?: RequestOptions) =>
+      this.http.delete<void>(`/v1/quality-cases/${id}`, o),
+    runs: (o?: RequestOptions) =>
+      this.http.get<QualityRun[]>(`/v1/projects/${this.projectId}/quality-runs`, undefined, o),
+    /** Returns at once; read the run until its status is "done" or "failed". */
+    start: (o?: RequestOptions) =>
+      this.http.post<QualityRun>(`/v1/projects/${this.projectId}/quality-runs`, undefined, o),
+    run: (id: string, query?: { compare_to?: string }, o?: RequestOptions) =>
+      this.http.get<QualityRunDetail>(`/v1/quality-runs/${id}`, query, o),
   };
 
   readonly analytics = {
