@@ -83,6 +83,24 @@ describe("permission gating", () => {
     expect(JSON.parse(String(updated![1]?.body))).toEqual({ status: "handled" });
   });
 
+  it("sends the reason of a thumbs down in the body", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(200, {}));
+    const client = new EmbAId({
+      apiKey: "pub_abc",
+      projectId: "proj_1",
+      baseUrl: "https://api.example.com",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    await client.chat.feedback("msg_1", "down", { reason: "outdated" });
+    await client.chat.feedback("msg_1", "up");
+
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { value: "down", reason: "outdated" },
+      { value: "up" },
+    ]);
+  });
+
   it("starts a quality run and reads it next to an earlier one", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(202, { id: "run_2" }));
     const client = new EmbAId({

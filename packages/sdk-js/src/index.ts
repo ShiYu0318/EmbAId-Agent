@@ -31,6 +31,7 @@ export type {
   ErrorEvent,
   UnknownEvent,
   RetrievalTrace,
+  FeedbackReason,
   FeedbackValue,
   FeedbackResponse,
 } from "./types/chat";

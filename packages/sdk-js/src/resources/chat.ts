@@ -6,6 +6,7 @@ import type {
   ChatResult,
   ChatStreamEvent,
   Citation,
+  FeedbackReason,
   FeedbackResponse,
   FeedbackValue,
   RetrievalTrace,
@@ -157,12 +158,13 @@ export class ChatResource {
   feedback(
     messageId: string,
     value: FeedbackValue,
-    options?: { signal?: AbortSignal },
+    options: { signal?: AbortSignal; reason?: FeedbackReason } = {},
   ): Promise<FeedbackResponse> {
+    const { reason, ...request } = options;
     return this.http.post<FeedbackResponse>(
       `/v1/messages/${messageId}/feedback`,
-      { value },
-      options,
+      reason ? { value, reason } : { value },
+      request,
     );
   }
 
