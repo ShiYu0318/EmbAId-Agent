@@ -5,6 +5,7 @@ Routing, authentication, ingestion, SQLite, FAISS, full-text search, the evidenc
 numbering and streaming all run as they do in production.
 """
 
+import asyncio
 import hashlib
 import os
 import re
@@ -86,7 +87,10 @@ class ScriptedModel:
         return AIMessageChunk(content=self._reply(messages))
 
     async def astream(self, messages: Any, **kwargs: Any) -> AsyncIterator[AIMessageChunk]:
-        for token in re.findall(r"\s*\S+", self._reply(messages)):
+        slow = "slowly" in str(messages[-1].content).lower()
+        for index, token in enumerate(re.findall(r"\s*\S+", self._reply(messages))):
+            if slow and index == 4:
+                await asyncio.sleep(60)  # long enough for the visitor to stop it
             yield AIMessageChunk(content=token)
 
 
