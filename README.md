@@ -166,8 +166,12 @@ Shadow DOM, so the host site's CSS cannot reach it and its CSS cannot leak out.
 - **Starter and follow-up questions.** Starter questions are generated from the crawled content, in
   the project's language, and each one is checked to be answerable before it is offered. After an answer, up to two follow-ups
   suggest where to go next.
+- **Visitors stay in control.** An answer can be stopped while it is written; what has arrived stays,
+  for the visitor and in the transcript. One button starts a new conversation. A conversation ends
+  with the browser tab, or, if the owner chooses, follows the visitor across tabs and visits until a
+  day after the last message.
 - **Presence and feedback.** Online, thinking and typing states, a read receipt, thumbs up and down
-  on every answer, and a retry action when the network drops.
+  on every answer (a thumbs down can say why), and a retry action when the network drops.
 - **Language.** Replies follow the language of the latest question (Chinese, English and Japanese are
   recognized), falling back to the conversation or project locale.
 
@@ -187,7 +191,7 @@ The dashboard is organized the way the work happens: set up, check the answers, 
 | **Projects** | One card per project with its model, conversation count and refusal rate. Templates (support, sales, technical docs, internal knowledge) seed the prompt, greeting and starter questions. |
 | **Overview** | Suggested next steps computed from gaps, pending drafts, refusal rate, stale documents and key safety; KPIs with sparkline trends. |
 | **Knowledge base** | Sources grouped as folders with their crawled pages. Status, type, chunk count and estimated tokens per document; open one to read the extracted text and chunks. Enable or disable a document for retrieval, tag it, rename it, re-index a source, or delete with confirmation. |
-| **Customization studio** | Name, avatar, greeting, persona, colours, launcher, layout, starter questions and the contact form, with the real widget as the live preview. Starter questions generated from your site are offered one click away. |
+| **Customization studio** | Name, avatar, greeting, persona, colours, launcher, layout, starter questions, how long conversations are kept and the contact form, with the real widget as the live preview. Starter questions generated from your site are offered one click away. |
 | **Embed** | Publishable keys, the websites allowed to use each key, the snippet, and install verification that turns green when the first conversation arrives from a real website. |
 | **Conversations** | Every transcript with its channel (widget, dashboard, API), answers, confidence and feedback; export to CSV. |
 | **Retrieval trace** | For any answer: the rewritten query, hits from each backend with ranks and scores, fusion and trust weighting, rerank scores, the passages used (named by page title with an excerpt), confidence against the threshold, models and per-stage timings. |
@@ -1308,7 +1312,7 @@ see [Error codes](#error-codes).
 | `GET` | `/v1/conversations` | JWT, `sk_` | Browse; filter by `channel` (`widget`, `dashboard`, `api`) |
 | `GET` `DELETE` | `/v1/conversations/{id}` | JWT, `sk_` | Read or delete a transcript |
 | `GET` | `/v1/conversations/export` | JWT, `sk_` | CSV export |
-| `POST` | `/v1/messages/{id}/feedback` | API key | Thumbs up or down |
+| `POST` | `/v1/messages/{id}/feedback` | API key | Thumbs up or down: `{ value, reason }`. `reason` is optional and goes with `down`: `incorrect`, `incomplete`, `outdated` or `irrelevant` |
 | `POST` | `/v1/messages/{id}/contact-request` | API key | Ask for a person after a declined answer: `{ contact, note }`. 403 while the form is off, 409 for an answered question; sending it again corrects the first |
 | `GET` | `/v1/messages/{id}/trace` | JWT, `sk_` | Retrieval trace, with the passages used named by page |
 
@@ -1473,6 +1477,7 @@ erDiagram
         float confidence_score
         json retrieval_trace
         string feedback
+        string feedback_reason
     }
     FLAGGED_QUESTION {
         string id PK
