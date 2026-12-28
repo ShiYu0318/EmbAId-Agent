@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,6 +12,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from src import events
+from src.config import get_settings
 from src.db.models import WebhookDelivery, WebhookEndpoint
 from src.db.session import session_scope
 from src.ingestion import crawl_progress, jobs, runtime, status
@@ -47,6 +49,17 @@ class Receiver:
             for _, body, headers in self.requests
             if headers["x-embaid-event"] == event
         ]
+
+
+@pytest.fixture(autouse=True)
+def file_database(isolated_settings: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Deliveries run beside the next request, so each needs a connection of its own.
+
+    Sessions of an in-memory database share one, where a delivery that ends rolls back what the
+    request has not committed yet.
+    """
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/test.sqlite")
+    get_settings.cache_clear()
 
 
 @pytest.fixture
