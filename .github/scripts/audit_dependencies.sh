@@ -13,7 +13,7 @@ requirements=$(mktemp)
 trap 'rm -f "$requirements"' EXIT
 status=0
 
-for project in apps/api tools/setup_cli tools/embaid_mcp; do
+for project in apps/api tools/setup_cli tools/embaid_mcp packages/sdk-python; do
   echo "== $project"
   uv export --project "$project" --frozen --no-dev --no-emit-project --all-extras \
     --format requirements-txt --quiet --output-file "$requirements" >/dev/null

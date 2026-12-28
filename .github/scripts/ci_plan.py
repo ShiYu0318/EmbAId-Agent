@@ -38,6 +38,7 @@ DOCS = frozenset(
         "README.zh-TW.md",
         "SECURITY.md",
         "e2e/README.md",
+        "packages/sdk-python/README.md",
         "tools/evidence_eval/README.md",
         "tools/retrieval_eval/README.md",
         "tools/setup_cli/README.md",
@@ -84,7 +85,7 @@ def _checks_for_component(path):
         return {"web", "e2e"}
     if path.startswith("tools/setup_cli/"):
         return {"doctor"}
-    if path.startswith("tools/embaid_mcp/"):
+    if path.startswith(("tools/embaid_mcp/", "packages/sdk-python/")):
         return {"api"}
     if path.startswith("apps/api/"):
         checks = {"api", "api_image"}
