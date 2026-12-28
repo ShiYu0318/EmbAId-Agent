@@ -263,6 +263,15 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
                   {message.role === "assistant" && message.refused && (
                     <span className={styles.usage}>{t("conversations.refusedReply")}</span>
                   )}
+                  {message.stopped && (
+                    <span className={styles.usage}>{t("conversations.stoppedReply")}</span>
+                  )}
+                  {message.feedback && (
+                    <span className={styles.usage}>
+                      {t(message.feedback === "up" ? "conversations.thumbsUp" : "conversations.thumbsDown")}
+                      {message.feedback_reason && ` · ${t(`feedbackReasons.${message.feedback_reason}`)}`}
+                    </span>
+                  )}
                 </div>
                 <p className={styles.content}>{message.content || t("conversations.emptyMessage")}</p>
                 {message.role === "assistant" && <Sources citations={message.citations} />}

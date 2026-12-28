@@ -461,6 +461,13 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
                 }}
               />
             </StudioGroup>
+            <StudioGroup title={t("widget.groupMemory")} hint={t("widget.groupMemoryHint")}>
+              <Toggle
+                checked={config.conversation_memory === "browser"}
+                onChange={(value) => set("conversation_memory", value ? "browser" : "tab")}
+                label={t("widget.memoryBrowser")}
+              />
+            </StudioGroup>
             <StudioGroup title={t("widget.groupContact")} hint={t("widget.groupContactHint")}>
               <Toggle
                 checked={config.contact_form_enabled}

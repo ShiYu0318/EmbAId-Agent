@@ -197,6 +197,7 @@ describe("contact form settings", { timeout: 20000 }, () => {
     expect(screen.queryByLabelText(/Privacy policy URL/)).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("switch", { name: "Keep the conversation for a day" }));
     fireEvent.change(screen.getByLabelText(/Privacy policy URL/), { target: { value: "shop.example.com" } });
     fireEvent.click(screen.getByRole("button", { name: "Save appearance" }));
 
@@ -209,6 +210,7 @@ describe("contact form settings", { timeout: 20000 }, () => {
     expect(await screen.findByText("Saved", { exact: false, selector: ".studio-savebar__status" }, wait)).toBeVisible();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(auth.api.projects.putWidgetConfig).toHaveBeenLastCalledWith("proj-1", expect.objectContaining({
+      conversation_memory: "browser",
       contact_form_enabled: true,
       contact_privacy_url: "https://shop.example.com/privacy",
     }));

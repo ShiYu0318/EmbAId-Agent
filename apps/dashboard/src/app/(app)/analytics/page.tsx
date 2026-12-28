@@ -8,7 +8,7 @@ import { StatStrip } from "@/components/stat-strip";
 import { PageHeader, RequireProject } from "@/components/page";
 import { Card, CardBody, CardHeader, LoadingBlock, StateBlock } from "@/components/ui";
 import { DataTable, Delta, Histogram, SegmentBar, StackedColumns, TimeSeries } from "@/components/viz";
-import type { Analytics } from "@/lib/api/types";
+import type { Analytics, FeedbackReason } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/context";
 import { channelLabel } from "@/lib/channels";
 import { formatDecimal, formatNumber, formatPercent } from "@/lib/format";
@@ -24,6 +24,8 @@ function Report({ data, t, locale }: { data: Analytics; t: TranslateFn; locale: 
   const answerRate = data.answers ? 1 - data.refusal_rate : null;
   const prevAnswerRate = prev && prev.answers ? 1 - prev.refusal_rate : null;
   const vs = t("analytics.vsPrevious");
+  const reasons = (Object.entries(data.feedback_reasons ?? {}) as [FeedbackReason, number][])
+    .sort(([, a], [, b]) => b - a);
   const channelName = (label: string) => channelLabel(t, label);
 
   return (
@@ -129,6 +131,19 @@ function Report({ data, t, locale }: { data: Analytics; t: TranslateFn; locale: 
                   colorVar: CHANNEL_COLORS[c.label] ?? "--chart-3",
                 }))}
               />
+            )}
+            {reasons.length > 0 && (
+              <>
+                <div className="viz-subhead">{t("analytics.feedbackReasons")}</div>
+                <dl className="mini-stats">
+                  {reasons.map(([reason, count]) => (
+                    <div key={reason}>
+                      <dt>{t(`feedbackReasons.${reason}`)}</dt>
+                      <dd>{formatNumber(count, locale)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
             )}
             <div className="viz-subhead">{t("analytics.efficiency")}</div>
             <dl className="mini-stats">
