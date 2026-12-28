@@ -10,7 +10,7 @@ import { SplitPane } from "@/components/split-pane";
 import { Badge, Button, Card, CardBody, InlineNotice, Input, LoadingBlock, StateBlock } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { channelLabel } from "@/lib/channels";
-import { conversationHref, conversationTraceHref } from "@/lib/conversation-links";
+import { conversationHref, conversationTraceHref, qualityHref } from "@/lib/conversation-links";
 import { formatDateTime, formatNumber, formatRelative, pageLabel } from "@/lib/format";
 import type { ConversationMessage } from "@/lib/api/types";
 import { errorMessage, useAsyncData, useDebounced } from "@/lib/hooks";
@@ -171,6 +171,11 @@ function Sources({ citations }: { citations: ConversationMessage["citations"] })
   );
 }
 
+function firstDocument(citations: ConversationMessage["citations"]): string | null {
+  const items = "items" in citations ? citations.items : [];
+  return items[0]?.document_id ?? null;
+}
+
 function Detail({ id, projectId, query }: { id: string; projectId: string; query: string }) {
   const { t, locale } = useI18n();
   const { api } = useAuth();
@@ -203,7 +208,7 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
           <StateBlock title={t("conversations.noMessages")} />
         ) : (
           <ol className={styles.messages}>
-            {data.messages.map((message) => (
+            {data.messages.map((message, index) => (
               <li key={message.id} className={styles.message}>
                 <div className={styles.metadata}>
                   <strong>{t("conversations." + (
@@ -213,6 +218,17 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
                   {message.role === "assistant" && (
                     <Link className={styles.link} href={conversationTraceHref(message.id, data.id, query)}>
                       {t("conversations.viewTrace")}
+                    </Link>
+                  )}
+                  {message.role === "assistant" && data.messages[index - 1]?.role === "user" && (
+                    <Link
+                      className={styles.link}
+                      href={qualityHref(
+                        data.messages[index - 1]!.content,
+                        message.refused ? null : firstDocument(message.citations),
+                      )}
+                    >
+                      {t("conversations.addToTests")}
                     </Link>
                   )}
                   {message.role === "assistant" &&

@@ -1805,6 +1805,30 @@ select {
   font-size: 15px;
 }
 
+/* Quality tests: saved questions, and what each run made of them. */
+.quality-cases,
+.quality-results {
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.quality-cases li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.quality-result {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.quality-result .row-actions { flex: none; }
+.quality-result:last-child { border-bottom: none; }
+
 /* What a visitor left with a contact request. */
 .contact-details {
   display: grid;
