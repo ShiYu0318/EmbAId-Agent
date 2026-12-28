@@ -82,12 +82,13 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # The last one added runs first. CORS wraps the others, so a page can read a 429 as well.
+    app.add_middleware(RateLimitMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         SplitCORSMiddleware,
         dashboard_origins=settings.cors_origin_list,
     )
-    app.add_middleware(SecurityHeadersMiddleware)
-    app.add_middleware(RateLimitMiddleware)
 
     if settings.sentry_dsn:
         import sentry_sdk
