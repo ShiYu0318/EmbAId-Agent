@@ -63,6 +63,7 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
 
   // --- The owner lets visitors ask for a person.
   await page.goto("/widget");
+  await expect(page.locator("[data-embaid-widget]").first()).toBeVisible();
   await page.getByRole("switch", { name: "Offer the contact form" }).click();
   await page.getByRole("button", { name: "Save appearance" }).click();
   await expect(page.getByText("Appearance saved.")).toBeVisible();
@@ -139,6 +140,16 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
   await expect(page.getByText("The library opens at", { exact: true })).toBeVisible();
   await expect(page.getByText("Stopped before it was complete")).toBeVisible();
   await expect(page.getByText("Negative · Incomplete")).toBeVisible();
+
+  // --- The owner limits how long conversations stay, and deletes this one.
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Delete conversation" }).click();
+  await expect(page.getByText("No conversations match your filters.")).toBeVisible();
+  await page.goto("/settings#data");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByLabel("Keep conversations for (days)").fill("30");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
 
   // --- Document names stay readable at every window width.
   await page.goto("/knowledge");
