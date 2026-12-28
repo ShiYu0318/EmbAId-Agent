@@ -56,6 +56,8 @@ class MessagePayload(BaseModel):
     completion_tokens: int
     chat_model: str | None = None
     refused: bool = False
+    # The visitor stopped the answer or left while it was written; the content is what was sent.
+    stopped: bool = False
     duration_ms: float | None = None
     # Time before the answer started streaming: what the widget shows as "thought for".
     thinking_ms: float | None = None
@@ -349,6 +351,7 @@ async def get_conversation(
             completion_tokens=message.completion_tokens,
             chat_model=_chat_model(message.retrieval_trace),
             refused=(message.retrieval_trace or {}).get("answered") is False,
+            stopped=(message.retrieval_trace or {}).get("stopped") is True,
             duration_ms=_duration_ms(message.retrieval_trace),
             thinking_ms=_thinking_ms(message.retrieval_trace),
             created_at=message.created_at,
