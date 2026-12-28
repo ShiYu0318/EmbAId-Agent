@@ -16,6 +16,7 @@ from src.db import session as session_module
 from src.db.models import (
     ApiKey,
     Base,
+    ContactRequest,
     Conversation,
     Document,
     FlaggedQuestion,
@@ -48,6 +49,8 @@ BODIES: dict[tuple[str, str], dict[str, Any]] = {
     ("PATCH", "/v1/documents/{document_id}"): {"json": {"title": "Taken"}},
     ("PUT", "/v1/documents/{document_id}/tags"): {"json": {"tag_ids": []}},
     ("POST", "/v1/messages/{message_id}/feedback"): {"json": {"value": "up"}},
+    ("POST", "/v1/messages/{message_id}/contact-request"): {"json": {"contact": "a@b.example"}},
+    ("PATCH", "/v1/contact-requests/{request_id}"): {"json": {"status": "handled"}},
     ("POST", "/v1/knowledge-gaps/{gap_id}/approve"): {"json": {"answer": "Taken"}},
     ("POST", "/v1/projects/{project_id}/webhooks"): {"json": {"url": "https://example.com/hook"}},
     ("PATCH", "/v1/webhooks/{endpoint_id}"): {"json": {"active": False}},
@@ -113,6 +116,15 @@ async def fill_project(project_id: str) -> dict[str, str]:
             ),
         }
         session.add_all(rows.values())
+        await session.flush()
+        rows["request_id"] = ContactRequest(
+            project_id=project_id,
+            conversation_id=conversation.id,
+            message_id=rows["message_id"].id,
+            question_text="Private?",
+            contact="private@example.com",
+        )
+        session.add(rows["request_id"])
         await session.commit()
         key_id = await session.scalar(select(ApiKey.id).where(ApiKey.project_id == project_id))
         assert key_id

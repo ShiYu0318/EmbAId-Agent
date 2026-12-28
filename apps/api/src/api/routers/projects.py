@@ -118,10 +118,15 @@ class WidgetConfigPayload(BaseModel):
     mascot_size: int = Field(default=120, ge=64, le=240)
     window_width: int = Field(default=400, ge=320, le=720)
     window_height: int = Field(default=640, ge=420, le=900)
+    # Off until the owner turns it on: it collects personal data the owner answers for.
+    contact_form_enabled: bool = False
+    # Shown above the form's button; empty shows the widget's own sentence.
+    contact_privacy_notice: str = Field(default="", max_length=500)
+    contact_privacy_url: str | None = Field(default=None, max_length=2000)
 
-    @field_validator("bot_avatar_url", "mascot_url")
+    @field_validator("bot_avatar_url", "mascot_url", "contact_privacy_url")
     @classmethod
-    def _image_is_http(cls, value: str | None) -> str | None:
+    def _url_is_http(cls, value: str | None) -> str | None:
         return validation.http_url(value)
 
     @field_validator("accent_color")

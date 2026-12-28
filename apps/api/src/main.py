@@ -138,6 +138,7 @@ def register_routers(app: FastAPI) -> None:
         assets,
         auth,
         chat,
+        contact_requests,
         conversations,
         documents,
         guest,
@@ -162,6 +163,7 @@ def register_routers(app: FastAPI) -> None:
         conversations,
         messages,
         knowledge_gaps,
+        contact_requests,
         analytics,
         webhooks,
     ):

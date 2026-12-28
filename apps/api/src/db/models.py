@@ -277,6 +277,34 @@ class FlaggedQuestion(Base):
     updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
 
 
+class ContactRequest(Base):
+    """A visitor who asked for a person after an answer was declined.
+
+    Deleting the conversation deletes it too, so a visitor's details never outlive the
+    conversation they were left in.
+    """
+
+    __tablename__ = "contact_requests"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=ids.contact_request_id)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    # The declined answer; one request each, so sending the form twice changes the first.
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    question_text: Mapped[str] = mapped_column(Text)
+    contact: Mapped[str] = mapped_column(String(200))
+    note: Mapped[str | None] = mapped_column(Text, default=None)
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    created_at: Mapped[datetime] = _now_column()
+    updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
+
+
 class WebhookEndpoint(Base):
     __tablename__ = "webhook_endpoints"
 
