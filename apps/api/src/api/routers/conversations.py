@@ -9,8 +9,8 @@ from sqlalchemy import ColumnElement, Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from ...db.models import Conversation, Message, Organization, Project, User
-from ..deps import CurrentUser, SessionDep, owned_project
+from ...db.models import Conversation, Message, Organization, Project
+from ..deps import Actor, ManagingActor, SessionDep, owned_project
 from ..errors import NotFound
 
 LIKE_ESCAPE = "\\"
@@ -186,13 +186,13 @@ def _ordered(statement: Select[Any]) -> Select[Any]:
 
 
 async def _owned_conversation(
-    session: AsyncSession, user: User, conversation_id: str
+    session: AsyncSession, actor: Actor, conversation_id: str
 ) -> Conversation:
     result = await session.execute(
         select(Conversation)
         .join(Project, Conversation.project_id == Project.id)
         .join(Organization, Project.org_id == Organization.id)
-        .where(Conversation.id == conversation_id, Organization.owner_user_id == user.id)
+        .where(Conversation.id == conversation_id, actor.owns_project())
     )
     conversation = result.scalars().first()
     if conversation is None:
@@ -249,7 +249,7 @@ def _raw_export_row(conversation: Conversation, message: Message | None) -> tupl
 
 @router.get("/export")
 async def export_conversations(
-    user: CurrentUser,
+    actor: ManagingActor,
     session: SessionDep,
     project_id: Annotated[str, Query()],
     channel: Annotated[str | None, Query()] = None,
@@ -258,7 +258,7 @@ async def export_conversations(
     end: Annotated[date | None, Query()] = None,
     search: Annotated[str | None, Query(alias="q")] = None,
 ) -> Response:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     clauses = _filters(project.id, channel, is_sandbox, start, end, search)
 
     result = await session.execute(
@@ -287,7 +287,7 @@ async def export_conversations(
 
 @router.get("", response_model=ConversationPage)
 async def list_conversations(
-    user: CurrentUser,
+    actor: ManagingActor,
     session: SessionDep,
     project_id: Annotated[str, Query()],
     channel: Annotated[str | None, Query()] = None,
@@ -299,7 +299,7 @@ async def list_conversations(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ConversationPage:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     clauses = _filters(project.id, channel, is_sandbox, start, end, search)
     if completed_only:
         clauses.append(
@@ -329,9 +329,9 @@ async def list_conversations(
 
 @router.get("/{conversation_id}", response_model=ConversationDetail)
 async def get_conversation(
-    conversation_id: str, user: CurrentUser, session: SessionDep
+    conversation_id: str, actor: ManagingActor, session: SessionDep
 ) -> ConversationDetail:
-    conversation = await _owned_conversation(session, user, conversation_id)
+    conversation = await _owned_conversation(session, actor, conversation_id)
     result = await session.execute(
         select(Message)
         .where(Message.conversation_id == conversation.id)
@@ -362,7 +362,9 @@ async def get_conversation(
 
 
 @router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_conversation(conversation_id: str, user: CurrentUser, session: SessionDep) -> None:
-    conversation = await _owned_conversation(session, user, conversation_id)
+async def delete_conversation(
+    conversation_id: str, actor: ManagingActor, session: SessionDep
+) -> None:
+    conversation = await _owned_conversation(session, actor, conversation_id)
     await session.delete(conversation)
     await session.commit()

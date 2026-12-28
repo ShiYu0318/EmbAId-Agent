@@ -8,9 +8,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config import get_settings
-from ...db.models import Organization, Project, User, WebhookDelivery, WebhookEndpoint
+from ...db.models import Organization, Project, WebhookDelivery, WebhookEndpoint
 from ...security.outbound import UnsafeUrlError, check_url
-from ..deps import CurrentUser, SessionDep, owned_project
+from ..deps import Actor, ManagingActor, SessionDep, owned_project
 from ..errors import ApiError, InvalidWebhookUrl, NotFound
 from ..services import events
 
@@ -81,12 +81,12 @@ def _validate_events(names: list[str]) -> None:
         raise ApiError(f"unsupported events: {', '.join(unknown)}. supported: {supported}")
 
 
-async def _owned_endpoint(session: AsyncSession, user: User, endpoint_id: str) -> WebhookEndpoint:
+async def _owned_endpoint(session: AsyncSession, actor: Actor, endpoint_id: str) -> WebhookEndpoint:
     result = await session.execute(
         select(WebhookEndpoint)
         .join(Project, WebhookEndpoint.project_id == Project.id)
         .join(Organization, Project.org_id == Organization.id)
-        .where(WebhookEndpoint.id == endpoint_id, Organization.owner_user_id == user.id)
+        .where(WebhookEndpoint.id == endpoint_id, actor.owns_project())
     )
     endpoint = result.scalars().first()
     if endpoint is None:
@@ -95,7 +95,7 @@ async def _owned_endpoint(session: AsyncSession, user: User, endpoint_id: str) -
 
 
 @router.get("/webhook-events", response_model=list[str])
-async def supported_events(user: CurrentUser) -> list[str]:
+async def supported_events(actor: ManagingActor) -> list[str]:
     return list(events.SUPPORTED_EVENTS)
 
 
@@ -105,9 +105,9 @@ async def supported_events(user: CurrentUser) -> list[str]:
     status_code=status.HTTP_201_CREATED,
 )
 async def create_webhook(
-    project_id: str, payload: WebhookCreate, user: CurrentUser, session: SessionDep
+    project_id: str, payload: WebhookCreate, actor: ManagingActor, session: SessionDep
 ) -> WebhookCreated:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     _validate_url(payload.url)
     _validate_events(payload.subscribed_events)
 
@@ -126,9 +126,9 @@ async def create_webhook(
 
 @router.get("/projects/{project_id}/webhooks", response_model=list[WebhookPayload])
 async def list_webhooks(
-    project_id: str, user: CurrentUser, session: SessionDep
+    project_id: str, actor: ManagingActor, session: SessionDep
 ) -> list[WebhookPayload]:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     result = await session.execute(
         select(WebhookEndpoint)
         .where(WebhookEndpoint.project_id == project.id)
@@ -139,9 +139,9 @@ async def list_webhooks(
 
 @router.patch("/webhooks/{endpoint_id}", response_model=WebhookPayload)
 async def update_webhook(
-    endpoint_id: str, payload: WebhookUpdate, user: CurrentUser, session: SessionDep
+    endpoint_id: str, payload: WebhookUpdate, actor: ManagingActor, session: SessionDep
 ) -> WebhookPayload:
-    endpoint = await _owned_endpoint(session, user, endpoint_id)
+    endpoint = await _owned_endpoint(session, actor, endpoint_id)
 
     if payload.url is not None:
         _validate_url(payload.url)
@@ -157,16 +157,18 @@ async def update_webhook(
 
 
 @router.delete("/webhooks/{endpoint_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_webhook(endpoint_id: str, user: CurrentUser, session: SessionDep) -> Response:
-    endpoint = await _owned_endpoint(session, user, endpoint_id)
+async def delete_webhook(endpoint_id: str, actor: ManagingActor, session: SessionDep) -> Response:
+    endpoint = await _owned_endpoint(session, actor, endpoint_id)
     await session.delete(endpoint)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/webhooks/{endpoint_id}/test", response_model=DeliveryPayload)
-async def test_webhook(endpoint_id: str, user: CurrentUser, session: SessionDep) -> DeliveryPayload:
-    endpoint = await _owned_endpoint(session, user, endpoint_id)
+async def test_webhook(
+    endpoint_id: str, actor: ManagingActor, session: SessionDep
+) -> DeliveryPayload:
+    endpoint = await _owned_endpoint(session, actor, endpoint_id)
     delivery = await events.create_delivery(
         session, endpoint, events.TEST_EVENT, {"project_id": endpoint.project_id}
     )
@@ -188,11 +190,11 @@ async def test_webhook(endpoint_id: str, user: CurrentUser, session: SessionDep)
 @router.get("/webhooks/{endpoint_id}/deliveries", response_model=list[DeliveryPayload])
 async def list_deliveries(
     endpoint_id: str,
-    user: CurrentUser,
+    actor: ManagingActor,
     session: SessionDep,
     limit: int = Query(default=50, le=200),
 ) -> list[DeliveryPayload]:
-    endpoint = await _owned_endpoint(session, user, endpoint_id)
+    endpoint = await _owned_endpoint(session, actor, endpoint_id)
     result = await session.execute(
         select(WebhookDelivery)
         .where(WebhookDelivery.endpoint_id == endpoint.id)

@@ -12,7 +12,14 @@ from ...rag.starters import GENERATED_KEY, generate_starter_questions
 from ...search.factory import get_search_backend
 from ...storage import get_storage
 from .. import validation
-from ..deps import CurrentUser, SessionDep, owned_organization, owned_project
+from ..deps import (
+    CurrentUser,
+    ManagingActor,
+    SessionDep,
+    SignedInActor,
+    owned_organization,
+    owned_project,
+)
 from ..errors import ApiError, ProviderUnavailable
 from ..services.templates import PersonaTemplate, get_template, list_templates, template_keys
 
@@ -224,7 +231,7 @@ def _resolve_template(key: str | None) -> PersonaTemplate | None:
 
 
 @router.get("/project-templates", response_model=list[TemplatePayload])
-async def list_project_templates(user: CurrentUser) -> list[TemplatePayload]:
+async def list_project_templates(actor: ManagingActor) -> list[TemplatePayload]:
     return [_template_payload(template) for template in list_templates()]
 
 
@@ -268,27 +275,27 @@ async def create_project(
 
 
 @router.get("/projects", response_model=list[ProjectPayload])
-async def list_projects(user: CurrentUser, session: SessionDep) -> list[ProjectPayload]:
+async def list_projects(actor: ManagingActor, session: SessionDep) -> list[ProjectPayload]:
     result = await session.execute(
         select(Project)
         .join(Organization, Project.org_id == Organization.id)
-        .where(Organization.owner_user_id == user.id)
+        .where(actor.owns_project())
         .order_by(Project.created_at.desc())
     )
     return [_project_payload(project) for project in result.scalars().all()]
 
 
 @router.get("/projects/{project_id}", response_model=ProjectPayload)
-async def get_project(project_id: str, user: CurrentUser, session: SessionDep) -> ProjectPayload:
-    project = await owned_project(session, user, project_id)
+async def get_project(project_id: str, actor: ManagingActor, session: SessionDep) -> ProjectPayload:
+    project = await owned_project(session, actor, project_id)
     return _project_payload(project)
 
 
 @router.patch("/projects/{project_id}", response_model=ProjectPayload)
 async def update_project(
-    project_id: str, payload: ProjectUpdate, user: CurrentUser, session: SessionDep
+    project_id: str, payload: ProjectUpdate, actor: ManagingActor, session: SessionDep
 ) -> ProjectPayload:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     _validate_providers(payload.chat_provider, payload.embedding_provider)
 
     for field, value in payload.model_dump(exclude_unset=True).items():
@@ -299,8 +306,8 @@ async def update_project(
 
 
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_project(project_id: str, user: CurrentUser, session: SessionDep) -> Response:
-    project = await owned_project(session, user, project_id)
+async def delete_project(project_id: str, actor: SignedInActor, session: SessionDep) -> Response:
+    project = await owned_project(session, actor, project_id)
     # First, so that a failure here leaves the project in place and it can be deleted again.
     await get_search_backend().delete_project(project.id)
     await get_storage().delete_prefix(f"{project.id}/")
@@ -312,17 +319,17 @@ async def delete_project(project_id: str, user: CurrentUser, session: SessionDep
 
 @router.get("/projects/{project_id}/widget-config", response_model=WidgetConfigPayload)
 async def get_widget_config(
-    project_id: str, user: CurrentUser, session: SessionDep
+    project_id: str, actor: ManagingActor, session: SessionDep
 ) -> WidgetConfigPayload:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     return WidgetConfigPayload(**(project.widget_config or {}))
 
 
 @router.put("/projects/{project_id}/widget-config", response_model=WidgetConfigPayload)
 async def replace_widget_config(
-    project_id: str, payload: WidgetConfigPayload, user: CurrentUser, session: SessionDep
+    project_id: str, payload: WidgetConfigPayload, actor: ManagingActor, session: SessionDep
 ) -> WidgetConfigPayload:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     previous = project.widget_config or {}
     config: dict[str, Any] = payload.model_dump()
     # Drafts written from the crawled site are not part of the editable config; keep them.
@@ -350,23 +357,23 @@ def _generated(config: dict[str, Any] | None) -> GeneratedQuestionsPayload:
 
 @router.get("/projects/{project_id}/generated-questions", response_model=GeneratedQuestionsPayload)
 async def get_generated_questions(
-    project_id: str, user: CurrentUser, session: SessionDep
+    project_id: str, actor: ManagingActor, session: SessionDep
 ) -> GeneratedQuestionsPayload:
     """Starter questions written from the crawled site, offered as drafts in Widget Studio."""
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     return _generated(project.widget_config)
 
 
 @router.post("/projects/{project_id}/generated-questions", response_model=GeneratedQuestionsPayload)
 async def regenerate_questions(
-    project_id: str, user: CurrentUser, session: SessionDep
+    project_id: str, actor: ManagingActor, session: SessionDep
 ) -> GeneratedQuestionsPayload:
     """Write the drafts again from the project's current documents."""
-    await owned_project(session, user, project_id)
+    await owned_project(session, actor, project_id)
     try:
         await generate_starter_questions(project_id)
     except ProviderNotConfiguredError as exc:
         raise ProviderUnavailable(str(exc)) from exc
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     await session.refresh(project)
     return _generated(project.widget_config)

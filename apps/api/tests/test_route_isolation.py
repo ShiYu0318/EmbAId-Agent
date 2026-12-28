@@ -54,6 +54,16 @@ BODIES: dict[tuple[str, str], dict[str, Any]] = {
 }
 
 
+# What a secret key may not do, even in its own project.
+SIGNED_IN_ONLY = {
+    ("DELETE", "/v1/projects/{project_id}"),
+    ("POST", "/v1/projects/{project_id}/api-keys"),
+    ("PATCH", "/v1/projects/{project_id}/api-keys/{key_id}"),
+}
+# Reads a publishable key from the header a secret key would use, so it needs a session.
+READS_CANDIDATE_KEY = ("POST", "/v1/projects/{project_id}/api-keys/verify-publishable")
+
+
 def id_routes(app: FastAPI) -> list[tuple[str, str]]:
     return [
         (method.upper(), path)
@@ -126,13 +136,16 @@ def answer(response: Response) -> tuple[int, Any]:
     return response.status_code, response.json()
 
 
+@pytest.mark.parametrize("credentials", ["account and key", "key"])
 async def test_another_accounts_ids_look_like_ids_that_do_not_exist(
-    app: FastAPI, client: AsyncClient
+    app: FastAPI, client: AsyncClient, credentials: str
 ) -> None:
     owner = await sign_up(client, "owner@example.com")
     ids = await fill_project(owner["project_id"])
     outsider = await sign_up(client, "outsider@example.com")
     outsider.pop("project_id")
+    if credentials == "key":
+        outsider.pop("Authorization")
     before = await database()
 
     routes = id_routes(app)
@@ -145,7 +158,9 @@ async def test_another_accounts_ids_look_like_ids_that_do_not_exist(
         body = BODIES.get((method, path), {})
         theirs = await client.request(method, path.format(**ids), headers=outsider, **body)
         missing = await client.request(method, path.format(**unknown), headers=outsider, **body)
-        if theirs.status_code != 404 or answer(theirs) != answer(missing):
+        signed_in_only = (method, path) in SIGNED_IN_ONLY or (method, path) == READS_CANDIDATE_KEY
+        expected = 403 if credentials == "key" and signed_in_only else 404
+        if theirs.status_code != expected or answer(theirs) != answer(missing):
             failures.append(f"{method} {path}: {answer(theirs)}, unknown id: {answer(missing)}")
 
     assert failures == []
