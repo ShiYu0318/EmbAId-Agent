@@ -193,12 +193,15 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
   const [tab, setTab] = useState<StudioTab>("content");
   // What the server holds: the save bar compares against it to know when there is work to save.
   const [baseline, setBaseline] = useState<WidgetConfig>(DEFAULT_WIDGET_CONFIG);
+  // Until the saved settings are in the form, an edit would be overwritten by them.
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     if (!data) return;
     const loaded = { ...DEFAULT_WIDGET_CONFIG, ...data };
     setConfig(loaded);
     setBaseline(loaded);
+    setReady(true);
   }, [data]);
 
   const dirty = appliedSystemPrompt !== null || JSON.stringify(config) !== JSON.stringify(baseline);
@@ -224,7 +227,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
   // The preview is the real widget, inline, answering with a canned reply.
   const previewRef = useRef<HTMLDivElement>(null);
   useChatWidget(
-    loading || error
+    loading || error || !ready
       ? null
       : {
           apiKey: "",
@@ -243,7 +246,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
     previewConfig,
   );
 
-  if (loading) return <LoadingBlock label={t("common.loading")} />;
+  if (loading || (data && !ready)) return <LoadingBlock label={t("common.loading")} />;
   if (error) return <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />;
 
   async function uploadAsset(file: File): Promise<string> {
