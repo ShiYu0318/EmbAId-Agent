@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
+from typing import Annotated
 from urllib.parse import urlsplit
 
 from anyio import CancelScope
@@ -80,6 +81,11 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = None
     visitor_id: str | None = Field(default=None, max_length=80)
     locale: str | None = Field(default=None, max_length=10)
+    # Answer only from documents carrying all of these tags. The caller chooses them, so they
+    # narrow an answer and do not protect a document.
+    tags: list[Annotated[str, Field(min_length=1, max_length=80)]] = Field(
+        default_factory=list, max_length=10
+    )
 
 
 def _frame(event: str, payload: dict[str, object]) -> str:
@@ -347,6 +353,7 @@ async def chat(
                     locale=payload.locale,
                     conversation_locale=conversation_locale,
                     on_stage=report,
+                    tags=payload.tags,
                 )
             finally:
                 stages.put_nowait(None)

@@ -8,7 +8,7 @@ visitor is asked, because "not in the knowledge base" would be wrong (#291).
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -112,13 +112,15 @@ def _unquoted_names(question: str) -> list[tuple[str, bool]]:
     return [(match["name"], bool(match["said"])) for match in matches if match]
 
 
-async def _documents(session: AsyncSession, project: Project, limit: int) -> Sequence[Document]:
+async def _documents(
+    session: AsyncSession, project: Project, limit: int, tags: Collection[str]
+) -> Sequence[Document]:
     return (
         await session.scalars(
             select(Document)
             .where(
                 Document.project_id == project.id,
-                usable(),
+                usable(tags=tags),
                 select(DocumentChunk.id).where(DocumentChunk.document_id == Document.id).exists(),
             )
             .order_by(Document.created_at, Document.id)
@@ -139,18 +141,18 @@ def _find(documents: Sequence[Document], name: str, *, partial: bool = True) -> 
 
 
 async def _requested_document(
-    session: AsyncSession, project: Project, question: str
+    session: AsyncSession, project: Project, question: str, tags: Collection[str]
 ) -> Document | None:
     name = overview_request(question)
     if name == "":
-        documents = await _documents(session, project, 2)
+        documents = await _documents(session, project, 2, tags)
         return documents[0] if len(documents) == 1 else None
     if name is not None:
-        return _find(await _documents(session, project, MAX_DOCUMENTS), name)
+        return _find(await _documents(session, project, MAX_DOCUMENTS, tags), name)
     names = _unquoted_names(question)
     if not names:
         return None
-    documents = await _documents(session, project, MAX_DOCUMENTS)
+    documents = await _documents(session, project, MAX_DOCUMENTS, tags)
     # "介紹退款" is a question about refunds even when one title contains the word, so a part of a
     # title only counts when the visitor said it is a document.
     for name, said in names:
@@ -168,7 +170,11 @@ _TITLE_BREAK = re.compile(r"[|｜\[\]《》「」『』“”\"]")
 
 
 async def ask_which_document(
-    session: AsyncSession, project: Project, question: str, locale: str
+    session: AsyncSession,
+    project: Project,
+    question: str,
+    locale: str,
+    tags: Collection[str] = (),
 ) -> str | None:
     """A question back when "this document" could be several, with the titles when they are few.
 
@@ -176,7 +182,7 @@ async def ask_which_document(
     """
     if overview_request(question) != "":
         return None
-    documents = await _documents(session, project, MAX_OPTIONS + 1)
+    documents = await _documents(session, project, MAX_OPTIONS + 1, tags)
     if len(documents) < 2:
         return None
     text, ask_title, choice = _ASK.get(locale.split("-")[0].lower(), _ASK["en"])
@@ -206,10 +212,14 @@ def _pick(chunks: Sequence[DocumentChunk], limit: int) -> list[DocumentChunk]:
 
 
 async def overview_passages(
-    session: AsyncSession, project: Project, question: str, limit: int
+    session: AsyncSession,
+    project: Project,
+    question: str,
+    limit: int,
+    tags: Collection[str] = (),
 ) -> list[RetrievedChunk]:
     """Passages to summarise a document from; empty when normal retrieval should answer."""
-    document = await _requested_document(session, project, question)
+    document = await _requested_document(session, project, question, tags)
     if document is None:
         return []
     chunks = (
