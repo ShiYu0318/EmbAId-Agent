@@ -1,6 +1,8 @@
 """Transactional single-file search for small local projects, using sqlite-vec and FTS5."""
 
 import asyncio
+import json
+from collections.abc import Collection
 from pathlib import Path
 
 import aiosqlite
@@ -138,22 +140,26 @@ class SqliteVecBackend:
         return [SearchHit(r[0], r[1], float(r[2]), i) for i, r in enumerate(rows, 1)]
 
     async def vector_search(
-        self, project_id: str, embedding: list[float], limit: int
+        self, project_id: str, embedding: list[float], limit: int, *, skip: Collection[str] = ()
     ) -> list[SearchHit]:
         if limit <= 0 or not embedding:
             return []
         return await self._search(
             "SELECT chunk_id,document_id,1-vec_distance_cosine(embedding,?) AS score"
-            " FROM vectors WHERE project_id=? AND length(embedding)=? ORDER BY score DESC LIMIT ?",
-            (_encode(embedding), project_id, len(embedding) * 4, limit),
+            " FROM vectors WHERE project_id=? AND length(embedding)=?"
+            " AND document_id NOT IN (SELECT value FROM json_each(?)) ORDER BY score DESC LIMIT ?",
+            (_encode(embedding), project_id, len(embedding) * 4, json.dumps([*skip]), limit),
         )
 
-    async def lexical_search(self, project_id: str, query: str, limit: int) -> list[SearchHit]:
+    async def lexical_search(
+        self, project_id: str, query: str, limit: int, *, skip: Collection[str] = ()
+    ) -> list[SearchHit]:
         expression = _match_expression(query)
         if not expression or limit <= 0:
             return []
         return await self._search(
             "SELECT chunk_id,document_id,-bm25(chunk_fts) AS score FROM chunk_fts"
-            " WHERE chunk_fts MATCH ? AND project_id=? ORDER BY score DESC LIMIT ?",
-            (expression, project_id, limit),
+            " WHERE chunk_fts MATCH ? AND project_id=?"
+            " AND document_id NOT IN (SELECT value FROM json_each(?)) ORDER BY score DESC LIMIT ?",
+            (expression, project_id, json.dumps([*skip]), limit),
         )

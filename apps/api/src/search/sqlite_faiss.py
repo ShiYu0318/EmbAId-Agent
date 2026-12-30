@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -139,7 +139,9 @@ class _VectorStore:
         if self._drop(keys):
             self._save()
 
-    def search(self, embedding: list[float], limit: int) -> list[tuple[str, str | None, float]]:
+    def search(
+        self, embedding: list[float], limit: int, skip: Collection[str] = ()
+    ) -> list[tuple[str, str | None, float]]:
         self._load()
         if self._index is None or self._index.ntotal == 0 or limit <= 0:
             return []
@@ -147,7 +149,14 @@ class _VectorStore:
             return []
         query = np.asarray([embedding], dtype="float32")
         faiss.normalize_L2(query)
-        scores, ids = self._index.search(query, min(limit, self._index.ntotal))
+        params = None
+        if skipped := [self._ids[key] for key, group in self._groups.items() if group in skip]:
+            batch = faiss.IDSelectorBatch(np.asarray(skipped, dtype="int64"))
+            # The stubs leave out the keyword arguments.
+            params = faiss.SearchParameters(  # type: ignore[call-arg]
+                sel=faiss.IDSelectorNot(batch)
+            )
+        scores, ids = self._index.search(query, min(limit, self._index.ntotal), params=params)
         hits: list[tuple[str, str | None, float]] = []
         for score, raw_id in zip(scores[0], ids[0], strict=True):
             if raw_id == -1:
@@ -263,18 +272,20 @@ class SqliteFaissBackend:
             await db.commit()
 
     async def vector_search(
-        self, project_id: str, embedding: list[float], limit: int
+        self, project_id: str, embedding: list[float], limit: int, *, skip: Collection[str] = ()
     ) -> list[SearchHit]:
         async with self._lock:
             matches = await asyncio.to_thread(
-                self._store(project_id, "chunks").search, embedding, limit
+                self._store(project_id, "chunks").search, embedding, limit, frozenset(skip)
             )
         return [
             SearchHit(chunk_id=chunk_id, document_id=document_id or "", score=score, rank=rank)
             for rank, (chunk_id, document_id, score) in enumerate(matches, start=1)
         ]
 
-    async def lexical_search(self, project_id: str, query: str, limit: int) -> list[SearchHit]:
+    async def lexical_search(
+        self, project_id: str, query: str, limit: int, *, skip: Collection[str] = ()
+    ) -> list[SearchHit]:
         expression = _match_expression(query)
         if not expression or limit <= 0:
             return []
@@ -284,8 +295,9 @@ class SqliteFaissBackend:
                 cursor = await db.execute(
                     "SELECT chunk_id, document_id, -bm25(chunk_fts) AS score FROM chunk_fts"
                     " WHERE chunk_fts MATCH ? AND project_id = ?"
+                    " AND document_id NOT IN (SELECT value FROM json_each(?))"
                     " ORDER BY score DESC LIMIT ?",
-                    (expression, project_id, limit),
+                    (expression, project_id, json.dumps([*skip]), limit),
                 )
             except aiosqlite.OperationalError:
                 return []

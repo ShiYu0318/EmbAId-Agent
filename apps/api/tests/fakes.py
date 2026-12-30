@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from typing import Any
 
 from langchain_core.embeddings import Embeddings
@@ -111,10 +111,16 @@ class FakeSearchBackend:
             key: value for key, value in self.chunks.items() if value.project_id != project_id
         }
 
-    def _scored(self, project_id: str, limit: int) -> list[SearchHit]:
+    def _scored(
+        self, project_id: str, limit: int, skip: Collection[str] = ()
+    ) -> list[SearchHit]:
         hits = []
         for rank, chunk in enumerate(
-            [c for c in self.chunks.values() if c.project_id == project_id][:limit]
+            [
+                c
+                for c in self.chunks.values()
+                if c.project_id == project_id and c.document_id not in skip
+            ][:limit]
         ):
             hits.append(
                 SearchHit(
@@ -127,15 +133,22 @@ class FakeSearchBackend:
         return hits
 
     async def vector_search(
-        self, project_id: str, embedding: Sequence[float], limit: int
+        self,
+        project_id: str,
+        embedding: Sequence[float],
+        limit: int,
+        *,
+        skip: Collection[str] = (),
     ) -> list[SearchHit]:
         if self.vector_results is not None:
             return self.vector_results
-        return self._scored(project_id, limit)
+        return self._scored(project_id, limit, skip)
 
-    async def lexical_search(self, project_id: str, query: str, limit: int) -> list[SearchHit]:
+    async def lexical_search(
+        self, project_id: str, query: str, limit: int, *, skip: Collection[str] = ()
+    ) -> list[SearchHit]:
         if self.lexical_for is not None:
             return self.lexical_for(query)
         if self.lexical_results is not None:
             return self.lexical_results
-        return self._scored(project_id, limit)
+        return self._scored(project_id, limit, skip)

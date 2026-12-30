@@ -11,6 +11,7 @@ import logging
 import uuid
 import zlib
 from collections import Counter
+from collections.abc import Collection
 from typing import Any
 
 from ..config import get_settings
@@ -101,14 +102,21 @@ class QdrantBackend:
                 )
         self._ready.add(name)
 
-    def _filter(self, project_id: str, document_id: str | None = None) -> Any:
+    def _filter(
+        self, project_id: str, document_id: str | None = None, skip: Collection[str] = ()
+    ) -> Any:
         models = self._models
         must = [models.FieldCondition(key="project_id", match=models.MatchValue(value=project_id))]
         if document_id is not None:
             must.append(
                 models.FieldCondition(key="document_id", match=models.MatchValue(value=document_id))
             )
-        return models.Filter(must=must)
+        must_not = (
+            [models.FieldCondition(key="document_id", match=models.MatchAny(any=[*skip]))]
+            if skip
+            else None
+        )
+        return models.Filter(must=must, must_not=must_not)
 
     async def _delete(self, collection: str, selector: Any) -> None:
         if await self._exists(collection):
@@ -152,7 +160,13 @@ class QdrantBackend:
             await self._delete(collection, self._filter(project_id))
 
     async def _query(
-        self, collection: str, query: Any, using: str, project_id: str, limit: int
+        self,
+        collection: str,
+        query: Any,
+        using: str,
+        project_id: str,
+        limit: int,
+        skip: Collection[str],
     ) -> list[Any]:
         if limit <= 0 or not await self._exists(collection):
             return []
@@ -161,7 +175,7 @@ class QdrantBackend:
                 collection,
                 query=query,
                 using=using,
-                query_filter=self._filter(project_id),
+                query_filter=self._filter(project_id, skip=skip),
                 limit=limit,
                 with_payload=True,
             )
@@ -183,16 +197,22 @@ class QdrantBackend:
         ]
 
     async def vector_search(
-        self, project_id: str, embedding: list[float], limit: int
+        self, project_id: str, embedding: list[float], limit: int, *, skip: Collection[str] = ()
     ) -> list[SearchHit]:
-        return self._hits(await self._query(self._chunks, embedding, _DENSE, project_id, limit))
+        return self._hits(
+            await self._query(self._chunks, embedding, _DENSE, project_id, limit, skip)
+        )
 
-    async def lexical_search(self, project_id: str, query: str, limit: int) -> list[SearchHit]:
+    async def lexical_search(
+        self, project_id: str, query: str, limit: int, *, skip: Collection[str] = ()
+    ) -> list[SearchHit]:
         indices, values = _query_terms(query)
         if not indices:
             return []
         sparse = self._models.SparseVector(indices=indices, values=values)
-        return self._hits(await self._query(self._chunks, sparse, _LEXICAL, project_id, limit))
+        return self._hits(
+            await self._query(self._chunks, sparse, _LEXICAL, project_id, limit, skip)
+        )
 
     async def aclose(self) -> None:
         await self._client.close()

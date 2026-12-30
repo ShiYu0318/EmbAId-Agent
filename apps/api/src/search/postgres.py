@@ -1,4 +1,5 @@
 import json
+from collections.abc import Collection
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -9,6 +10,11 @@ from .base import IndexedChunk, SearchHit
 
 _CHUNK_TABLE = "search_chunks"
 _CACHE_TABLE = "search_cache"
+_CANDIDATES = (
+    "WITH candidates AS MATERIALIZED (SELECT chunk_id, document_id, project_id, embedding"
+    f" FROM {_CHUNK_TABLE} WHERE project_id = :project_id"
+    " AND document_id <> ALL(CAST(:skip AS text[]))) "
+)
 
 
 def _vector_literal(embedding: list[float]) -> str:
@@ -138,22 +144,30 @@ class PostgresBackend:
                 )
 
     async def vector_search(
-        self, project_id: str, embedding: list[float], limit: int
+        self, project_id: str, embedding: list[float], limit: int, *, skip: Collection[str] = ()
     ) -> list[SearchHit]:
         if limit <= 0:
             return []
+        source = _CHUNK_TABLE
+        params: dict[str, object] = {}
+        if skip:
+            # The vector index looks at a fixed number of neighbours and filters afterwards, so
+            # skipped documents could use them up. Compare the rest of the project one by one.
+            source = "candidates"
+            params["skip"] = [*skip]
         async with self.engine.connect() as conn:
             result = await conn.execute(
                 text(
-                    "SELECT chunk_id, document_id,"
+                    (_CANDIDATES if skip else "") + "SELECT chunk_id, document_id,"
                     " 1 - (embedding <=> CAST(:embedding AS vector)) AS score"
-                    f" FROM {_CHUNK_TABLE} WHERE project_id = :project_id"
+                    f" FROM {source} WHERE project_id = :project_id"
                     " ORDER BY embedding <=> CAST(:embedding AS vector) LIMIT :limit"
                 ),
                 {
                     "embedding": _vector_literal(embedding),
                     "project_id": project_id,
                     "limit": limit,
+                    **params,
                 },
             )
             rows = result.all()
@@ -162,7 +176,9 @@ class PostgresBackend:
             for rank, row in enumerate(rows, start=1)
         ]
 
-    async def lexical_search(self, project_id: str, query: str, limit: int) -> list[SearchHit]:
+    async def lexical_search(
+        self, project_id: str, query: str, limit: int, *, skip: Collection[str] = ()
+    ) -> list[SearchHit]:
         expression = _tsquery(query)
         if not expression or limit <= 0:
             return []
@@ -172,9 +188,15 @@ class PostgresBackend:
                     "SELECT chunk_id, document_id, ts_rank(tokens_tsv, query) AS score"
                     f" FROM {_CHUNK_TABLE}, to_tsquery('simple', :expression) AS query"
                     " WHERE project_id = :project_id AND tokens_tsv @@ query"
+                    " AND document_id <> ALL(CAST(:skip AS text[]))"
                     " ORDER BY score DESC LIMIT :limit"
                 ),
-                {"expression": expression, "project_id": project_id, "limit": limit},
+                {
+                    "expression": expression,
+                    "project_id": project_id,
+                    "skip": [*skip],
+                    "limit": limit,
+                },
             )
             rows = result.all()
         return [
