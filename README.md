@@ -1321,7 +1321,7 @@ see [Error codes](#error-codes).
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| `POST` | `/v1/chat` | API key | Ask a question; SSE stream back |
+| `POST` | `/v1/chat` | API key | Ask a question; SSE stream back. `tags` (up to 10 names) answers only from documents carrying all of them; the caller chooses them, so they do not protect a document |
 | `GET` | `/v1/widget-config` | publishable key | Widget bootstrap configuration |
 | `POST` | `/v1/page-chat` | sandbox key | One-shot answer about submitted page text (legacy; the extension now uses guest mode) |
 | `POST` | `/v1/guest/device` | none | Issue an anonymous device token |

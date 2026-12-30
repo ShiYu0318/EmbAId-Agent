@@ -1193,7 +1193,7 @@ with EmbAId("pub_…", "proj_…") as client:
 
 | 方法 | 路徑 | 驗證 | 用途 |
 | --- | --- | --- | --- |
-| `POST` | `/v1/chat` | API 金鑰 | 提問；以 SSE 串流回傳 |
+| `POST` | `/v1/chat` | API 金鑰 | 提問；以 SSE 串流回傳。`tags`（最多 10 個名稱）只使用帶有全部標籤的文件來回答；標籤由提問方決定，所以不能用來保護文件 |
 | `GET` | `/v1/widget-config` | 可公開金鑰 | Widget 啟動設定 |
 | `POST` | `/v1/page-chat` | 沙盒金鑰 | 針對送來的頁面文字做一次性回答（舊版；擴充功能現在改用訪客模式） |
 | `POST` | `/v1/guest/device` | 無 | 核發匿名裝置權杖 |
