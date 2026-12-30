@@ -117,6 +117,33 @@ describe("permission gating", () => {
     ]);
   });
 
+  it("sends the tags of a question and no option that the API does not know", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => sseResponse([]));
+    const client = new EmbAId({ apiKey: "pub_abc", projectId: "proj_1", fetch: fetchMock as unknown as typeof fetch });
+
+    await client.chat.send({ message: "hi", tags: ["fees"], channel: "api", systemPrompt: "x", includeTrace: true });
+
+    expect(JSON.parse(String(fetchMock.mock.calls[0]![1]?.body))).toEqual({ message: "hi", tags: ["fees"] });
+  });
+
+  it("reads the trace of a message inside its envelope", async () => {
+    const body = {
+      message_id: "msg_1",
+      conversation_id: "conv_1",
+      confidence_score: 0.8,
+      created_at: "2026-12-30T00:00:00Z",
+      trace: { answered: true },
+      chunks: { c1: { document_title: "Fees", excerpt: "…" } },
+    };
+    const fetchMock = vi.fn(async () => jsonResponse(200, body));
+    const client = new EmbAId({ apiKey: "sk_abc", projectId: "proj_1", fetch: fetchMock });
+
+    const result = await client.chat.trace("msg_1");
+
+    expect(result.trace.answered).toBe(true);
+    expect(result.chunks.c1?.document_title).toBe("Fees");
+  });
+
   it("starts a quality run and reads it next to an earlier one", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(202, { id: "run_2" }));
     const client = new EmbAId({

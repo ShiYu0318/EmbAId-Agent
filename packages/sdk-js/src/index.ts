@@ -31,6 +31,7 @@ export type {
   ErrorEvent,
   UnknownEvent,
   RetrievalTrace,
+  MessageTrace,
   FeedbackReason,
   FeedbackValue,
   FeedbackResponse,
