@@ -33,6 +33,7 @@ with EmbAId(os.environ["EMBAID_KEY"], os.environ["EMBAID_PROJECT_ID"]) as client
 first = client.ask("What is the refund window?")
 print(first.answer, first.citations, first.answered)
 client.ask("And for digital goods?", conversation_id=first.conversation_id)
+client.ask("What does it cost?", tags=["fees"])  # only documents carrying all of these tags
 client.feedback(first.message_id, "down", reason="outdated")
 ```
 

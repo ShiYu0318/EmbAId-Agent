@@ -187,6 +187,8 @@ class Retriever:
             if row is None:
                 continue
             chunk, document = row
+            if document.id in self.skip:
+                continue
             stale = is_document_stale(document, cutoff)
             weight = trust_weight(chunk.trust_score, stale)
             chunks.append(

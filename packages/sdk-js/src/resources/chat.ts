@@ -9,6 +9,7 @@ import type {
   FeedbackReason,
   FeedbackResponse,
   FeedbackValue,
+  MessageTrace,
   RetrievalTrace,
 } from "../types/chat";
 import type { JsonObject } from "../types/common";
@@ -18,11 +19,8 @@ function toBody(options: ChatOptions): Record<string, unknown> {
     message: options.message,
     conversation_id: options.conversationId,
     visitor_id: options.visitorId,
-    channel: options.channel,
     locale: options.locale,
     tags: options.tags,
-    system_prompt: options.systemPrompt,
-    include_trace: options.includeTrace,
   };
 }
 
@@ -107,7 +105,7 @@ export class ChatResource {
     let quickReplies: string[] = [];
     let confidenceScore: number | null = null;
 
-    for await (const event of this.stream({ ...options, includeTrace: true })) {
+    for await (const event of this.stream(options)) {
       switch (event.type) {
         case "conversation":
           conversationId = event.conversationId;
@@ -168,7 +166,7 @@ export class ChatResource {
     );
   }
 
-  trace(messageId: string, options?: { signal?: AbortSignal }): Promise<RetrievalTrace> {
-    return this.http.get<RetrievalTrace>(`/v1/messages/${messageId}/trace`, undefined, options);
+  trace(messageId: string, options?: { signal?: AbortSignal }): Promise<MessageTrace> {
+    return this.http.get<MessageTrace>(`/v1/messages/${messageId}/trace`, undefined, options);
   }
 }

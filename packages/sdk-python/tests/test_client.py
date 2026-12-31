@@ -80,7 +80,11 @@ def sse(text):
 
 def test_ask_collects_the_answer(call):
     api = Api(sse(ANSWER + DONE))
-    result = call(api, lambda c: c.ask("退貨？", conversation_id="c0", locale="zh-TW"), "pub_x")
+    result = call(
+        api,
+        lambda c: c.ask("退貨？", conversation_id="c0", locale="zh-TW", tags=("fees",)),
+        "pub_x",
+    )
 
     assert result.answer == "三十天內\u2028可退貨 [1]。"
     assert (result.conversation_id, result.message_id) == ("c1", "m1")
@@ -94,6 +98,7 @@ def test_ask_collects_the_answer(call):
         "message": "退貨？",
         "conversation_id": "c0",
         "locale": "zh-TW",
+        "tags": ["fees"],
     }
 
 

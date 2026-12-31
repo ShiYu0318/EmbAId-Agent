@@ -1,4 +1,4 @@
-import type { JsonObject, RequestOptions } from "./common.js";
+import type { JsonObject, RequestOptions, Timestamp } from "./common.js";
 
 export interface Citation {
   chunk_id: string;
@@ -59,19 +59,34 @@ export interface RetrievalTrace {
   }>;
 }
 
+/** The stored trace of one message, with what each chunk id in it stands for. */
+export interface MessageTrace {
+  message_id: string;
+  conversation_id: string;
+  confidence_score: number | null;
+  created_at: Timestamp;
+  /** Empty for a message without retrieval. */
+  trace: Partial<RetrievalTrace>;
+  chunks: Record<string, { document_title: string; excerpt: string }>;
+}
+
 export interface ChatRequest {
   message: string;
   /** Continues an existing conversation. Omit to start a new one. */
   conversationId?: string;
   /** Stable identifier for the end user, used for analytics and rate limiting. */
   visitorId?: string;
+  /** @deprecated Has no effect: the API derives the channel from the key and the origin. */
   channel?: "widget" | "api" | "slack" | "email";
   locale?: string;
-  /** Restricts retrieval to documents carrying all of these tags. */
+  /**
+   * Answers only from documents carrying all of these tag names. Whoever sends the question chooses
+   * them, so they narrow an answer and do not protect a document.
+   */
   tags?: string[];
-  /** Overrides the project system prompt for this turn. */
+  /** @deprecated Has no effect: the system prompt is a project setting. */
   systemPrompt?: string;
-  /** Includes the `trace` event in the stream. Defaults to false. */
+  /** @deprecated Has no effect: the stream always includes the `trace` event. */
   includeTrace?: boolean;
 }
 

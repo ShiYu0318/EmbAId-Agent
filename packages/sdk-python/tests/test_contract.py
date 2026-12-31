@@ -70,7 +70,9 @@ CALLS = {
     "Webhooks.delete": lambda c: c.webhooks.delete("x1"),
     "feedback": lambda c: c.feedback("x1", "down", reason="outdated"),
     "trace": lambda c: c.trace("x1"),
-    "stream": lambda c: list(c.stream("Q?", conversation_id="c1", visitor_id="v1", locale="en")),
+    "stream": lambda c: list(
+        c.stream("Q?", conversation_id="c1", visitor_id="v1", locale="en", tags=["fees"])
+    ),
 }
 
 

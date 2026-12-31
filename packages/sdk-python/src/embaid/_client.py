@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import random
 import time
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Generator, Sequence
 from types import TracebackType
 from typing import Any
 
@@ -45,13 +45,18 @@ def _wait_before_retry(
 
 
 def _question(
-    message: str, conversation_id: str | None, visitor_id: str | None, locale: str | None
+    message: str,
+    conversation_id: str | None,
+    visitor_id: str | None,
+    locale: str | None,
+    tags: Sequence[str],
 ) -> dict[str, Any]:
     fields = {
         "message": message,
         "conversation_id": conversation_id,
         "visitor_id": visitor_id,
         "locale": locale,
+        "tags": [*tags] or None,
     }
     return {name: value for name, value in fields.items() if value is not None}
 
@@ -186,9 +191,13 @@ class EmbAId(_Base):
         conversation_id: str | None = None,
         visitor_id: str | None = None,
         locale: str | None = None,
+        tags: Sequence[str] = (),
     ) -> Generator[ChatEvent, None, None]:
-        """Ask a question and read the answer as it is written. Closing it stops the answer."""
-        body = _question(message, conversation_id, visitor_id, locale)
+        """Ask a question and read the answer as it is written. Closing it stops the answer.
+
+        With `tags`, only documents carrying all of them are used.
+        """
+        body = _question(message, conversation_id, visitor_id, locale, tags)
         response = self._open("POST", "/v1/chat", json=body)
         decoder = Decoder()
         try:
@@ -207,11 +216,16 @@ class EmbAId(_Base):
         conversation_id: str | None = None,
         visitor_id: str | None = None,
         locale: str | None = None,
+        tags: Sequence[str] = (),
     ) -> ChatResult:
-        """Ask a question and wait for the whole answer."""
+        """Ask a question and wait for the whole answer. Takes the same options as `stream`."""
         result = ChatResult()
         for event in self.stream(
-            message, conversation_id=conversation_id, visitor_id=visitor_id, locale=locale
+            message,
+            conversation_id=conversation_id,
+            visitor_id=visitor_id,
+            locale=locale,
+            tags=tags,
         ):
             result._add(event)
         return result._complete()
@@ -288,13 +302,15 @@ class AsyncEmbAId(_Base):
         conversation_id: str | None = None,
         visitor_id: str | None = None,
         locale: str | None = None,
+        tags: Sequence[str] = (),
     ) -> AsyncGenerator[ChatEvent, None]:
         """Ask a question and read the answer as it is written.
 
+        With `tags`, only documents carrying all of them are used.
         Leaving the loop early stops the answer once the generator is closed: wrap it in
         `contextlib.aclosing` to do that at once.
         """
-        body = _question(message, conversation_id, visitor_id, locale)
+        body = _question(message, conversation_id, visitor_id, locale, tags)
         response = await self._open("POST", "/v1/chat", json=body)
         decoder = Decoder()
         try:
@@ -315,11 +331,16 @@ class AsyncEmbAId(_Base):
         conversation_id: str | None = None,
         visitor_id: str | None = None,
         locale: str | None = None,
+        tags: Sequence[str] = (),
     ) -> ChatResult:
-        """Ask a question and wait for the whole answer."""
+        """Ask a question and wait for the whole answer. Takes the same options as `stream`."""
         result = ChatResult()
         async for event in self.stream(
-            message, conversation_id=conversation_id, visitor_id=visitor_id, locale=locale
+            message,
+            conversation_id=conversation_id,
+            visitor_id=visitor_id,
+            locale=locale,
+            tags=tags,
         ):
             result._add(event)
         return result._complete()

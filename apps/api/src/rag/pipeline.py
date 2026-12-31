@@ -1,6 +1,6 @@
 import asyncio
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
@@ -423,7 +423,10 @@ async def prepare(
     *,
     conversation_locale: str | None = None,
     record_gap: bool = True,
+    tags: Collection[str] = (),
 ) -> PreparedAnswer:
+    """Find the evidence for an answer, only in documents carrying all of `tags`."""
+
     async def stage(name: str, **detail: object) -> None:
         if on_stage is not None:
             await on_stage(name, detail)
@@ -454,15 +457,15 @@ async def prepare(
     await stage("understand")
 
     top_k = retrieval_params(project).top_k
-    summary = await overview_passages(session, project, question, top_k)
+    summary = await overview_passages(session, project, question, top_k, tags)
     if not summary and (
-        ask := await ask_which_document(session, project, question, resolved_locale)
+        ask := await ask_which_document(session, project, question, resolved_locale, tags)
     ):
         # The conversation may already have named the document.
         started = time.perf_counter()
         trace.rewritten_query = await rewrite_query(runtime.chat_model, question, history)
         trace.timings_ms["rewrite"] = elapsed_ms(started)
-        summary = await overview_passages(session, project, trace.rewritten_query, top_k)
+        summary = await overview_passages(session, project, trace.rewritten_query, top_k, tags)
         if not summary:
             return prepared(answer=ask, confidence=None)
     if summary:
@@ -481,7 +484,7 @@ async def prepare(
         runtime.search,
         runtime.embeddings,
         candidates=retrieval_params(project).candidates,
-        skip=await unusable_documents(session, project.id),
+        skip=await unusable_documents(session, project.id, tags),
     )
     searched: tuple[str, list[FusedHit]] | None = None
     if settings.query_routing_enabled:
