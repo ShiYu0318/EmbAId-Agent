@@ -158,6 +158,62 @@ export interface ContactRequestPage {
   offset: number;
 }
 
+export type QualityExpected = "answer" | "refuse";
+
+export interface QualityCase {
+  id: string;
+  project_id: string;
+  question: string;
+  expected: QualityExpected;
+  document_id: string | null;
+  document_title: string | null;
+  created_at: Timestamp;
+}
+
+export interface QualityRunSettings {
+  chat_model: string;
+  embedding_model: string;
+  confidence_threshold: number;
+  candidates: number;
+  top_k: number;
+  system_prompt: string;
+  documents: number;
+}
+
+export interface QualityRun {
+  id: string;
+  project_id: string;
+  status: "queued" | "running" | "done" | "failed";
+  error: string | null;
+  settings: Partial<QualityRunSettings>;
+  total: number;
+  passed: number;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface QualityResult {
+  case_id: string | null;
+  question: string;
+  expected: QualityExpected;
+  expected_title: string | null;
+  passed: boolean;
+  /** "refused", "answered", "wrong_source", "source_missing" or the code of a model failure. */
+  reason: string | null;
+  answer: string;
+  confidence: number | null;
+  sources: { document_id: string; title: string }[];
+  duration_ms: number | null;
+  change: "fixed" | "broken" | "same" | "new" | null;
+  previous_answer: string | null;
+  previous_reason: string | null;
+}
+
+export interface QualityRunDetail extends QualityRun {
+  compared_with: QualityRun | null;
+  results: QualityResult[];
+}
+
 export interface Analytics {
   project_id: string;
   range_days: number;

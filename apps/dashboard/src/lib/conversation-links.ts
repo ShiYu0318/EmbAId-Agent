@@ -10,3 +10,10 @@ export function conversationTraceHref(messageId: string, conversationId: string,
   if (query) params.set("q", query);
   return "/trace?" + params.toString();
 }
+
+/** The test set, with its form filled in from an answer: what was asked and what it cited first. */
+export function qualityHref(question: string, documentId?: string | null): string {
+  const params = new URLSearchParams({ question });
+  if (documentId) params.set("document", documentId);
+  return "/quality?" + params.toString();
+}

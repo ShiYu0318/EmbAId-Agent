@@ -90,6 +90,10 @@ export class EmbAId {
     return this.requireSecret("contactRequests", this.management.contactRequests);
   }
 
+  get quality() {
+    return this.requireSecret("quality", this.management.quality);
+  }
+
   get analytics() {
     return this.requireSecret("analytics", this.management.analytics);
   }

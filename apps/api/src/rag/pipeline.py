@@ -420,6 +420,7 @@ async def prepare(
     on_stage: StageCallback | None = None,
     *,
     conversation_locale: str | None = None,
+    record_gap: bool = True,
 ) -> PreparedAnswer:
     async def stage(name: str, **detail: object) -> None:
         if on_stage is not None:
@@ -580,7 +581,8 @@ async def prepare(
             trace.refusal_reason = "low_confidence"
             # A follow-up such as "那要準備哪些文件？" means nothing on the gaps page; the
             # rewritten query carries the topic it was about (the rewrite only runs on follow-ups).
-            gap = await flag_question(session, project, rewritten.strip() or question)
+            if record_gap:
+                gap = await flag_question(session, project, rewritten.strip() or question)
         return prepared(
             new_gap=gap if gap is not None and gap.occurrence_count == 1 else None,
             chunks=chunks,

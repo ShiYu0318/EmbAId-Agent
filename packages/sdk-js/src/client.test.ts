@@ -82,6 +82,24 @@ describe("permission gating", () => {
     expect(updated![1]?.method).toBe("PATCH");
     expect(JSON.parse(String(updated![1]?.body))).toEqual({ status: "handled" });
   });
+
+  it("starts a quality run and reads it next to an earlier one", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(202, { id: "run_2" }));
+    const client = new EmbAId({
+      apiKey: "sk_abc",
+      projectId: "proj_1",
+      baseUrl: "https://api.example.com",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    const run = await client.quality.start();
+    await client.quality.run(run.id, { compare_to: "run_1" });
+
+    const [started, read] = fetchMock.mock.calls;
+    expect(String(started![0])).toBe("https://api.example.com/v1/projects/proj_1/quality-runs");
+    expect(started![1]?.method).toBe("POST");
+    expect(String(read![0])).toBe("https://api.example.com/v1/quality-runs/run_2?compare_to=run_1");
+  });
 });
 
 describe("chat.send", () => {

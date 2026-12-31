@@ -25,6 +25,10 @@ import type {
   ProjectCreateBody,
   ProjectTemplate,
   ProjectUpdateBody,
+  QualityCase,
+  QualityExpected,
+  QualityRun,
+  QualityRunDetail,
   SignupBody,
   Source,
   SourceCreateBody,
@@ -180,6 +184,18 @@ export function createApi(client: ApiClient) {
       setStatus: (id: string, status: ContactStatus) =>
         client.patch<ContactRequest>(`/v1/contact-requests/${id}`, { status }),
       remove: (id: string) => client.delete<void>(`/v1/contact-requests/${id}`),
+    },
+
+    quality: {
+      cases: (projectId: string) => client.get<QualityCase[]>(`/v1/projects/${projectId}/quality-cases`),
+      addCase: (
+        projectId: string,
+        body: { question: string; expected: QualityExpected; document_id?: string | null },
+      ) => client.post<QualityCase>(`/v1/projects/${projectId}/quality-cases`, body),
+      removeCase: (id: string) => client.delete<void>(`/v1/quality-cases/${id}`),
+      runs: (projectId: string) => client.get<QualityRun[]>(`/v1/projects/${projectId}/quality-runs`),
+      start: (projectId: string) => client.post<QualityRun>(`/v1/projects/${projectId}/quality-runs`),
+      run: (id: string) => client.get<QualityRunDetail>(`/v1/quality-runs/${id}`),
     },
 
     analytics: {

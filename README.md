@@ -193,6 +193,7 @@ The dashboard is organized the way the work happens: set up, check the answers, 
 | **Retrieval trace** | For any answer: the rewritten query, hits from each backend with ranks and scores, fusion and trust weighting, rerank scores, the passages used (named by page title with an excerpt), confidence against the threshold, models and per-stage timings. |
 | **Contact requests** | Visitors who asked for a person after a declined answer: the question, how to reach them and the conversation. Mark each one handled, or delete it with its contact details. Turn the form on in the customization studio. |
 | **Knowledge gaps** | Unanswered questions ranked by how often they were asked. Draft an answer from the relevant passages, fill in anything marked *[To fill in]*, approve it, and it is indexed straight back into the knowledge base. See [the knowledge-gap loop](#the-knowledge-gap-loop). |
+| **Quality tests** | Up to 50 questions that must keep working, each with its expected outcome (answered or declined) and, if you like, the document it has to cite. Run them after changing the model, a setting or the content: what got worse comes first, with both answers and the settings that differ. |
 | **Analytics** | Conversations and messages, answered versus declined per day, the confidence distribution against your threshold, channels, satisfaction, token usage and stale documents, over 7, 30 or 90 days with period-over-period deltas and a data-table view for every chart. |
 | **Settings** | Per-project name, language, chat and embedding models, answer behaviour, retrieval tuning and webhooks; account profile, password, organization, theme and language; a danger zone that asks for the project name before deleting. |
 
@@ -1208,7 +1209,7 @@ await admin.sources.create({
 ```
 
 Project-scoped resources (`sources`, `documents`, `apiKeys`, `tags`, `knowledgeGaps`,
-`contactRequests`, `analytics`, `webhooks`) read the project from the constructor. Calling any of
+`contactRequests`, `quality`, `analytics`, `webhooks`) read the project from the constructor. Calling any of
 them with a non-secret key throws
 `EmbAIdPermissionError` before a request is sent, so a management call never leaks through a
 browser-safe key. Creating and deleting projects and creating keys need a signed-in account, so the
@@ -1318,6 +1319,10 @@ see [Error codes](#error-codes).
 | `DELETE` | `/v1/knowledge-gaps/{id}` | Dismiss |
 | `GET` | `/v1/projects/{id}/contact-requests` | Visitors who asked for a person, newest first; filter by `status` (`open`, `handled`), page with `limit` and `offset` |
 | `GET` `PATCH` `DELETE` | `/v1/contact-requests/{id}` | Read, mark `open` or `handled`, or delete with the contact details |
+| `GET` `POST` | `/v1/projects/{id}/quality-cases` | Test questions: `{ question, expected, document_id }`, with `expected` as `answer` or `refuse` |
+| `DELETE` | `/v1/quality-cases/{id}` | Remove a test question; earlier results stay |
+| `GET` `POST` | `/v1/projects/{id}/quality-runs` | The last 20 runs, or start one (`202`; `409` while one is running) |
+| `GET` | `/v1/quality-runs/{id}` | Results, compared with the last finished run before it or with `compare_to` |
 | `GET` | `/v1/webhook-events` | Subscribable event types |
 | `POST` `GET` | `/v1/projects/{id}/webhooks` | Register and list endpoints |
 | `PATCH` `DELETE` | `/v1/webhooks/{id}` | Update or remove |
@@ -1406,6 +1411,9 @@ erDiagram
     PROJECT ||--o{ CONVERSATION : serves
     PROJECT ||--o{ FLAGGED_QUESTION : "collects gaps"
     PROJECT ||--o{ CONTACT_REQUEST : receives
+    PROJECT ||--o{ QUALITY_CASE : "must keep answering"
+    PROJECT ||--o{ QUALITY_RUN : "asks them again"
+    QUALITY_RUN ||--o{ QUALITY_RESULT : records
     PROJECT ||--o{ WEBHOOK_ENDPOINT : notifies
 
     INGESTION_SOURCE ||--o{ DOCUMENT : produces
@@ -1553,6 +1561,21 @@ distribution against the threshold, channels, satisfaction, refusal rate, stale 
 usage, with period-over-period deltas.
 
 **Knowledge gaps.** See [the knowledge-gap loop](#the-knowledge-gap-loop).
+
+**Quality tests.** A run asks every saved question through the pipeline visitors use, without adding
+conversations or knowledge gaps, and checks two things that need no judgement: whether the question was
+answered or declined, and whether the expected document is among the sources shown. It does not judge
+the wording; read the two answers side by side for that. Each question costs the same model calls as a
+visitor's. Three model failures in a row stop the run. With a secret key it also works as a release check:
+
+```ts
+let run = await client.quality.start();
+while (run.status === "queued" || run.status === "running") {
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  run = await client.quality.run(run.id);
+}
+if (run.status === "failed" || run.passed < run.total) process.exit(1);
+```
 
 **Webhooks.** Deliveries are signed, tried up to three times and logged with response codes, and a
 test delivery can be sent from the dashboard. Every event carries `project_id`:
