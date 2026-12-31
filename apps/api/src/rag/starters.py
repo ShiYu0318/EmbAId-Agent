@@ -26,6 +26,7 @@ from .prompt import sanitize
 from .rerank import rerank
 from .text import message_text
 from .types import RetrievalTrace, RetrievedChunk
+from .validity import usable
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,7 @@ async def _passages(project_id: str, source_id: str | None) -> list[RetrievedChu
             .where(
                 Document.project_id == project_id,
                 Document.status == "ready",
-                Document.enabled.is_(True),
+                usable(),
                 DocumentChunk.ordinal == 0,
             )
             .order_by(sizes.c.chunks.desc(), Document.created_at, Document.id)

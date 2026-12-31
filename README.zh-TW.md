@@ -103,7 +103,7 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 | --- | --- |
 | **訪客**，在嵌入 EmbAId 的網站上 | 會顯示處理步驟、引用所用頁面、提供延伸問題，而且不知道時會承認的助理。裝了 Chrome 擴充功能，在任何公開網站上都能用同一個助理，不需要帳號。 |
 | **網站管理者** | 三步驟的快速設定、能看到每個段落的知識庫、即時預覽的客製化工作室、安裝驗證、對話紀錄、檢索軌跡、數據分析，以及把婉拒轉成新內容的知識缺口佇列。 |
-| **開發者** | 一套搭配 Server-Sent Events 的 HTTP API、有型別的 TypeScript SDK、有簽章的 Webhook、給本機 Agent 用的 MCP 伺服器、Widget 內建 WebMCP，而且檢索的每個階段都在可替換的介面後面。 |
+| **開發者** | 一套搭配 Server-Sent Events 的 HTTP API、有型別的 TypeScript 與 Python SDK、有簽章的 Webhook、給本機 Agent 用的 MCP 伺服器、Widget 內建 WebMCP，而且檢索的每個階段都在可替換的介面後面。 |
 | **研究者** | 有上限、全程留下軌跡的 RAG 管線，以及可重現的評估工具：BEIR 消融實驗、爬蟲比較、中英雙語校園測試集、HyDE、圖譜重排序與證據批判實驗。 |
 
 **這個 repo 包含什麼**
@@ -115,6 +115,7 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 | [Widget](apps/widget) | 嵌入網頁的助理：Shadow DOM、零執行期依賴、即時推理步驟、引用、延伸問題、回饋、WebMCP。 |
 | [Chrome 擴充功能](apps/extension) | 在任何網站上，根據目前頁面和同站最多 20 個爬取頁面提供訪客模式回答。 |
 | [SDK](packages/sdk-js) | `@embaid/sdk-js`，支援串流對話與管理操作的型別化用戶端。 |
+| [Python SDK](packages/sdk-python) | `embaid`，同樣功能的 Python 版，提供同步與 asyncio 兩種用戶端。 |
 | [MCP 伺服器](tools/embaid_mcp) | 讓受信任的本機 MCP host 檢視專案，並在使用者核准後新增筆記或啟動爬取。 |
 | [環境檢查、Bootstrap、安裝精靈與互動式 Launcher](tools/setup_cli) | Doctor 檢查 macOS Apple Silicon、Windows 10/11 x64 與受支援 Linux 部署環境。Bootstrap 與安裝精靈支援 macOS Apple Silicon、原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64，排除 WSL），以及原生 Windows 10/11 x64。Launcher 僅支援文件列出的 macOS Apple Silicon 本機設定。 |
 | [評估工具](tools) | 可重現的檢索、爬蟲、切塊、提示壓縮與回答品質實驗。 |
@@ -152,8 +153,11 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 - **串流、附引用的回答。** 文字逐字輸出，遇到標點會稍微停頓，讀起來節奏自然。Markdown 直接渲染，編號引用可開啟來源頁面。
 - **誠實婉拒。** 低於信心門檻時，Agent 會用訪客的語言說明文件沒有涵蓋這個問題，並替網站管理者記錄缺口。
   試圖推翻系統指示的要求同樣會被婉拒，但不會進入佇列，因此永遠不會變成待撰寫的內容。
+- **需要時有真人接手。** 管理者開啟聯絡表單後，問題被婉拒的訪客可以留下聯絡方式，旁邊會顯示管理者的隱私說明。預設關閉。
 - **開場與延伸問題。** 開場問題由爬取的內容、以專案的語言產生，每一題在提供前都先確認答得出來。回答後最多提供兩個延伸問題，引導下一步。
-- **狀態與回饋。** 在線、思考中、輸入中的狀態、已讀標示、每則回答都能按讚或倒讚，網路中斷時可以重試。
+- **對話由訪客掌控。** 回答到一半可以停止，已經出現的內容會留在畫面和對話紀錄裡。按一下就能開始新對話。
+  對話預設在關閉分頁時結束；管理者也可以選擇讓它跨分頁、跨造訪保留，直到最後一則訊息的一天後。
+- **狀態與回饋。** 在線、思考中、輸入中的狀態、已讀標示、每則回答都能按讚或倒讚（倒讚可以附上原因），網路中斷時可以重試。
 - **語言。** 回覆跟隨最新一個問題的語言（可辨識中文、英文、日文），否則沿用對話或專案的語言設定。
 
 **Chrome 擴充功能。** 在已經嵌入 EmbAId 的網站上，工具列圖示會顯示 ✓，點開就是該網站自己的助理。
@@ -169,14 +173,16 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 | **快速設定** | 三個步驟，依專案實際狀態自動打勾：*加入內容*（網址或檔案）、*試用並調整風格*（角色、顏色、一個測試問題）、*上線*（複製嵌入程式碼）。順序不限，三步都完成會播放一段小小的慶祝動畫。 |
 | **專案** | 每個專案一張卡片，顯示模型、對話數與婉拒率。範本（客服、銷售、技術文件、內部知識）會預先填好提示詞、招呼語和開場問題。 |
 | **總覽** | 依缺口、待審草稿、婉拒率、過期文件與金鑰安全計算出建議的下一步；KPI 附迷你趨勢圖。 |
-| **知識庫** | 來源以資料夾呈現，裡面是爬到的頁面。每份文件顯示狀態、類型、段落數與估計的 token 數；點開可看擷取出的文字和段落。可以啟用或停用文件的檢索、加標籤、重新命名、重新索引來源，刪除前會先確認。 |
-| **客製化工作室** | 名稱、頭像、招呼語、角色、配色、啟動按鈕、版面和開場問題，以真正的 Widget 即時預覽。根據你網站產生的開場問題，一鍵就能採用。 |
+| **知識庫** | 來源以資料夾呈現，裡面是爬到的頁面。每份文件顯示狀態、類型、段落數與估計的 token 數；點開可看擷取出的文字和段落。可以啟用或停用文件的檢索、設定有效期間、加標籤、重新命名、重新索引來源，刪除前會先確認。 |
+| **客製化工作室** | 名稱、頭像、招呼語、角色、配色、啟動按鈕、版面、開場問題、對話保留方式和聯絡表單，以真正的 Widget 即時預覽。根據你網站產生的開場問題，一鍵就能採用。 |
 | **嵌入** | 可公開金鑰、允許使用各金鑰的網站、嵌入程式碼，以及安裝驗證：第一個來自真實網站的對話出現時就會變綠。 |
-| **對話** | 每段對話的頻道（Widget、後台、API）、回答、信心分數與回饋；可匯出 CSV。 |
+| **對話** | 每段對話的頻道（Widget、後台、API）、回答、信心分數與回饋；可匯出 CSV，也可以刪除一段，或某位訪客的全部對話。 |
 | **檢索軌跡** | 任何一則回答的改寫後查詢、各後端的命中結果與排名分數、融合與可信度加權、重排序分數、實際使用的段落（以頁面標題加摘錄標示）、信心分數與門檻的比較、使用的模型，以及各階段耗時。 |
+| **聯絡請求** | 問題被婉拒後希望由真人回覆的訪客：原本的問題、聯絡方式和對話。可以標為已處理，或連同聯絡方式一起刪除。表單在客製化工作室開啟。 |
 | **知識缺口** | 依被問次數排序的未回答問題。根據相關段落起草答案，補上標示 *[待補]* 的地方，核准後直接索引回知識庫。詳見[知識缺口循環](#知識缺口循環)。 |
+| **品質測試** | 最多 50 個必須持續答對的問題，各自設定預期結果（回答或婉拒），也可以指定必須引用的文件。更換模型、設定或內容後執行一次：變差的排在最前面，並列出前後兩次的回答和不同的設定。 |
 | **數據分析** | 對話與訊息數、每日回答與婉拒、相對門檻的信心分布、頻道、滿意度、token 用量與過期文件，可看 7、30 或 90 天並附期間比較，每張圖表都有資料表檢視。 |
-| **設定** | 每個專案的名稱、語言、對話與嵌入模型、回答行為、檢索調校和 Webhook；帳號資料、密碼、組織、主題與語言；刪除專案前需要輸入專案名稱的危險區域。 |
+| **設定** | 每個專案的名稱、語言、對話與嵌入模型、回答行為、檢索調校、對話保留天數、每月 token 上限和 Webhook；帳號資料、密碼、組織、主題與語言；刪除專案前需要輸入專案名稱的危險區域。 |
 
 整個後台都有：⌘K 指令面板可搜尋頁面、動作和專案（中英文關鍵字都行）、淺色與深色主題、可收合側邊欄，
 而且每個控制項都有給螢幕閱讀器的名稱。
@@ -203,7 +209,7 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 | **推理過程看得到** | 伺服器執行的各個階段會在第一個字之前就串流給訪客，管理者在軌跡裡看到的也是同樣的階段。 |
 | **你的資料，你的基礎設施** | 文件、向量和對話都存在你自己運行的儲存裡。除了呼叫你選的模型供應商之外，沒有任何東西離開你的部署，而那個供應商也可以是本機的 Ollama。 |
 | **什麼都能換** | 搜尋後端、對話模型、嵌入模型和重排序器都在精簡的介面後面。從 SQLite+FAISS 換到 Postgres+pgvector 或 Qdrant，只要改一個設定。 |
-| **內容不是一律平等** | 段落帶有可信度分數，文件帶有驗證日期。過期和低可信度的段落在檢索時會被降權。 |
+| **內容不是一律平等** | 段落帶有可信度分數，文件帶有驗證日期。過期和低可信度的段落在檢索時會被降權，不在有效期間內的文件則完全不使用。 |
 | **從頭到尾都能客製** | 名稱、頭像、招呼語、角色、配色、開場問題、系統提示詞、模型和門檻都以專案為單位，修改不必重新部署。 |
 | **一開始就是多租戶** | 組織、專案、有範圍的金鑰、每把金鑰的來源白名單和速率限制，都是核心資料模型的一部分。 |
 | **Widget 是客人** | Shadow DOM、零執行期依賴：它不會把樣式漏進宿主頁面，也不會被宿主樣式影響。 |
@@ -275,6 +281,7 @@ flowchart TB
 | **Widget**（`apps/widget`） | 嵌入網頁的助理。啟動時用可公開金鑰向 API 讀取設定，所以改外觀不必重新部署。 |
 | **Chrome 擴充功能**（`apps/extension`） | 開啟網站自己的 EmbAId 助理；在其他網站則以訪客模式開啟 Widget。 |
 | **SDK**（`packages/sdk-js`） | 對話與管理介面的型別化用戶端。 |
+| **Python SDK**（`packages/sdk-python`） | 以 Python 使用同樣的介面；測試會把每個呼叫與 API 自己的 schema 比對。 |
 | **MCP 伺服器**（`tools/embaid_mcp`） | stdio 橋接器，把專案工具提供給本機的 MCP host。 |
 | **官網**（`apps/landing`） | 靜態行銷網站，以真正的 Widget 當現場示範。 |
 
@@ -569,7 +576,9 @@ flowchart LR
 2. **起草。** 對話模型用專案的語言起草答案，只使用重排序器認為和問題相關的段落。沒有相關段落時，草稿是一份留空的範本而不是瞎猜，
    也不會呼叫模型。段落沒寫到的事實會標成「【待補充】」（英文為 *[To fill in]*）。
 3. **核准。** 還有任何空格時無法核准，已經解決的缺口也不能再起草或發布。核准的答案會變成一份文件並立即索引，下一位訪客就能得到附引用的回答。
-4. **略過**不該回答的缺口，它會離開佇列。
+4. **重新檢查。** 內容有變動時，被問最多次的未解決問題（`GAP_RECHECK_LIMIT`，預設 20 題）會再走一次檢索和證據判斷，不需要訪客重問。
+   現在答得出來的會加上標示，由你決定是否算解決。
+5. **略過**不該回答的缺口，它會離開佇列。
 
 ---
 
@@ -934,6 +943,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `OCR_PROVIDER`、`OCR_MODEL` | 專案的對話模型 | 模型必須能讀圖；掃描頁會送到該供應商。設為 `OCR_PROVIDER=local` 會改在 API 主機上用 RapidOCR 辨識，需要 `ocr-local` extra。 |
 | `OCR_MAX_PAGES` | 50 | 超過頁數的掃描文件直接失敗，避免費用失控。 |
 | `DOCUMENT_STALENESS_DAYS` | 180 | 文件超過這個天數就降權。 |
+| `GAP_RECHECK_LIMIT` | 20 | 內容變動後重問幾個未解決的知識缺口。每題的成本等於婉拒一次提問；0 表示關閉。 |
 
 ### 訪客模式設定
 
@@ -1086,9 +1096,26 @@ await admin.sources.create({
 });
 ```
 
-專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`analytics`、`webhooks`）從建構子讀取專案。
+專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`contactRequests`、`quality`、`usage`、`visitors`、`analytics`、`webhooks`）從建構子讀取專案。
 用非私密金鑰呼叫任何一個，都會在送出請求前丟出 `EmbAIdPermissionError`，所以管理操作永遠不會經由可在瀏覽器使用的金鑰外洩。
+建立或刪除專案和建立金鑰需要登入的帳號，因此 API 對這些呼叫會回應 `403`。
 SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
+
+### 從 Python 使用
+
+[Python 用戶端](packages/sdk-python/README.md)需要 Python 3.10 以上。目前還沒有發布到 PyPI，請在 clone 下來的
+專案裡用 `pip install ./packages/sdk-python` 安裝：
+
+```python
+from embaid import EmbAId
+
+with EmbAId("pub_…", "proj_…") as client:
+    result = client.ask("退貨期限是多久？")
+    print(result.answer, [c["title"] for c in result.citations])
+```
+
+`client.stream()` 會在事件抵達時逐一產生，`AsyncEmbAId` 是同一個用戶端的 asyncio 版；使用私密金鑰時，
+兩者都能管理專案，包括上傳檔案。
 
 ---
 
@@ -1099,7 +1126,7 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 
 | 工具 | 權限 | 做什麼 |
 | --- | --- | --- |
-| `list_documents` | 讀取 | 文件的狀態、段落數、啟用與過期標記；支援分頁和 `stale_only`。 |
+| `list_documents` | 讀取 | 文件的狀態、段落數、啟用、過期與有效期間標記；支援分頁和 `stale_only`。 |
 | `list_tags` | 讀取 | 專案的標籤。 |
 | `crawl_status` | 讀取 | 最近的爬取，含狀態、階段、頁數與索引數。 |
 | `start_crawl` | 寫入，需開啟 | 對 `EMBAID_CRAWL_HOSTS` 所列主機的公開 HTTPS 網址做一次有上限的爬取（1–25 頁）。 |
@@ -1156,7 +1183,7 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `POST` | `/v1/projects/{id}/reindex` | 重新處理所有來源 |
 | `POST` | `/v1/projects/{id}/documents/upload` | 上傳檔案 |
 | `GET` | `/v1/projects/{id}/documents` | 列出文件，可篩選 |
-| `GET` `PATCH` `DELETE` | `/v1/documents/{doc_id}` | 含段落的詳細資料；重新命名、啟用或停用；刪除 |
+| `GET` `PATCH` `DELETE` | `/v1/documents/{doc_id}` | 含段落的詳細資料；重新命名、啟用或停用、設定 `valid_from` 與 `valid_until`；刪除 |
 | `POST` | `/v1/documents/{doc_id}/verify` | 標為已驗證，清除過期狀態 |
 | `PUT` | `/v1/documents/{doc_id}/tags` | 指定標籤 |
 | `POST` `GET` | `/v1/projects/{id}/tags` | 建立與列出標籤 |
@@ -1172,21 +1199,32 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `POST` | `/v1/guest/device` | 無 | 核發匿名裝置權杖 |
 | `PUT` `DELETE` | `/v1/guest/pages` | 裝置權杖 | 把爬到的頁面加入私有網站索引，或清除 |
 | `POST` | `/v1/guest/chat` | 裝置權杖 | 針對目前頁面與網站提問；以 SSE 串流回傳 |
-| `GET` | `/v1/conversations` | JWT | 瀏覽對話；可依 `channel`（`widget`、`dashboard`、`api`）篩選 |
-| `GET` `DELETE` | `/v1/conversations/{id}` | JWT | 讀取或刪除一段對話 |
-| `GET` | `/v1/conversations/export` | JWT | 匯出 CSV |
-| `POST` | `/v1/messages/{id}/feedback` | API 金鑰 | 讚或倒讚 |
-| `GET` | `/v1/messages/{id}/trace` | JWT | 檢索軌跡，使用的段落以頁面名稱標示 |
+| `GET` | `/v1/conversations` | JWT, `sk_` | 瀏覽對話；可依 `channel`（`widget`、`dashboard`、`api`）篩選 |
+| `GET` `DELETE` | `/v1/conversations/{id}` | JWT, `sk_` | 讀取或刪除一段對話 |
+| `DELETE` | `/v1/projects/{id}/visitors/{visitor_id}` | JWT, `sk_` | 刪除以這個 `visitor_id` 開始的所有對話，並回傳數量 |
+| `GET` | `/v1/conversations/export` | JWT, `sk_` | 匯出 CSV |
+| `POST` | `/v1/messages/{id}/feedback` | API 金鑰 | 讚或倒讚：`{ value, reason }`。`reason` 可省略，只能搭配 `down`：`incorrect`、`incomplete`、`outdated` 或 `irrelevant` |
+| `POST` | `/v1/messages/{id}/contact-request` | API 金鑰 | 問題被婉拒後請真人回覆：`{ contact, note }`。表單關閉時回 403，問題已有回答時回 409；再送一次會更正前一次的內容 |
+| `GET` | `/v1/messages/{id}/trace` | JWT, `sk_` | 檢索軌跡，使用的段落以頁面名稱標示 |
 
 ### 洞察、整合與系統
 
 | 方法 | 路徑 | 用途 |
 | --- | --- | --- |
 | `GET` | `/v1/projects/{id}/analytics` | 訊息量、每日回答與婉拒、信心分布、頻道、滿意度、token，以及用來算增減的前一期資料 |
+| `GET` | `/v1/projects/{id}/usage` | 本月（UTC）回答用掉的 token、上限，以及何時重新計算 |
 | `GET` | `/v1/projects/{id}/knowledge-gaps` | 依頻率排序的未回答問題 |
 | `POST` | `/v1/knowledge-gaps/{id}/draft-answer` | 根據相關段落起草，段落沒寫到的部分留空 |
 | `POST` | `/v1/knowledge-gaps/{id}/approve` | 把答案發布進知識庫（還有空格或已經解決時會拒絕） |
+| `POST` | `/v1/projects/{id}/knowledge-gaps/recheck` | 立刻重問還沒解決的問題（`202`） |
+| `POST` | `/v1/knowledge-gaps/{id}/resolve` | 標為已解決，不發布文件 |
 | `DELETE` | `/v1/knowledge-gaps/{id}` | 略過 |
+| `GET` | `/v1/projects/{id}/contact-requests` | 希望由真人回覆的訪客，新的在前；可依 `status`（`open`、`handled`）篩選，以 `limit` 和 `offset` 分頁 |
+| `GET` `PATCH` `DELETE` | `/v1/contact-requests/{id}` | 讀取、標為 `open` 或 `handled`，或連同聯絡方式一起刪除 |
+| `GET` `POST` | `/v1/projects/{id}/quality-cases` | 測試問題：`{ question, expected, document_id }`，`expected` 為 `answer` 或 `refuse` |
+| `DELETE` | `/v1/quality-cases/{id}` | 移除一個測試問題；先前的結果會保留 |
+| `GET` `POST` | `/v1/projects/{id}/quality-runs` | 最近 20 次執行，或開始一次新的執行（`202`；已有執行中的測試時回 `409`） |
+| `GET` | `/v1/quality-runs/{id}` | 結果，和前一次完成的執行比較，或以 `compare_to` 指定 |
 | `GET` | `/v1/webhook-events` | 可訂閱的事件類型 |
 | `POST` `GET` | `/v1/projects/{id}/webhooks` | 註冊與列出端點 |
 | `PATCH` `DELETE` | `/v1/webhooks/{id}` | 更新或移除 |
@@ -1234,10 +1272,12 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `not_found` | 404 | 你的租戶裡沒有這個資源 |
 | `conflict` | 409 | 資源狀態已改變，例如缺口已經解決 |
 | `rate_limited` | 429 | 達到依金鑰、依位址或訪客的限制；見 `Retry-After` |
+| `usage_limit_reached` | 403 | 專案本月的 token 已用完；新問題要等到下個月，或等上限調高 |
 | `payload_too_large` | 413 | 上傳檔案或頁面文字太大 |
 | `unsupported_document_format`、`unsupported_image` | 415 | 不接受這種檔案類型 |
 | `empty_file` | 400 | 上傳的檔案沒有內容 |
 | `unsafe_url` | 400 | 爬取網址指向這台機器或私有網路 |
+| `invalid_period` | 422 | 文件的 `valid_until` 沒有晚於 `valid_from` |
 | `invalid_webhook_url` | 400 | Webhook 網址不是公開的 http(s) 位址，或正式環境下不是 https |
 | `wrong_password` | 400 | 變更密碼時輸入的目前密碼錯誤 |
 | `guest_disabled` | 503 | 這台伺服器關閉了訪客模式 |
@@ -1270,12 +1310,18 @@ erDiagram
     PROJECT ||--o{ TAG : defines
     PROJECT ||--o{ CONVERSATION : serves
     PROJECT ||--o{ FLAGGED_QUESTION : "collects gaps"
+    PROJECT ||--o{ CONTACT_REQUEST : receives
+    PROJECT ||--o{ QUALITY_CASE : "must keep answering"
+    PROJECT ||--o{ QUALITY_RUN : "asks them again"
+    QUALITY_RUN ||--o{ QUALITY_RESULT : records
     PROJECT ||--o{ WEBHOOK_ENDPOINT : notifies
+    PROJECT ||--o{ TOKEN_USAGE : "counts per month"
 
     INGESTION_SOURCE ||--o{ DOCUMENT : produces
     DOCUMENT ||--o{ DOCUMENT_CHUNK : "split into"
     DOCUMENT }o--o{ TAG : "labelled by"
     CONVERSATION ||--o{ MESSAGE : records
+    MESSAGE ||--o| CONTACT_REQUEST : "declined, then passed on"
     WEBHOOK_ENDPOINT ||--o{ WEBHOOK_DELIVERY : logs
 
     PROJECT {
@@ -1286,6 +1332,8 @@ erDiagram
         string chat_model
         float confidence_threshold
         int staleness_days
+        int conversation_retention_days
+        int monthly_token_limit
         string system_prompt
         json widget_config
     }
@@ -1306,6 +1354,8 @@ erDiagram
         bool enabled
         string content_hash
         datetime last_verified_at
+        datetime valid_from
+        datetime valid_until
     }
     DOCUMENT_CHUNK {
         string id PK
@@ -1322,6 +1372,7 @@ erDiagram
         float confidence_score
         json retrieval_trace
         string feedback
+        string feedback_reason
     }
     FLAGGED_QUESTION {
         string id PK
@@ -1329,6 +1380,13 @@ erDiagram
         string normalized_text
         int occurrence_count
         text draft_answer
+        string status
+    }
+    CONTACT_REQUEST {
+        string id PK
+        text question_text
+        string contact
+        text note
         string status
     }
 ```
@@ -1345,7 +1403,7 @@ erDiagram
 | 憑證 | 前綴 | 該放在哪 | 能做什麼 |
 | --- | --- | --- | --- |
 | **可公開金鑰** | `pub_` | 瀏覽器、公開 HTML | 一個專案的對話端點，限定在來源白名單內 |
-| **私密金鑰** | `sk_` | 只能放在你的後端 | 完整管理權限 |
+| **私密金鑰** | `sk_` | 只能放在你的後端 | 管理所屬專案的內容、設定、對話和 webhook；不能建立或刪除專案，也不能建立或修改金鑰 |
 | **沙盒金鑰** | `sbx_` | 測試 | 和可公開金鑰相同，但對話會標為測試，永遠不算正式安裝 |
 | **訪客裝置權杖** | — | Chrome 擴充功能 | 只能用訪客端點；不能存取任何專案 |
 
@@ -1373,6 +1431,9 @@ erDiagram
 - `/health` 不透露任何資訊；設定細節需要登入。
 - Webhook 內容以 HMAC-SHA256 簽章。
 - 上傳上限 25 MB，以有上限的區塊讀取並在解析前驗證；檔名縮減成單一安全的路徑片段。頭像圖片會驗證，含 script 的 SVG 會被拒絕。
+- 對話可以逐一刪除、依訪客刪除，或在最後一則訊息超過專案的保留天數後自動刪除（預設關閉，每小時檢查一次）。
+  訊息、聯絡請求，以及引用該對話的 Webhook 推送紀錄會一併刪除。答不出來的問題文字仍會留在知識缺口佇列；
+  你自己的系統透過 Webhook 收到的副本則由你處理。
 - CSV 匯出會中和試算表可能當成公式執行的儲存格。
 - Widget 設定會驗證：http(s) 頭像網址、十六進位色碼、純粹的 `scheme://host[:port]` 來源。
 - 後台在破壞性操作前會先詢問：刪除文件或來源要確認，刪除專案要輸入專案名稱。
@@ -1385,14 +1446,40 @@ erDiagram
 **檢索軌跡。** 每則回答都會儲存改寫後的查詢、各後端的命中與排名分數、融合與可信度加權後的分數、重排序分數、每一輪檢索、
 使用的段落（以頁面標題加摘錄標示）、信心分數與門檻的比較、使用的模型，以及各階段耗時（改寫、嵌入、搜尋、融合、重排序、載入、生成）。
 
-**用量。** 每則訊息記錄所有模型呼叫的 token（路由、改寫、重新表述和回答）、回答用的模型和耗時。
+**用量。** 每則訊息記錄所有模型呼叫的 token（路由、改寫、重新表述和回答）、回答用的模型和耗時。每個專案每個月另外累計所有回答的 token，可以設定每月上限。
+上限在回答開始前檢查，所以進行中的回答會完成，當月用量可能略微超過。索引、情境句、草稿、延伸問題和品質測試不計入。
 
 **數據分析。** 對話與訊息量、每日回答與婉拒、相對門檻的信心分布、頻道、滿意度、婉拒率、過期文件和 token 用量，附期間比較。
 
 **知識缺口。** 見[知識缺口循環](#知識缺口循環)。
 
-**Webhook。** 可訂閱 `document.indexed`、`source.failed`、`conversation.started` 和 `knowledge_gap.created`。
-推送有簽章、失敗時以退避方式重試，並記錄回應狀態碼；也可以從後台送一次測試推送。
+**品質測試。** 執行時會把每個存下的問題送進訪客使用的同一套流程，但不會新增對話或知識缺口，並檢查兩件不需要主觀判斷的事：
+問題是被回答還是被婉拒，以及預期的文件有沒有出現在顯示的來源裡。它不評斷文字好壞，請自行對照前後兩次的回答。
+每個問題的模型呼叫量和訪客提問相同。連續三次模型失敗會中止執行。搭配私密金鑰也可以當成發布前的檢查：
+
+```ts
+let run = await client.quality.start();
+while (run.status === "queued" || run.status === "running") {
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  run = await client.quality.run(run.id);
+}
+if (run.status === "failed" || run.passed < run.total) process.exit(1);
+```
+
+**Webhook。** 推送有簽章，最多嘗試三次，並記錄回應狀態碼；也可以從後台送一次測試推送。每個事件都帶有 `project_id`：
+
+| 事件 | 何時送出 | 其他欄位 |
+| --- | --- | --- |
+| `document.indexed` | 新增或有變動的文件完成索引；重讀沒有變動的內容不會送出 | `document_id`、`source_id`、`title`、`url`、`chunks` |
+| `source.failed` | 爬取、Sitemap 或連接器執行失敗，或 worker 中途停止 | `source_id`、`type`、`url`、`error` |
+| `conversation.started` | 訪客送出第一則訊息，測試也算（`is_sandbox`，或 `dashboard` 管道） | `conversation_id`、`channel`、`is_sandbox`、`locale` |
+| `knowledge_gap.created` | 問題第一次被婉拒；再問一次只會增加次數 | `knowledge_gap_id`、`question`、`conversation_id` |
+| `contact_request.created` | 訪客希望由真人回覆。推送紀錄會保留，所以不含聯絡方式；請用 `GET /v1/contact-requests/{id}` 讀取 | `contact_request_id`、`question`、`conversation_id` |
+| `usage.limit_reached` | 回答用完了專案本月的 token。每次超過上限時送出一次 | `month`、`monthly_token_limit` |
+
+請求內容就是上述欄位的 JSON。事件名稱在 `X-Embaid-Event`，用來辨認重試的推送編號在 `X-Embaid-Delivery`，
+`X-Embaid-Signature` 是以端點密鑰對原始內容計算的 HMAC-SHA256（十六進位）。請在 15 秒內回應 2xx。
+沒有使用佇列時，API 停止當下還在等候的推送不會送出。
 
 **日誌與錯誤。** 模型失敗會記錄原因代碼、供應商、模型和耗時。設定 `SENTRY_DSN` 即可回報例外。
 
@@ -1480,7 +1567,8 @@ EmbAId-Agent/
 │   ├── extension/               Chrome 擴充功能（訪客模式）
 │   └── landing/                 附即時 Widget 的靜態官網
 ├── packages/
-│   └── sdk-js/                  @embaid/sdk-js
+│   ├── sdk-js/                  @embaid/sdk-js
+│   └── sdk-python/              embaid，Python 用戶端
 ├── tools/
 │   ├── setup_cli/               環境診斷工具、安裝精靈與互動式 Launcher
 │   ├── embaid_mcp/              給本機 Agent 的 MCP 伺服器

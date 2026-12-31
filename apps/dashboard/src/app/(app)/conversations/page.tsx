@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 
 import { IconChat, IconDownload } from "@/components/icons";
@@ -10,7 +10,7 @@ import { SplitPane } from "@/components/split-pane";
 import { Badge, Button, Card, CardBody, InlineNotice, Input, LoadingBlock, StateBlock } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { channelLabel } from "@/lib/channels";
-import { conversationHref, conversationTraceHref } from "@/lib/conversation-links";
+import { conversationHref, conversationTraceHref, qualityHref } from "@/lib/conversation-links";
 import { formatDateTime, formatNumber, formatRelative, pageLabel } from "@/lib/format";
 import type { ConversationMessage } from "@/lib/api/types";
 import { errorMessage, useAsyncData, useDebounced } from "@/lib/hooks";
@@ -37,7 +37,13 @@ function downloadCsv(csv: string, projectId: string) {
   }
 }
 
-function List({ projectId, initialQuery, selectedId }: { projectId: string; initialQuery: string; selectedId: string | null }) {
+function List({ projectId, initialQuery, selectedId, version }: {
+  projectId: string;
+  initialQuery: string;
+  selectedId: string | null;
+  /** Changes when a conversation was deleted. */
+  version: number;
+}) {
   const { t, locale } = useI18n();
   const { api } = useAuth();
   const [query, setQuery] = useState(initialQuery);
@@ -45,7 +51,7 @@ function List({ projectId, initialQuery, selectedId }: { projectId: string; init
   const filters = { project_id: projectId, q: debounced || undefined };
   const { data, loading, error } = useAsyncData(
     (signal) => api.conversations.list(filters, signal),
-    [projectId, debounced],
+    [projectId, debounced, version],
   );
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -171,9 +177,21 @@ function Sources({ citations }: { citations: ConversationMessage["citations"] })
   );
 }
 
-function Detail({ id, projectId, query }: { id: string; projectId: string; query: string }) {
+function firstDocument(citations: ConversationMessage["citations"]): string | null {
+  const items = "items" in citations ? citations.items : [];
+  return items[0]?.document_id ?? null;
+}
+
+function Detail({ id, projectId, query, onDeleted }: {
+  id: string;
+  projectId: string;
+  query: string;
+  onDeleted: () => void;
+}) {
   const { t, locale } = useI18n();
   const { api } = useAuth();
+  const [deleting, setDeleting] = useState<"one" | "visitor" | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const { data, loading, error } = useAsyncData(
     (signal) => api.conversations.get(id, signal),
     [id],
@@ -184,6 +202,20 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
   if (!data || data.project_id !== projectId) {
     return <StateBlock tone="error" title={t("conversations.notAvailable")} />;
   }
+
+  async function remove(kind: "one" | "visitor", question: string, action: () => Promise<unknown>) {
+    if (!window.confirm(question)) return;
+    setDeleting(kind);
+    setDeleteError(null);
+    try {
+      await action();
+      onDeleted();
+    } catch (err) {
+      setDeleteError(errorMessage(t, err));
+      setDeleting(null);
+    }
+  }
+  const visitorId = data.visitor_id;
 
   const totalTokens = data.messages.reduce(
     (sum, message) => sum + message.prompt_tokens + message.completion_tokens,
@@ -199,11 +231,36 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
             {t("conversations.totalTokens", { count: formatNumber(totalTokens, locale) })}
           </p>
         )}
+        <div className={styles.manage}>
+          <Button
+            size="sm"
+            loading={deleting === "one"}
+            disabled={deleting !== null}
+            onClick={() => void remove("one", t("conversations.deleteConfirm"), () => api.conversations.remove(data.id))}
+          >
+            {t("conversations.deleteConversation")}
+          </Button>
+          {visitorId && (
+            <Button
+              size="sm"
+              loading={deleting === "visitor"}
+              disabled={deleting !== null}
+              onClick={() => void remove(
+                "visitor",
+                t("conversations.deleteVisitorConfirm", { visitor: visitorId }),
+                () => api.conversations.removeVisitor(projectId, visitorId),
+              )}
+            >
+              {t("conversations.deleteVisitor")}
+            </Button>
+          )}
+        </div>
+        {deleteError && <div role="alert"><InlineNotice>{deleteError}</InlineNotice></div>}
         {data.messages.length === 0 ? (
           <StateBlock title={t("conversations.noMessages")} />
         ) : (
           <ol className={styles.messages}>
-            {data.messages.map((message) => (
+            {data.messages.map((message, index) => (
               <li key={message.id} className={styles.message}>
                 <div className={styles.metadata}>
                   <strong>{t("conversations." + (
@@ -213,6 +270,17 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
                   {message.role === "assistant" && (
                     <Link className={styles.link} href={conversationTraceHref(message.id, data.id, query)}>
                       {t("conversations.viewTrace")}
+                    </Link>
+                  )}
+                  {message.role === "assistant" && data.messages[index - 1]?.role === "user" && (
+                    <Link
+                      className={styles.link}
+                      href={qualityHref(
+                        data.messages[index - 1]!.content,
+                        message.refused ? null : firstDocument(message.citations),
+                      )}
+                    >
+                      {t("conversations.addToTests")}
                     </Link>
                   )}
                   {message.role === "assistant" &&
@@ -247,6 +315,15 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
                   {message.role === "assistant" && message.refused && (
                     <span className={styles.usage}>{t("conversations.refusedReply")}</span>
                   )}
+                  {message.stopped && (
+                    <span className={styles.usage}>{t("conversations.stoppedReply")}</span>
+                  )}
+                  {message.feedback && (
+                    <span className={styles.usage}>
+                      {t(message.feedback === "up" ? "conversations.thumbsUp" : "conversations.thumbsDown")}
+                      {message.feedback_reason && ` · ${t(`feedbackReasons.${message.feedback_reason}`)}`}
+                    </span>
+                  )}
                 </div>
                 <p className={styles.content}>{message.content || t("conversations.emptyMessage")}</p>
                 {message.role === "assistant" && <Sources citations={message.citations} />}
@@ -262,6 +339,8 @@ function Detail({ id, projectId, query }: { id: string; projectId: string; query
 function ConversationsContent() {
   const { t } = useI18n();
   const params = useSearchParams();
+  const router = useRouter();
+  const [version, setVersion] = useState(0);
   const id = params.get("id");
   const query = params.get("q") ?? "";
 
@@ -281,9 +360,18 @@ function ConversationsContent() {
           // Side by side on wide screens; on narrow ones only the pane in use is shown.
           <div className={styles.workspace} data-detail={id ? "" : undefined}>
             <SplitPane id="conversations" label={t("common.resizePanes")} initial={0.45}>
-              <List key={projectId} projectId={projectId} initialQuery={query} selectedId={id} />
+              <List key={projectId} projectId={projectId} initialQuery={query} selectedId={id} version={version} />
               {id ? (
-                <Detail key={projectId + "/" + id} id={id} projectId={projectId} query={query} />
+                <Detail
+                  key={projectId + "/" + id}
+                  id={id}
+                  projectId={projectId}
+                  query={query}
+                  onDeleted={() => {
+                    setVersion((n) => n + 1);
+                    router.replace(conversationHref(null, query));
+                  }}
+                />
               ) : (
                 <Card>
                   <CardBody>

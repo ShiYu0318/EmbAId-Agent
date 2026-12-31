@@ -93,7 +93,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
 # Endpoints the embeddable widget calls from customers' websites. Any site may reach them;
 # the publishable key's allowed origins (api/deps.py) decide whether the call is served.
-PUBLIC_WIDGET_PATHS = re.compile(r"^/v1/(chat|widget-config|messages/[^/]+/feedback)$")
+PUBLIC_WIDGET_PATHS = re.compile(
+    r"^/v1/(chat|widget-config|messages/[^/]+/(feedback|contact-request))$"
+)
 
 
 class SplitCORSMiddleware:

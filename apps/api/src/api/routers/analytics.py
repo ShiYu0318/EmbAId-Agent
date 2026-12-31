@@ -5,8 +5,9 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from ... import usage
 from ...db.models import Conversation, Document, Message
-from ..deps import CurrentUser, SessionDep, owned_project
+from ..deps import ManagingActor, SessionDep, owned_project
 
 router = APIRouter(prefix="/v1", tags=["analytics"])
 
@@ -51,6 +52,7 @@ class AnalyticsPayload(BaseModel):
     refusal_rate: float
     thumbs_up: int
     thumbs_down: int
+    feedback_reasons: dict[str, int] = {}
     satisfaction_rate: float | None
     average_confidence: float | None
     prompt_tokens: int
@@ -166,12 +168,12 @@ def _histogram(values: list[float]) -> list[int]:
 @router.get("/projects/{project_id}/analytics", response_model=AnalyticsPayload)
 async def project_analytics(
     project_id: str,
-    user: CurrentUser,
+    actor: ManagingActor,
     session: SessionDep,
     days: int = Query(default=30, ge=1, le=365),
     include_sandbox: bool = False,
 ) -> AnalyticsPayload:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     start = datetime.now(UTC) - timedelta(days=days)
 
     conversations, messages = await _window(session, project.id, start, None, include_sandbox)
@@ -213,6 +215,9 @@ async def project_analytics(
         refusal_rate=_ratio(refusals, len(answers)),
         thumbs_up=thumbs_up,
         thumbs_down=thumbs_down,
+        feedback_reasons=dict(
+            Counter(message.feedback_reason for message in answers if message.feedback_reason)
+        ),
         satisfaction_rate=_ratio(thumbs_up, rated) if rated else None,
         average_confidence=(round(sum(confidences) / len(confidences), 4) if confidences else None),
         prompt_tokens=sum(message.prompt_tokens for message in messages),
@@ -239,4 +244,31 @@ async def project_analytics(
             for label, count in Counter(c.channel for c in conversations).most_common()
         ],
         previous=_totals(previous_conversations, previous_messages),
+    )
+
+
+class UsagePayload(BaseModel):
+    month: str
+    prompt_tokens: int
+    completion_tokens: int
+    monthly_token_limit: int | None
+    limit_reached: bool
+    resets_at: datetime
+
+
+@router.get("/projects/{project_id}/usage")
+async def project_usage(
+    project_id: str, actor: ManagingActor, session: SessionDep
+) -> UsagePayload:
+    """Tokens used by answers this calendar month (UTC), also of conversations since deleted."""
+    project = await owned_project(session, actor, project_id)
+    prompt, completion = await usage.this_month(session, project.id)
+    limit = project.monthly_token_limit
+    return UsagePayload(
+        month=usage.current_month(),
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        monthly_token_limit=limit,
+        limit_reached=limit is not None and prompt + completion >= limit,
+        resets_at=usage.next_month(),
     )

@@ -6,9 +6,9 @@ import { useState } from "react";
 import { Button, Field, InlineNotice, Input, Select, Textarea } from "@/components/ui";
 import type { ChatProvider, EmbeddingProvider, Project, ProjectUpdateBody } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/context";
-import { formatDateTime } from "@/lib/format";
+import { formatDate, formatDateTime, formatNumber } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
-import type { TranslateFn } from "@/lib/i18n";
+import { useI18n, type TranslateFn } from "@/lib/i18n";
 import { useProjects } from "@/lib/project-context";
 import { CHAT_PROVIDER_OPTIONS, EMBEDDING_PROVIDER_OPTIONS, useApiHealth } from "@/lib/providers";
 import { SettingsCard, useSave } from "./card";
@@ -376,6 +376,77 @@ export function RetrievalSection({ project, t }: SectionProps) {
       >
         {t("settings.retrievalReset")}
       </Button>
+    </SettingsCard>
+  );
+}
+
+const MAX_RETENTION_DAYS = 3650;
+const MAX_TOKEN_LIMIT = 10 ** 12;
+
+/** An optional whole number: null when empty, undefined when it is not usable. */
+function optionalCount(text: string, max: number): number | null | undefined {
+  if (text.trim() === "") return null;
+  const value = Number(text);
+  return Number.isInteger(value) && value >= 1 && value <= max ? value : undefined;
+}
+
+export function DataSection({ project, t }: SectionProps) {
+  const { api } = useAuth();
+  const { locale } = useI18n();
+  const [retention, setRetention] = useState(String(project.conversation_retention_days ?? ""));
+  const [limit, setLimit] = useState(String(project.monthly_token_limit ?? ""));
+  const { state, save } = useProjectSave(project, t);
+  const usage = useAsyncData(() => api.usage.get(project.id), [project.id, project.monthly_token_limit]).data;
+  const days = optionalCount(retention, MAX_RETENTION_DAYS);
+  const tokens = optionalCount(limit, MAX_TOKEN_LIMIT);
+  const savedDays = project.conversation_retention_days ?? null;
+  const valid = days !== undefined && tokens !== undefined;
+  const dirty = days !== savedDays || tokens !== (project.monthly_token_limit ?? null);
+
+  return (
+    <SettingsCard
+      id="data"
+      title={t("settings.dataTitle")}
+      description={t("settings.dataText")}
+      dirty={dirty && valid}
+      save={state}
+      footnote={valid ? undefined : t("settings.dataInvalid")}
+      onSave={() => {
+        // Only a shorter period deletes anything that would have stayed.
+        const deletes = days != null && (savedDays === null || days < savedDays);
+        if (deletes && !window.confirm(t("settings.retentionConfirm", { days }))) return;
+        void save({ conversation_retention_days: days, monthly_token_limit: tokens });
+      }}
+      t={t}
+    >
+      <Field label={t("settings.retention")} hint={t("settings.retentionHint")}>
+        <Input
+          type="number"
+          min={1}
+          max={MAX_RETENTION_DAYS}
+          value={retention}
+          placeholder={t("settings.retentionForever")}
+          onChange={(e) => setRetention(e.target.value)}
+        />
+      </Field>
+      <Field label={t("settings.tokenLimit")} hint={t("settings.tokenLimitHint")}>
+        <Input
+          type="number"
+          min={1}
+          max={MAX_TOKEN_LIMIT}
+          value={limit}
+          placeholder={t("settings.tokenLimitNone")}
+          onChange={(e) => setLimit(e.target.value)}
+        />
+      </Field>
+      {usage ? (
+        <p className="set-card__text">
+          {t(usage.limit_reached ? "settings.usageReached" : "settings.usageSoFar", {
+            used: formatNumber(usage.prompt_tokens + usage.completion_tokens, locale),
+            date: formatDate(usage.resets_at),
+          })}
+        </p>
+      ) : null}
     </SettingsCard>
   );
 }

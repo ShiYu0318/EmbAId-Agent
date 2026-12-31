@@ -19,6 +19,7 @@ const auth = vi.hoisted(() => ({
       getWidgetConfig: vi.fn(),
       generatedQuestions: vi.fn(),
       regenerateQuestions: vi.fn(),
+      putWidgetConfig: vi.fn(),
     },
   },
 }));
@@ -181,5 +182,37 @@ describe("studio layout", { timeout: 20000 }, () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     expect(screen.getByRole("radio", { name: "Bottom right" })).toHaveAttribute("aria-checked", "true");
     expect(save).toBeDisabled();
+  });
+});
+
+describe("contact form settings", { timeout: 20000 }, () => {
+  it("are off at first, and say why saving them failed", async () => {
+    auth.api.projects.generatedQuestions.mockResolvedValue({ questions: [], generated_at: null });
+    auth.api.projects.putWidgetConfig
+      .mockRejectedValueOnce(new Error("must be an absolute http or https url"))
+      .mockResolvedValueOnce(config);
+    renderStudio();
+    const toggle = await screen.findByRole("switch", { name: "Offer the contact form" }, wait);
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByLabelText(/Privacy policy URL/)).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("switch", { name: "Keep the conversation for a day" }));
+    fireEvent.change(screen.getByLabelText(/Privacy policy URL/), { target: { value: "shop.example.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save appearance" }));
+
+    expect(await screen.findByRole("alert", {}, wait)).toHaveTextContent("must be an absolute http or https url");
+    expect(screen.getByText("Unsaved changes")).toBeVisible();
+
+    fireEvent.change(screen.getByLabelText(/Privacy policy URL/), { target: { value: "https://shop.example.com/privacy" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save appearance" }));
+
+    expect(await screen.findByText("Saved", { exact: false, selector: ".studio-savebar__status" }, wait)).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(auth.api.projects.putWidgetConfig).toHaveBeenLastCalledWith("proj-1", expect.objectContaining({
+      conversation_memory: "browser",
+      contact_form_enabled: true,
+      contact_privacy_url: "https://shop.example.com/privacy",
+    }));
   });
 });

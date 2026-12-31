@@ -24,6 +24,13 @@ class EmptyFile(ApiError):
     code = "empty_file"
 
 
+class InvalidPeriod(ApiError):
+    code = "invalid_period"
+
+    def __init__(self, message: str = "valid_until must be later than valid_from") -> None:
+        super().__init__(message, status.HTTP_422_UNPROCESSABLE_CONTENT)
+
+
 class InvalidWebhookUrl(ApiError):
     """Not an absolute public http(s) address, or not https in production."""
 
@@ -63,6 +70,15 @@ class RateLimited(ApiError):
 
     def __init__(self, message: str = "rate limit exceeded") -> None:
         super().__init__(message, status.HTTP_429_TOO_MANY_REQUESTS)
+
+
+class UsageLimitReached(ApiError):
+    """Not a 429: sending the question again shortly would not help."""
+
+    code = "usage_limit_reached"
+
+    def __init__(self, message: str = "this project has used its tokens for the month") -> None:
+        super().__init__(message, status.HTTP_403_FORBIDDEN)
 
 
 class ModelFailure(ApiError):

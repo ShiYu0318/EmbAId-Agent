@@ -14,13 +14,14 @@ import {
 import {
   AnswersSection,
   DangerSection,
+  DataSection,
   GeneralSection,
   ModelSection,
   RetrievalSection,
 } from "./project-sections";
 import { Webhooks } from "./webhooks";
 
-const PROJECT_SECTIONS = ["general", "model", "answers", "retrieval", "webhooks", "danger"] as const;
+const PROJECT_SECTIONS = ["general", "model", "answers", "retrieval", "data", "webhooks", "danger"] as const;
 const ACCOUNT_SECTIONS = ["profile", "password", "organization", "appearance"] as const;
 type Section = (typeof PROJECT_SECTIONS)[number] | (typeof ACCOUNT_SECTIONS)[number];
 const ALL: readonly string[] = [...PROJECT_SECTIONS, ...ACCOUNT_SECTIONS];
@@ -53,6 +54,8 @@ function SectionBody({ section, t }: { section: Section; t: TranslateFn }) {
       return <AnswersSection key={current.id} project={current} t={t} />;
     case "retrieval":
       return <RetrievalSection key={current.id} project={current} t={t} />;
+    case "data":
+      return <DataSection key={current.id} project={current} t={t} />;
     case "webhooks":
       return <Webhooks key={current.id} projectId={current.id} />;
     case "danger":

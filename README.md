@@ -108,7 +108,7 @@ review and publish the missing answer.
 | --- | --- |
 | **A visitor** on a site that embeds EmbAId | An assistant that shows its steps, cites the pages it used, offers follow-up questions and admits when it does not know. With the Chrome extension, the same assistant on any public site, without an account. |
 | **A site owner** | A three-step Quick setup, a knowledge base you can inspect down to each chunk, a live customization studio, install verification, conversations, retrieval traces, analytics and a knowledge-gap queue that turns refusals into new content. |
-| **A developer** | One HTTP API with Server-Sent Events, a typed TypeScript SDK, signed webhooks, an MCP server for local agents, WebMCP in the widget, and every stage of retrieval behind a swappable interface. |
+| **A developer** | One HTTP API with Server-Sent Events, typed TypeScript and Python SDKs, signed webhooks, an MCP server for local agents, WebMCP in the widget, and every stage of retrieval behind a swappable interface. |
 | **A researcher** | A bounded, fully traced RAG pipeline with reproducible evaluation tools: BEIR ablations, crawler comparisons, a bilingual campus test set, HyDE, graph reranking and evidence-criticism experiments. |
 
 **What ships in this repository**
@@ -120,6 +120,7 @@ review and publish the missing answer.
 | [Widget](apps/widget) | The embedded assistant: Shadow DOM, zero runtime dependencies, live reasoning steps, citations, follow-ups, feedback, WebMCP. |
 | [Chrome extension](apps/extension) | Guest answers on any website from the open page and up to 20 crawled pages of the same site. |
 | [SDK](packages/sdk-js) | `@embaid/sdk-js`, a typed client for chat streaming and management calls. |
+| [Python SDK](packages/sdk-python) | `embaid`, the same for Python, with a synchronous and an asyncio client. |
 | [MCP server](tools/embaid_mcp) | Lets a trusted local MCP host inspect a project and, with approval, add notes or start crawls. |
 | [Environment Doctor, Bootstrap, Setup Wizard, and Interactive Launcher](tools/setup_cli) | Doctor checks macOS Apple Silicon, Windows 10/11 x64, and supported Linux deployments. Bootstrap and the Wizard support macOS Apple Silicon, native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64, non-WSL), and native Windows 10/11 x64. The Launcher supports only the documented macOS Apple Silicon local profile. |
 | [Evaluation tools](tools) | Reproducible retrieval, crawler, chunking, prompt-compression and answer-quality experiments. |
@@ -161,11 +162,17 @@ Shadow DOM, so the host site's CSS cannot reach it and its CSS cannot leak out.
 - **Honest refusals.** Below the confidence threshold the agent says the documents do not cover the
   question, in the visitor's language, and logs the gap for the site owner. Attempts to override its
   instructions are declined too, but are kept out of the queue so they never become content to write.
+- **A person when it matters.** If the owner turns the contact form on, a visitor whose question was
+  declined can leave a way to be reached, next to the owner's privacy notice. It is off by default.
 - **Starter and follow-up questions.** Starter questions are generated from the crawled content, in
   the project's language, and each one is checked to be answerable before it is offered. After an answer, up to two follow-ups
   suggest where to go next.
+- **Visitors stay in control.** An answer can be stopped while it is written; what has arrived stays,
+  for the visitor and in the transcript. One button starts a new conversation. A conversation ends
+  with the browser tab, or, if the owner chooses, follows the visitor across tabs and visits until a
+  day after the last message.
 - **Presence and feedback.** Online, thinking and typing states, a read receipt, thumbs up and down
-  on every answer, and a retry action when the network drops.
+  on every answer (a thumbs down can say why), and a retry action when the network drops.
 - **Language.** Replies follow the language of the latest question (Chinese, English and Japanese are
   recognized), falling back to the conversation or project locale.
 
@@ -184,14 +191,16 @@ The dashboard is organized the way the work happens: set up, check the answers, 
 | **Quick setup** | Three steps, each ticked off from real project state: *Add content* (a website address or files), *Try it and style it* (persona, colour, one test question), *Go live* (copy the snippet). Steps can be done in any order, and finishing all three plays a short celebration. |
 | **Projects** | One card per project with its model, conversation count and refusal rate. Templates (support, sales, technical docs, internal knowledge) seed the prompt, greeting and starter questions. |
 | **Overview** | Suggested next steps computed from gaps, pending drafts, refusal rate, stale documents and key safety; KPIs with sparkline trends. |
-| **Knowledge base** | Sources grouped as folders with their crawled pages. Status, type, chunk count and estimated tokens per document; open one to read the extracted text and chunks. Enable or disable a document for retrieval, tag it, rename it, re-index a source, or delete with confirmation. |
-| **Customization studio** | Name, avatar, greeting, persona, colours, launcher, layout and starter questions, with the real widget as the live preview. Starter questions generated from your site are offered one click away. |
+| **Knowledge base** | Sources grouped as folders with their crawled pages. Status, type, chunk count and estimated tokens per document; open one to read the extracted text and chunks. Enable or disable a document for retrieval, set the days it is valid, tag it, rename it, re-index a source, or delete with confirmation. |
+| **Customization studio** | Name, avatar, greeting, persona, colours, launcher, layout, starter questions, how long conversations are kept and the contact form, with the real widget as the live preview. Starter questions generated from your site are offered one click away. |
 | **Embed** | Publishable keys, the websites allowed to use each key, the snippet, and install verification that turns green when the first conversation arrives from a real website. |
-| **Conversations** | Every transcript with its channel (widget, dashboard, API), answers, confidence and feedback; export to CSV. |
+| **Conversations** | Every transcript with its channel (widget, dashboard, API), answers, confidence and feedback; export to CSV, or delete one, or all of a visitor's. |
 | **Retrieval trace** | For any answer: the rewritten query, hits from each backend with ranks and scores, fusion and trust weighting, rerank scores, the passages used (named by page title with an excerpt), confidence against the threshold, models and per-stage timings. |
+| **Contact requests** | Visitors who asked for a person after a declined answer: the question, how to reach them and the conversation. Mark each one handled, or delete it with its contact details. Turn the form on in the customization studio. |
 | **Knowledge gaps** | Unanswered questions ranked by how often they were asked. Draft an answer from the relevant passages, fill in anything marked *[To fill in]*, approve it, and it is indexed straight back into the knowledge base. See [the knowledge-gap loop](#the-knowledge-gap-loop). |
+| **Quality tests** | Up to 50 questions that must keep working, each with its expected outcome (answered or declined) and, if you like, the document it has to cite. Run them after changing the model, a setting or the content: what got worse comes first, with both answers and the settings that differ. |
 | **Analytics** | Conversations and messages, answered versus declined per day, the confidence distribution against your threshold, channels, satisfaction, token usage and stale documents, over 7, 30 or 90 days with period-over-period deltas and a data-table view for every chart. |
-| **Settings** | Per-project name, language, chat and embedding models, answer behaviour, retrieval tuning and webhooks; account profile, password, organization, theme and language; a danger zone that asks for the project name before deleting. |
+| **Settings** | Per-project name, language, chat and embedding models, answer behaviour, retrieval tuning, how long conversations are kept, a monthly token limit and webhooks; account profile, password, organization, theme and language; a danger zone that asks for the project name before deleting. |
 
 Across the console: a ⌘K command palette for pages, actions and projects (searchable in Chinese and
 English), light and dark themes, a collapsible sidebar, and every control named for screen readers.
@@ -218,7 +227,7 @@ English), light and dark themes, a collapsible sidebar, and every control named 
 | **Reasoning you can watch** | The stages the server runs are streamed to the visitor before the first token, and the operator sees the same stages in the trace. |
 | **Your data, your infrastructure** | Documents, vectors and conversations live in stores you run. Nothing leaves your deployment except calls to the model provider you choose, and that can be a local Ollama. |
 | **Swappable everything** | Search backend, chat model, embedding model and reranker sit behind narrow interfaces. Moving from SQLite+FAISS to Postgres+pgvector or Qdrant is one setting. |
-| **Not all content is equal** | Chunks carry a trust score and documents a verification date. Stale and low-trust passages are down-weighted at retrieval time. |
+| **Not all content is equal** | Chunks carry a trust score and documents a verification date. Stale and low-trust passages are down-weighted at retrieval time, and a document outside its validity period is not used at all. |
 | **Customizable end to end** | Name, avatar, greeting, persona, colours, starter questions, system prompt, models and thresholds are per project and editable without a redeploy. |
 | **Multi-tenant from day one** | Organizations, projects, scoped keys, per-key origin allowlists and rate limits are part of the core data model. |
 | **The widget is a guest** | Shadow DOM, zero runtime dependencies: it cannot leak styles into the host page or inherit them. |
@@ -290,6 +299,7 @@ flowchart TB
 | **Widget** (`apps/widget`) | The embedded assistant. Reads its configuration from the API at boot with a publishable key, so appearance changes need no redeploy. |
 | **Chrome extension** (`apps/extension`) | Opens a site's own EmbAId assistant, or the widget in guest mode on any other site. |
 | **SDK** (`packages/sdk-js`) | Typed client for the chat and management surfaces. |
+| **Python SDK** (`packages/sdk-python`) | The same surfaces from Python; its tests compare every call with the API's own schema. |
 | **MCP server** (`tools/embaid_mcp`) | A stdio bridge that exposes project tools to a local MCP host. |
 | **Landing** (`apps/landing`) | Static marketing site with the real widget as a live demo. |
 
@@ -636,7 +646,10 @@ flowchart LR
 3. **Approve.** Approval is refused while any blank remains, and a gap that has already been resolved
    cannot be drafted or published again. The approved answer becomes a document and is indexed
    immediately, so the next visitor gets a cited answer.
-4. **Dismiss** a gap that should not be answered; it leaves the queue.
+4. **Check again.** When content changes, the most asked open questions (`GAP_RECHECK_LIMIT`, 20 by
+   default) go through retrieval and the evidence gate once more, without a visitor. One that can be
+   answered now is marked, and you decide whether that settles it.
+5. **Dismiss** a gap that should not be answered; it leaves the queue.
 
 ---
 
@@ -1042,6 +1055,7 @@ Current defaults live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `OCR_PROVIDER`, `OCR_MODEL` | project's chat model | The model must accept images; scanned pages are sent to that provider. `OCR_PROVIDER=local` reads them on the API host with RapidOCR instead and needs the `ocr-local` extra. |
 | `OCR_MAX_PAGES` | 50 | Larger scanned documents fail instead of running up costs. |
 | `DOCUMENT_STALENESS_DAYS` | 180 | Age after which a document is down-weighted. |
+| `GAP_RECHECK_LIMIT` | 20 | Open knowledge gaps asked again after the content changed. Each costs what declining a question costs; 0 turns it off. |
 
 ### Guest mode
 
@@ -1204,10 +1218,28 @@ await admin.sources.create({
 });
 ```
 
-Project-scoped resources (`sources`, `documents`, `apiKeys`, `tags`, `knowledgeGaps`, `analytics`,
-`webhooks`) read the project from the constructor. Calling any of them with a non-secret key throws
+Project-scoped resources (`sources`, `documents`, `apiKeys`, `tags`, `knowledgeGaps`,
+`contactRequests`, `quality`, `usage`, `visitors`, `analytics`, `webhooks`) read the project from the constructor. Calling any of
+them with a non-secret key throws
 `EmbAIdPermissionError` before a request is sent, so a management call never leaks through a
-browser-safe key. The SDK ships ESM, CJS and type declarations with no runtime dependencies.
+browser-safe key. Creating and deleting projects and creating keys need a signed-in account, so the
+API answers `403` to those calls. The SDK ships ESM, CJS and type declarations with no runtime dependencies.
+
+### From Python
+
+The [Python client](packages/sdk-python/README.md) needs Python 3.10 or later. It is not on PyPI yet, so
+install it from a clone with `pip install ./packages/sdk-python`:
+
+```python
+from embaid import EmbAId
+
+with EmbAId("pub_…", "proj_…") as client:
+    result = client.ask("What is the refund window?")
+    print(result.answer, [c["title"] for c in result.citations])
+```
+
+`client.stream()` yields the events as they arrive, `AsyncEmbAId` is the same client for asyncio, and with
+a secret key both manage the project, file uploads included.
 
 ---
 
@@ -1219,7 +1251,7 @@ token, scoped to one project (`EMBAID_PROJECT_ID`).
 
 | Tool | Access | What it does |
 | --- | --- | --- |
-| `list_documents` | read | Documents with status, chunk counts, enabled and stale flags; paging and `stale_only`. |
+| `list_documents` | read | Documents with status, chunk counts, enabled, stale and in-effect flags; paging and `stale_only`. |
 | `list_tags` | read | The project's tags. |
 | `crawl_status` | read | Recent crawls with status, phase, page and indexing counts. |
 | `start_crawl` | write, opt-in | One bounded crawl (1–25 pages) of a public HTTPS address on a host listed in `EMBAID_CRAWL_HOSTS`. |
@@ -1279,7 +1311,7 @@ see [Error codes](#error-codes).
 | `POST` | `/v1/projects/{id}/reindex` | Re-run every source |
 | `POST` | `/v1/projects/{id}/documents/upload` | Upload a file |
 | `GET` | `/v1/projects/{id}/documents` | List with filters |
-| `GET` `PATCH` `DELETE` | `/v1/documents/{doc_id}` | Detail with chunks; rename, enable or disable; delete |
+| `GET` `PATCH` `DELETE` | `/v1/documents/{doc_id}` | Detail with chunks; rename, enable or disable, set `valid_from` and `valid_until`; delete |
 | `POST` | `/v1/documents/{doc_id}/verify` | Mark verified, clearing staleness |
 | `PUT` | `/v1/documents/{doc_id}/tags` | Assign tags |
 | `POST` `GET` | `/v1/projects/{id}/tags` | Create and list tags |
@@ -1295,21 +1327,32 @@ see [Error codes](#error-codes).
 | `POST` | `/v1/guest/device` | none | Issue an anonymous device token |
 | `PUT` `DELETE` | `/v1/guest/pages` | device token | Add crawled pages to, or forget, the private site index |
 | `POST` | `/v1/guest/chat` | device token | Ask about the open page and site; SSE stream back |
-| `GET` | `/v1/conversations` | JWT | Browse; filter by `channel` (`widget`, `dashboard`, `api`) |
-| `GET` `DELETE` | `/v1/conversations/{id}` | JWT | Read or delete a transcript |
-| `GET` | `/v1/conversations/export` | JWT | CSV export |
-| `POST` | `/v1/messages/{id}/feedback` | API key | Thumbs up or down |
-| `GET` | `/v1/messages/{id}/trace` | JWT | Retrieval trace, with the passages used named by page |
+| `GET` | `/v1/conversations` | JWT, `sk_` | Browse; filter by `channel` (`widget`, `dashboard`, `api`) |
+| `GET` `DELETE` | `/v1/conversations/{id}` | JWT, `sk_` | Read or delete a transcript |
+| `DELETE` | `/v1/projects/{id}/visitors/{visitor_id}` | JWT, `sk_` | Delete every conversation started with this `visitor_id`; returns how many |
+| `GET` | `/v1/conversations/export` | JWT, `sk_` | CSV export |
+| `POST` | `/v1/messages/{id}/feedback` | API key | Thumbs up or down: `{ value, reason }`. `reason` is optional and goes with `down`: `incorrect`, `incomplete`, `outdated` or `irrelevant` |
+| `POST` | `/v1/messages/{id}/contact-request` | API key | Ask for a person after a declined answer: `{ contact, note }`. 403 while the form is off, 409 for an answered question; sending it again corrects the first |
+| `GET` | `/v1/messages/{id}/trace` | JWT, `sk_` | Retrieval trace, with the passages used named by page |
 
 ### Insights, integrations and system
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/v1/projects/{id}/analytics` | Volume, answered vs declined per day, confidence histogram, channels, satisfaction, tokens, and the previous period for deltas |
+| `GET` | `/v1/projects/{id}/usage` | Tokens used by answers this month (UTC), the limit and when counting starts again |
 | `GET` | `/v1/projects/{id}/knowledge-gaps` | Unanswered questions by frequency |
 | `POST` | `/v1/knowledge-gaps/{id}/draft-answer` | Draft from relevant passages, with blanks for what they do not state |
 | `POST` | `/v1/knowledge-gaps/{id}/approve` | Publish the answer into the knowledge base (refused while blanks remain or once resolved) |
+| `POST` | `/v1/projects/{id}/knowledge-gaps/recheck` | Ask the open questions again now (`202`) |
+| `POST` | `/v1/knowledge-gaps/{id}/resolve` | Settle a question without publishing a document |
 | `DELETE` | `/v1/knowledge-gaps/{id}` | Dismiss |
+| `GET` | `/v1/projects/{id}/contact-requests` | Visitors who asked for a person, newest first; filter by `status` (`open`, `handled`), page with `limit` and `offset` |
+| `GET` `PATCH` `DELETE` | `/v1/contact-requests/{id}` | Read, mark `open` or `handled`, or delete with the contact details |
+| `GET` `POST` | `/v1/projects/{id}/quality-cases` | Test questions: `{ question, expected, document_id }`, with `expected` as `answer` or `refuse` |
+| `DELETE` | `/v1/quality-cases/{id}` | Remove a test question; earlier results stay |
+| `GET` `POST` | `/v1/projects/{id}/quality-runs` | The last 20 runs, or start one (`202`; `409` while one is running) |
+| `GET` | `/v1/quality-runs/{id}` | Results, compared with the last finished run before it or with `compare_to` |
 | `GET` | `/v1/webhook-events` | Subscribable event types |
 | `POST` `GET` | `/v1/projects/{id}/webhooks` | Register and list endpoints |
 | `PATCH` `DELETE` | `/v1/webhooks/{id}` | Update or remove |
@@ -1360,10 +1403,12 @@ dashboard and extension translate the codes people can act on.
 | `not_found` | 404 | The resource does not exist in your tenancy |
 | `conflict` | 409 | The resource changed state, such as a gap that is already resolved |
 | `rate_limited` | 429 | A per-key, per-address or guest limit was reached; see `Retry-After` |
+| `usage_limit_reached` | 403 | The project used its tokens for the month; new questions wait for the next month or a higher limit |
 | `payload_too_large` | 413 | The upload or page text is too large |
 | `unsupported_document_format`, `unsupported_image` | 415 | The file type is not accepted |
 | `empty_file` | 400 | The uploaded file has no content |
 | `unsafe_url` | 400 | A crawl address points at this machine or a private network |
+| `invalid_period` | 422 | A document's `valid_until` is not later than its `valid_from` |
 | `invalid_webhook_url` | 400 | A webhook URL is not a public http(s) address, or not https in production |
 | `wrong_password` | 400 | The current password given to change it is wrong |
 | `guest_disabled` | 503 | Guest mode is turned off on this server |
@@ -1397,12 +1442,18 @@ erDiagram
     PROJECT ||--o{ TAG : defines
     PROJECT ||--o{ CONVERSATION : serves
     PROJECT ||--o{ FLAGGED_QUESTION : "collects gaps"
+    PROJECT ||--o{ CONTACT_REQUEST : receives
+    PROJECT ||--o{ QUALITY_CASE : "must keep answering"
+    PROJECT ||--o{ QUALITY_RUN : "asks them again"
+    QUALITY_RUN ||--o{ QUALITY_RESULT : records
     PROJECT ||--o{ WEBHOOK_ENDPOINT : notifies
+    PROJECT ||--o{ TOKEN_USAGE : "counts per month"
 
     INGESTION_SOURCE ||--o{ DOCUMENT : produces
     DOCUMENT ||--o{ DOCUMENT_CHUNK : "split into"
     DOCUMENT }o--o{ TAG : "labelled by"
     CONVERSATION ||--o{ MESSAGE : records
+    MESSAGE ||--o| CONTACT_REQUEST : "declined, then passed on"
     WEBHOOK_ENDPOINT ||--o{ WEBHOOK_DELIVERY : logs
 
     PROJECT {
@@ -1413,6 +1464,8 @@ erDiagram
         string chat_model
         float confidence_threshold
         int staleness_days
+        int conversation_retention_days
+        int monthly_token_limit
         string system_prompt
         json widget_config
     }
@@ -1433,6 +1486,8 @@ erDiagram
         bool enabled
         string content_hash
         datetime last_verified_at
+        datetime valid_from
+        datetime valid_until
     }
     DOCUMENT_CHUNK {
         string id PK
@@ -1449,6 +1504,7 @@ erDiagram
         float confidence_score
         json retrieval_trace
         string feedback
+        string feedback_reason
     }
     FLAGGED_QUESTION {
         string id PK
@@ -1456,6 +1512,13 @@ erDiagram
         string normalized_text
         int occurrence_count
         text draft_answer
+        string status
+    }
+    CONTACT_REQUEST {
+        string id PK
+        text question_text
+        string contact
+        text note
         string status
     }
 ```
@@ -1473,7 +1536,7 @@ queries filter on it explicitly. Guest mode writes none of these tables.
 | Credential | Prefix | Belongs in | Can do |
 | --- | --- | --- | --- |
 | **Publishable key** | `pub_` | Browser, public HTML | Chat endpoints for one project, within its origin allowlist |
-| **Secret key** | `sk_` | Your backend only | Full management access |
+| **Secret key** | `sk_` | Your backend only | Manage its own project: content, settings, conversations, webhooks. It cannot create or delete projects, or create or change keys |
 | **Sandbox key** | `sbx_` | Testing | Like publishable, but conversations are marked as tests and never count as a live install |
 | **Guest device token** | — | The Chrome extension | Guest endpoints only; no project access |
 
@@ -1512,6 +1575,10 @@ chat messages from a domain you approved, at a bounded rate.
 - Webhook payloads are signed with HMAC-SHA256.
 - Uploads are capped at 25 MB, read in bounded chunks and validated before parsing; filenames are
   reduced to one safe path segment. Avatar images are validated and SVGs with scripts refused.
+- Conversations can be deleted one by one, per visitor, or automatically once their last message is
+  older than the project keeps them (off by default, checked every hour). Messages, contact requests
+  and webhook deliveries that quote the conversation go with it. The wording of an unanswered question
+  stays in the knowledge-gap queue, and a copy your own systems received through a webhook is theirs.
 - CSV exports neutralize cells a spreadsheet would run as formulas.
 - Widget settings are validated: http(s) avatar URLs, hex colours, bare `scheme://host[:port]` origins.
 - The dashboard asks before destructive actions: deleting a document or source needs confirmation, and
@@ -1529,7 +1596,10 @@ title with an excerpt), confidence against the threshold, the models used and pe
 (rewrite, embed, search, fuse, rerank, load, generate).
 
 **Usage.** Per message: tokens across every model call (routing, rewrite, reformulation and the
-answer), the answering model and the duration.
+answer), the answering model and the duration. Per project and calendar month: the tokens of all
+answers, which a monthly limit can cap. The limit is checked before an answer starts, so answers under
+way are finished and a month can end slightly above it. Indexing, contextual sentences, drafts,
+follow-up suggestions and quality tests are not counted.
 
 **Analytics.** Conversation and message volume, answered versus declined per day, the confidence
 distribution against the threshold, channels, satisfaction, refusal rate, stale documents and token
@@ -1537,10 +1607,37 @@ usage, with period-over-period deltas.
 
 **Knowledge gaps.** See [the knowledge-gap loop](#the-knowledge-gap-loop).
 
-**Webhooks.** Subscribe to `document.indexed`, `source.failed`, `conversation.started` and
-`knowledge_gap.created`. Deliveries
-are signed, retried with backoff and logged with response codes, and a test delivery can be sent from
-the dashboard.
+**Quality tests.** A run asks every saved question through the pipeline visitors use, without adding
+conversations or knowledge gaps, and checks two things that need no judgement: whether the question was
+answered or declined, and whether the expected document is among the sources shown. It does not judge
+the wording; read the two answers side by side for that. Each question costs the same model calls as a
+visitor's. Three model failures in a row stop the run. With a secret key it also works as a release check:
+
+```ts
+let run = await client.quality.start();
+while (run.status === "queued" || run.status === "running") {
+  await new Promise((resolve) => setTimeout(resolve, 3000));
+  run = await client.quality.run(run.id);
+}
+if (run.status === "failed" || run.passed < run.total) process.exit(1);
+```
+
+**Webhooks.** Deliveries are signed, tried up to three times and logged with response codes, and a
+test delivery can be sent from the dashboard. Every event carries `project_id`:
+
+| Event | Sent when | Also carries |
+| --- | --- | --- |
+| `document.indexed` | A document is indexed, new or changed. Reading unchanged content again sends nothing. | `document_id`, `source_id`, `title`, `url`, `chunks` |
+| `source.failed` | A crawl, sitemap or connector run fails, or its worker stops | `source_id`, `type`, `url`, `error` |
+| `conversation.started` | A visitor sends the first message, including tests (`is_sandbox`, or the `dashboard` channel) | `conversation_id`, `channel`, `is_sandbox`, `locale` |
+| `knowledge_gap.created` | A question is declined for the first time. Asking it again only raises its count. | `knowledge_gap_id`, `question`, `conversation_id` |
+| `contact_request.created` | A visitor asks for a person. The contact details are left out, because deliveries are kept; read them with `GET /v1/contact-requests/{id}`. | `contact_request_id`, `question`, `conversation_id` |
+| `usage.limit_reached` | Answers used up the project's tokens for the month. Sent once each time the limit is passed. | `month`, `monthly_token_limit` |
+
+The body is the JSON above. The event name is in `X-Embaid-Event`, a delivery id to recognise retries
+in `X-Embaid-Delivery`, and `X-Embaid-Signature` is the hex HMAC-SHA256 of the raw body under the
+endpoint's secret. Answer with a 2xx status within 15 seconds. Without a queue, deliveries still
+waiting when the API stops are not sent.
 
 **Logs and errors.** Model failures are logged with their cause code, provider, model and elapsed time.
 Set `SENTRY_DSN` to report exceptions.
@@ -1631,7 +1728,8 @@ EmbAId-Agent/
 │   ├── extension/               Chrome extension (guest mode)
 │   └── landing/                 Static marketing site with the live widget
 ├── packages/
-│   └── sdk-js/                  @embaid/sdk-js
+│   ├── sdk-js/                  @embaid/sdk-js
+│   └── sdk-python/              embaid, the Python client
 ├── tools/
 │   ├── setup_cli/               Environment Doctor, Setup Wizard, and Interactive Launcher
 │   ├── embaid_mcp/              MCP server for local agents

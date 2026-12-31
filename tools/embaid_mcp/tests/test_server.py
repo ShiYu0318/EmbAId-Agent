@@ -126,6 +126,7 @@ async def test_stdio(api, tmp_path):
             assert api["EMBAID_ACCESS_TOKEN"] not in str(listing)
             [doc] = listing.structuredContent["documents"]
             assert doc["id"] == receipt["document_id"] and doc["title"] == args["title"]
+            assert doc["in_effect"] is True
             [file] = list(tmp_path.rglob("*.txt"))
             assert file.read_text() == args["text"]
             assert (

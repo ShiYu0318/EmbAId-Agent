@@ -104,7 +104,10 @@ def build_server(
         return {
             "project_id": project,
             "documents": [
-                {k: row[k] for k in keys} for row in rows if row["project_id"] == project
+                # An API from before validity periods does not send in_effect.
+                {**{k: row[k] for k in keys}, "in_effect": row.get("in_effect", True)}
+                for row in rows
+                if row["project_id"] == project
             ],
         }
 

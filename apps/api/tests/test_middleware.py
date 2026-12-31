@@ -154,3 +154,15 @@ async def test_docs_are_disabled_in_production(monkeypatch: object) -> None:
         assert (await production.get("/docs")).status_code == 404
         assert (await production.get("/openapi.json")).status_code == 404
         assert (await production.get("/health")).status_code == 200
+
+
+async def test_a_rate_limited_page_can_read_why(client: AsyncClient) -> None:
+    """Without CORS headers the browser hides the 429, and it looks like a lost connection."""
+    headers = {"X-API-Key": "pub_cors_probe_key", "Origin": "https://shop.example.com"}
+
+    responses = [await client.get("/v1/widget-config", headers=headers) for _ in range(25)]
+
+    limited = [response for response in responses if response.status_code == 429]
+    assert limited
+    assert limited[0].headers["Access-Control-Allow-Origin"] == "*"
+    assert limited[0].headers["X-Content-Type-Options"] == "nosniff"

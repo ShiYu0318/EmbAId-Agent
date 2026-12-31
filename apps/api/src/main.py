@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
+from . import events, retention
 from .api.deps import CurrentUser
 from .api.middleware import RateLimitMiddleware, SecurityHeadersMiddleware, SplitCORSMiddleware
 from .config import get_settings
@@ -16,7 +17,7 @@ from .providers.checks import check_embedding_dimensions, embedding_check
 from .providers.registry import provider_status
 from .rag.evidence import gate_method
 from .rag.rerank import warm_up as warm_up_reranker
-from .search.factory import prepare_search_backend
+from .search.factory import close_search_backend, prepare_search_backend
 
 MIN_SECRET_LENGTH = 32
 
@@ -42,14 +43,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     check = asyncio.create_task(check_embedding_dimensions())
     recovery = asyncio.create_task(recover_periodically())
     schedule = asyncio.create_task(run_periodically())
+    expiry = asyncio.create_task(retention.run_periodically())
     reranker = asyncio.create_task(warm_up_reranker())
     try:
         yield
     finally:
-        for task in (check, recovery, schedule, reranker):
+        for task in (check, recovery, schedule, expiry, reranker):
             task.cancel()
             with suppress(asyncio.CancelledError):
                 await task
+        await events.finish()
+        await close_search_backend()
         await dispose_engine()
 
 
@@ -79,12 +83,13 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # The last one added runs first. CORS wraps the others, so a page can read a 429 as well.
+    app.add_middleware(RateLimitMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         SplitCORSMiddleware,
         dashboard_origins=settings.cors_origin_list,
     )
-    app.add_middleware(SecurityHeadersMiddleware)
-    app.add_middleware(RateLimitMiddleware)
 
     if settings.sentry_dsn:
         import sentry_sdk
@@ -135,6 +140,7 @@ def register_routers(app: FastAPI) -> None:
         assets,
         auth,
         chat,
+        contact_requests,
         conversations,
         documents,
         guest,
@@ -142,6 +148,7 @@ def register_routers(app: FastAPI) -> None:
         messages,
         page_chat,
         projects,
+        quality,
         sources,
         webhooks,
     )
@@ -159,10 +166,13 @@ def register_routers(app: FastAPI) -> None:
         conversations,
         messages,
         knowledge_gaps,
+        contact_requests,
+        quality,
         analytics,
         webhooks,
     ):
         app.include_router(module.router)
+    app.include_router(conversations.visitors)
 
 
 app = create_app()

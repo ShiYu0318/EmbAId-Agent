@@ -6,7 +6,7 @@ import { IconArrowRight, IconCheck } from "@/components/icons";
 import { Card, CardBody, CardHeader } from "@/components/ui";
 import type { Analytics } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/context";
-import { formatPercent } from "@/lib/format";
+import { formatDate, formatPercent } from "@/lib/format";
 import { useAsyncData } from "@/lib/hooks";
 import { useI18n } from "@/lib/i18n";
 import { useLaunchStatus } from "@/lib/launch";
@@ -63,7 +63,20 @@ export function NextActions({ projectId, analytics }: { projectId: string; analy
     return { open: open.length, drafts: drafts.length };
   }, [projectId]).data;
 
+  const waiting = useAsyncData(
+    () => api.contactRequests.list(projectId, { status: "open", limit: 1 }),
+    [projectId],
+  ).data?.total;
+
+  const usage = useAsyncData(() => api.usage.get(projectId), [projectId]).data;
+
   const actions: Action[] = [];
+  // Visitors get no answers at all until this is settled.
+  if (usage?.limit_reached)
+    actions.push({ key: "usage", tone: "danger", title: t("actions.usageTitle"), text: t("actions.usageText", { date: formatDate(usage.resets_at) }), href: "/settings#data", cta: t("actions.usageCta") });
+  // Next: someone is waiting for a reply.
+  if (waiting)
+    actions.push({ key: "contacts", tone: "warning", title: t("actions.contactsTitle", { n: waiting }), text: t("actions.contactsText"), href: "/contact-requests", cta: t("actions.contactsCta") });
   if (gaps && gaps.open > 0)
     actions.push({ key: "gaps", tone: "warning", title: t("actions.gapsTitle", { n: gaps.open }), text: t("actions.gapsText"), href: "/knowledge-gaps", cta: t("actions.gapsCta") });
   if (gaps && gaps.drafts > 0)

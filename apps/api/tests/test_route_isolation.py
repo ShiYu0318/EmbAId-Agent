@@ -16,11 +16,14 @@ from src.db import session as session_module
 from src.db.models import (
     ApiKey,
     Base,
+    ContactRequest,
     Conversation,
     Document,
     FlaggedQuestion,
     IngestionSource,
     Message,
+    QualityCase,
+    QualityRun,
     Tag,
     WebhookEndpoint,
 )
@@ -48,10 +51,23 @@ BODIES: dict[tuple[str, str], dict[str, Any]] = {
     ("PATCH", "/v1/documents/{document_id}"): {"json": {"title": "Taken"}},
     ("PUT", "/v1/documents/{document_id}/tags"): {"json": {"tag_ids": []}},
     ("POST", "/v1/messages/{message_id}/feedback"): {"json": {"value": "up"}},
+    ("POST", "/v1/messages/{message_id}/contact-request"): {"json": {"contact": "a@b.example"}},
+    ("PATCH", "/v1/contact-requests/{request_id}"): {"json": {"status": "handled"}},
     ("POST", "/v1/knowledge-gaps/{gap_id}/approve"): {"json": {"answer": "Taken"}},
+    ("POST", "/v1/projects/{project_id}/quality-cases"): {"json": {"question": "Taken?"}},
     ("POST", "/v1/projects/{project_id}/webhooks"): {"json": {"url": "https://example.com/hook"}},
     ("PATCH", "/v1/webhooks/{endpoint_id}"): {"json": {"active": False}},
 }
+
+
+# What a secret key may not do, even in its own project.
+SIGNED_IN_ONLY = {
+    ("DELETE", "/v1/projects/{project_id}"),
+    ("POST", "/v1/projects/{project_id}/api-keys"),
+    ("PATCH", "/v1/projects/{project_id}/api-keys/{key_id}"),
+}
+# Reads a publishable key from the header a secret key would use, so it needs a session.
+READS_CANDIDATE_KEY = ("POST", "/v1/projects/{project_id}/api-keys/verify-publishable")
 
 
 def id_routes(app: FastAPI) -> list[tuple[str, str]]:
@@ -80,7 +96,7 @@ async def sign_up(client: AsyncClient, email: str) -> dict[str, str]:
 async def fill_project(project_id: str) -> dict[str, str]:
     """One row of everything a path can name."""
     async with session_module.get_session_factory()() as session:
-        conversation = Conversation(project_id=project_id)
+        conversation = Conversation(project_id=project_id, visitor_id="visitor")
         session.add(conversation)
         await session.flush()
         rows: dict[str, Any] = {
@@ -98,11 +114,22 @@ async def fill_project(project_id: str) -> dict[str, str]:
                 normalized_text="private",
                 draft_answer="Private",
             ),
+            "case_id": QualityCase(project_id=project_id, question="Private?"),
+            "run_id": QualityRun(project_id=project_id),
             "endpoint_id": WebhookEndpoint(
                 project_id=project_id, url="https://example.com/private", secret="private"
             ),
         }
         session.add_all(rows.values())
+        await session.flush()
+        rows["request_id"] = ContactRequest(
+            project_id=project_id,
+            conversation_id=conversation.id,
+            message_id=rows["message_id"].id,
+            question_text="Private?",
+            contact="private@example.com",
+        )
+        session.add(rows["request_id"])
         await session.commit()
         key_id = await session.scalar(select(ApiKey.id).where(ApiKey.project_id == project_id))
         assert key_id
@@ -110,6 +137,7 @@ async def fill_project(project_id: str) -> dict[str, str]:
             "project_id": project_id,
             "key_id": key_id,
             "conversation_id": conversation.id,
+            "visitor_id": "visitor",
             **{name: row.id for name, row in rows.items()},
         }
 
@@ -126,13 +154,16 @@ def answer(response: Response) -> tuple[int, Any]:
     return response.status_code, response.json()
 
 
+@pytest.mark.parametrize("credentials", ["account and key", "key"])
 async def test_another_accounts_ids_look_like_ids_that_do_not_exist(
-    app: FastAPI, client: AsyncClient
+    app: FastAPI, client: AsyncClient, credentials: str
 ) -> None:
     owner = await sign_up(client, "owner@example.com")
     ids = await fill_project(owner["project_id"])
     outsider = await sign_up(client, "outsider@example.com")
     outsider.pop("project_id")
+    if credentials == "key":
+        outsider.pop("Authorization")
     before = await database()
 
     routes = id_routes(app)
@@ -145,7 +176,9 @@ async def test_another_accounts_ids_look_like_ids_that_do_not_exist(
         body = BODIES.get((method, path), {})
         theirs = await client.request(method, path.format(**ids), headers=outsider, **body)
         missing = await client.request(method, path.format(**unknown), headers=outsider, **body)
-        if theirs.status_code != 404 or answer(theirs) != answer(missing):
+        signed_in_only = (method, path) in SIGNED_IN_ONLY or (method, path) == READS_CANDIDATE_KEY
+        expected = 403 if credentials == "key" and signed_in_only else 404
+        if theirs.status_code != expected or answer(theirs) != answer(missing):
             failures.append(f"{method} {path}: {answer(theirs)}, unknown id: {answer(missing)}")
 
     assert failures == []

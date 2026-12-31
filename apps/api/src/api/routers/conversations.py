@@ -9,8 +9,9 @@ from sqlalchemy import ColumnElement, Select, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from ...db.models import Conversation, Message, Organization, Project, User
-from ..deps import CurrentUser, SessionDep, owned_project
+from ...db.models import Conversation, Message, Organization, Project
+from ...retention import delete_conversations, delete_visitor
+from ..deps import Actor, ManagingActor, SessionDep, owned_project
 from ..errors import NotFound
 
 LIKE_ESCAPE = "\\"
@@ -26,6 +27,7 @@ def _escape_like(term: str) -> str:
 
 
 router = APIRouter(prefix="/v1/conversations", tags=["conversations"])
+visitors = APIRouter(prefix="/v1/projects", tags=["conversations"])
 
 MAX_EXPORT_ROWS = 5000
 
@@ -42,6 +44,7 @@ EXPORT_COLUMNS = (
     "confidence_score",
     "feedback",
     "created_at",
+    "feedback_reason",
 )
 
 
@@ -52,10 +55,13 @@ class MessagePayload(BaseModel):
     citations: dict[str, Any]
     confidence_score: float | None
     feedback: str | None
+    feedback_reason: str | None = None
     prompt_tokens: int
     completion_tokens: int
     chat_model: str | None = None
     refused: bool = False
+    # The visitor stopped the answer or left while it was written; the content is what was sent.
+    stopped: bool = False
     duration_ms: float | None = None
     # Time before the answer started streaming: what the widget shows as "thought for".
     thinking_ms: float | None = None
@@ -119,6 +125,10 @@ class ConversationSummary(BaseModel):
 
 class ConversationDetail(ConversationSummary):
     messages: list[MessagePayload]
+
+
+class VisitorDeletion(BaseModel):
+    conversations: int
 
 
 class ConversationPage(BaseModel):
@@ -186,13 +196,13 @@ def _ordered(statement: Select[Any]) -> Select[Any]:
 
 
 async def _owned_conversation(
-    session: AsyncSession, user: User, conversation_id: str
+    session: AsyncSession, actor: Actor, conversation_id: str
 ) -> Conversation:
     result = await session.execute(
         select(Conversation)
         .join(Project, Conversation.project_id == Project.id)
         .join(Organization, Project.org_id == Organization.id)
-        .where(Conversation.id == conversation_id, Organization.owner_user_id == user.id)
+        .where(Conversation.id == conversation_id, actor.owns_project())
     )
     conversation = result.scalars().first()
     if conversation is None:
@@ -244,12 +254,13 @@ def _raw_export_row(conversation: Conversation, message: Message | None) -> tupl
         "" if confidence is None else confidence,
         "" if message is None else (message.feedback or ""),
         "" if message is None else message.created_at.isoformat(),
+        "" if message is None else (message.feedback_reason or ""),
     )
 
 
 @router.get("/export")
 async def export_conversations(
-    user: CurrentUser,
+    actor: ManagingActor,
     session: SessionDep,
     project_id: Annotated[str, Query()],
     channel: Annotated[str | None, Query()] = None,
@@ -258,7 +269,7 @@ async def export_conversations(
     end: Annotated[date | None, Query()] = None,
     search: Annotated[str | None, Query(alias="q")] = None,
 ) -> Response:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     clauses = _filters(project.id, channel, is_sandbox, start, end, search)
 
     result = await session.execute(
@@ -287,7 +298,7 @@ async def export_conversations(
 
 @router.get("", response_model=ConversationPage)
 async def list_conversations(
-    user: CurrentUser,
+    actor: ManagingActor,
     session: SessionDep,
     project_id: Annotated[str, Query()],
     channel: Annotated[str | None, Query()] = None,
@@ -299,7 +310,7 @@ async def list_conversations(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> ConversationPage:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     clauses = _filters(project.id, channel, is_sandbox, start, end, search)
     if completed_only:
         clauses.append(
@@ -329,9 +340,9 @@ async def list_conversations(
 
 @router.get("/{conversation_id}", response_model=ConversationDetail)
 async def get_conversation(
-    conversation_id: str, user: CurrentUser, session: SessionDep
+    conversation_id: str, actor: ManagingActor, session: SessionDep
 ) -> ConversationDetail:
-    conversation = await _owned_conversation(session, user, conversation_id)
+    conversation = await _owned_conversation(session, actor, conversation_id)
     result = await session.execute(
         select(Message)
         .where(Message.conversation_id == conversation.id)
@@ -345,10 +356,12 @@ async def get_conversation(
             citations=message.citations,
             confidence_score=message.confidence_score,
             feedback=message.feedback,
+            feedback_reason=message.feedback_reason,
             prompt_tokens=message.prompt_tokens,
             completion_tokens=message.completion_tokens,
             chat_model=_chat_model(message.retrieval_trace),
             refused=(message.retrieval_trace or {}).get("answered") is False,
+            stopped=(message.retrieval_trace or {}).get("stopped") is True,
             duration_ms=_duration_ms(message.retrieval_trace),
             thinking_ms=_thinking_ms(message.retrieval_trace),
             created_at=message.created_at,
@@ -362,7 +375,18 @@ async def get_conversation(
 
 
 @router.delete("/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_conversation(conversation_id: str, user: CurrentUser, session: SessionDep) -> None:
-    conversation = await _owned_conversation(session, user, conversation_id)
-    await session.delete(conversation)
+async def delete_conversation(
+    conversation_id: str, actor: ManagingActor, session: SessionDep
+) -> None:
+    conversation = await _owned_conversation(session, actor, conversation_id)
+    await delete_conversations(session, conversation.project_id, [conversation.id])
     await session.commit()
+
+
+@visitors.delete("/{project_id}/visitors/{visitor_id:path}")
+async def delete_visitor_data(
+    project_id: str, visitor_id: str, actor: ManagingActor, session: SessionDep
+) -> VisitorDeletion:
+    """Delete every conversation started with this ``visitor_id``."""
+    project = await owned_project(session, actor, project_id)
+    return VisitorDeletion(conversations=await delete_visitor(project.id, visitor_id))

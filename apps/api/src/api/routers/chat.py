@@ -13,8 +13,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ... import events, usage
 from ...config import get_settings
 from ...db.models import Conversation, Message, Project
+from ...db.session import session_scope
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
 from ...rag import pipeline
 from ...rag.fallback import MAX_PASSAGES, passages_reply
@@ -63,6 +65,12 @@ async def public_widget_config(context: KeyDep) -> dict[str, object]:
         "window_size": {
             "width": config.get("window_width") or 400,
             "height": config.get("window_height") or 640,
+        },
+        "conversation_memory": config.get("conversation_memory") or "tab",
+        "contact_form": {
+            "enabled": bool(config.get("contact_form_enabled")),
+            "privacy_notice": config.get("contact_privacy_notice") or "",
+            "privacy_url": config.get("contact_privacy_url"),
         },
     }
 
@@ -183,6 +191,7 @@ async def chat(
     payload: ChatRequest, request: Request, session: SessionDep, context: KeyDep
 ) -> StreamingResponse:
     project = context.project
+    await usage.ensure_available(session, project)
     runtime = _build_runtime(project)
 
     conversation = await _resolve_conversation(
@@ -192,6 +201,7 @@ async def chat(
 
     # Database defaults can give both messages the same timestamp in a transaction.
     sent_at = datetime.now(UTC)
+    conversation.last_message_at = sent_at
     session.add(
         Message(
             conversation_id=conversation.id,
@@ -213,7 +223,68 @@ async def chat(
     assistant_id = assistant.id
     conversation_locale = conversation.locale
     chat_provider, chat_model = project.chat_provider, project.chat_model
+    project_id = project.id
+    token_limit = project.monthly_token_limit
+    started = {
+        "project_id": project_id,
+        "conversation_id": conversation_id,
+        "channel": conversation.channel,
+        "is_sandbox": conversation.is_sandbox,
+        "locale": conversation_locale,
+    }
     await session.commit()
+    if payload.conversation_id is None:
+        await events.publish(project_id, "conversation.started", started)
+
+    collected: list[str] = []
+    ready: pipeline.PreparedAnswer | None = None
+    cited: list[int] = []
+    saved = False
+
+    async def count_tokens(database: AsyncSession) -> bool:
+        if ready is None:
+            return False
+        return await usage.record(
+            database, project_id, token_limit, ready.prompt_tokens, ready.completion_tokens
+        )
+
+    async def count_failed() -> None:
+        """The tokens of an answer that failed are spent all the same."""
+        await session.rollback()
+        if saved:
+            return
+        try:
+            reached = await count_tokens(session)
+            await session.commit()
+        except Exception:
+            # The visitor still has to hear that the answer failed.
+            logger.exception("could not count the tokens of a failed answer")
+            return
+        if reached:
+            await usage.announce_limit(project_id, token_limit)
+
+    async def keep_partial() -> None:
+        """Store what was sent before the visitor stopped the answer or left."""
+        if saved:
+            return
+        await session.rollback()
+        # The request's own session may already be closed when the client is gone.
+        async with session_scope() as own:
+            reached = await count_tokens(own)
+            stored = await own.get(Message, assistant_id)
+            if stored is None:
+                return
+            stored.content = "".join(collected).rstrip()
+            stored.retrieval_trace = (ready.trace.as_dict() if ready else {}) | {"stopped": True}
+            if ready is not None:
+                stored.prompt_tokens = ready.prompt_tokens
+                stored.completion_tokens = ready.completion_tokens
+                shown = [ready.citations[position] for position in cited] or ready.citations
+                stored.citations = {
+                    "items": [citation.as_dict() for citation in shown] if stored.content else []
+                }
+        if reached:
+            await usage.announce_limit(project_id, token_limit)
 
     async def event_stream() -> AsyncIterator[str]:
         # A failure after the response has started cannot change the status code, so it
@@ -222,7 +293,12 @@ async def chat(
             async with aclosing(answer_stream()) as frames:
                 async for frame in frames:
                     yield frame
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, GeneratorExit):
+            with CancelScope(shield=True):
+                try:
+                    await keep_partial()
+                except Exception:
+                    logger.exception("could not store a stopped answer: %s", conversation_id)
             raise
         except ModelFailure as failure:
             # Only the cause is logged: a provider's message can quote the visitor's text.
@@ -233,11 +309,11 @@ async def chat(
                 chat_model,
                 conversation_id,
             )
-            await session.rollback()
+            await count_failed()
             yield _frame("error", {"code": failure.code, "message": failure.message})
         except Exception:
             logger.exception("chat stream failed for conversation %s", conversation_id)
-            await session.rollback()
+            await count_failed()
             yield _frame(
                 "error",
                 {
@@ -247,6 +323,7 @@ async def chat(
             )
 
     async def answer_stream() -> AsyncGenerator[str]:
+        nonlocal ready, cited, saved
         yield _frame(
             "conversation",
             {"conversation_id": conversation_id, "message_id": assistant_id},
@@ -280,7 +357,7 @@ async def chat(
                 name, detail = stage
                 yield _frame("status", {"stage": name, **detail})
             try:
-                prepared = task.result()
+                prepared = ready = task.result()
             except Exception as exc:
                 if is_provider_error(exc):
                     raise classify_model_failure(exc) from None
@@ -296,15 +373,26 @@ async def chat(
             stored.citations = {"items": [citation.as_dict() for citation in prepared.citations]}
             stored.confidence_score = prepared.confidence
             stored.retrieval_trace = prepared.trace.as_dict()
-            await session.commit()
+        await session.commit()
+        if (gap := prepared.new_gap) is not None:
+            await events.publish(
+                project_id,
+                "knowledge_gap.created",
+                {
+                    "project_id": project_id,
+                    "knowledge_gap_id": gap.id,
+                    "question": gap.question_text,
+                    "conversation_id": conversation_id,
+                },
+            )
 
-        collected: list[str] = []
         choices = OptionsFilter()
         markers = CitationMarkers(
             len(prepared.citations),
             inline=get_settings().inline_citations_enabled,
             check=SourceCheck([chunk.content for chunk in prepared.chunks]),
         )
+        cited = markers.cited
         options: list[str] = []
         failure: ModelFailure | None = None
         try:
@@ -375,7 +463,11 @@ async def chat(
             stored.prompt_tokens = prepared.prompt_tokens
             stored.completion_tokens = prepared.completion_tokens
 
+        reached = await count_tokens(session)
         await session.commit()
+        saved = True
+        if reached:
+            await usage.announce_limit(project_id, token_limit)
 
         yield _frame(
             "done",

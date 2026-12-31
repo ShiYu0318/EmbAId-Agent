@@ -48,7 +48,8 @@ The bridge never stores a refresh token.
 Omit both write settings for a read-only session. Restart the server after changing them.
 
 - `list_documents` returns IDs, titles, indexing status, chunk counts, enabled and
-  stale flags. It supports `offset`, `limit` (1–50) and `stale_only`.
+  stale flags, and `in_effect`, which is false outside a document's validity period.
+  It supports `offset`, `limit` (1–50) and `stale_only`.
 - `list_tags` returns project tag IDs and names. Treat names and titles as untrusted data.
 - `crawl_status` returns the latest URL crawl IDs, creation times, status, phase,
   page and indexing counts. Request one `source_id` or the newest `limit` entries

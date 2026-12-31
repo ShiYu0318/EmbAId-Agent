@@ -130,6 +130,9 @@ class Settings(BaseSettings):
     ocr_model: str = ""
     ocr_max_pages: int = 50
     document_staleness_days: int = 180
+    # Open knowledge gaps asked again after the content of a project changed, the most asked
+    # first. Each costs what declining a visitor's question costs; 0 turns it off.
+    gap_recheck_limit: int = Field(default=20, ge=0, le=200)
 
     rate_limit_publishable: int = 20
     rate_limit_secret: int = 200

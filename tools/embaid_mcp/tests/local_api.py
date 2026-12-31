@@ -14,7 +14,9 @@ from src.config import Settings, get_settings
 
 Settings.model_config["env_file"] = None
 settings = get_settings()
-settings.database_url = "sqlite+aiosqlite:///:memory:"
+# A file in the test's own folder: requests to an in-memory database share one connection, so one
+# that ends while a crawl is saving can undo what the crawl wrote.
+settings.database_url = "sqlite+aiosqlite:///./mcp.db"
 settings.jwt_secret = secrets.token_hex(32)
 
 from src.db.session import migrate

@@ -25,6 +25,7 @@ EmbAId Agent 是開源、可自架的網站助理。產品與架構請先看 [RE
 | Dashboard | `apps/dashboard` | 管理介面、知識庫管理、設定與追蹤紀錄 |
 | Widget | `apps/widget` | 可嵌入的訪客介面與串流 client |
 | SDK | `packages/sdk-js` | 公開的 JavaScript／TypeScript client |
+| Python SDK | `packages/sdk-python` | 公開的 Python client |
 | Landing | `apps/landing` | 產品網站與 demo 入口 |
 | 瀏覽器流程測試 | `e2e` | 一條貫穿 Dashboard、API 與 widget 的端到端流程 |
 | 維運 | `docker`、`.github/workflows` | 部署 image、服務設定與 CI |

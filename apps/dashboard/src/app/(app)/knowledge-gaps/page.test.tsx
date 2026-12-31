@@ -10,6 +10,8 @@ const mocks = vi.hoisted(() => ({
   draft: vi.fn(),
   approve: vi.fn(),
   dismiss: vi.fn(),
+  resolve: vi.fn(),
+  recheck: vi.fn(),
 }));
 
 vi.mock("@/lib/project-context", () => ({
@@ -18,7 +20,7 @@ vi.mock("@/lib/project-context", () => ({
 vi.mock("@/lib/auth/context", () => ({
   useAuth: () => ({
     api: {
-      knowledgeGaps: { list: mocks.list, draft: mocks.draft, approve: mocks.approve, dismiss: mocks.dismiss },
+      knowledgeGaps: mocks,
     },
   }),
 }));
@@ -30,6 +32,8 @@ const gap: KnowledgeGap = {
   occurrence_count: 2,
   draft_answer: null,
   status: "open",
+  checked_at: null,
+  answerable_at: null,
   created_at: "2026-12-17T10:00:00Z",
   updated_at: "2026-12-17T10:00:00Z",
 };
@@ -81,5 +85,30 @@ describe("KnowledgeGapsPage", () => {
     expect(screen.queryByRole("button", { name: "Approve & publish" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Regenerate" })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it("offers to settle a question the knowledge base answers by now", async () => {
+    mocks.list
+      .mockResolvedValueOnce([{ ...gap, answerable_at: "2026-12-28T10:00:00Z" }])
+      .mockResolvedValue([{ ...gap, status: "resolved" }]);
+    mocks.resolve.mockResolvedValue({ ...gap, status: "resolved" });
+    renderPage();
+    expect(await screen.findByText(/can answer this now/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Mark as resolved" }));
+
+    expect(await screen.findByText("Resolved")).toBeInTheDocument();
+    expect(mocks.resolve).toHaveBeenCalledWith("gap-1");
+  });
+
+  it("says how many questions are being checked again", async () => {
+    mocks.recheck.mockResolvedValue({ questions: 1 });
+    renderPage();
+    expect(await screen.findByText(/asked again when the content changes/)).toBeInTheDocument();
+    expect(screen.queryByText(/can answer this now/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+
+    expect(await screen.findByText(/Checking 1 question\./)).toBeInTheDocument();
   });
 });

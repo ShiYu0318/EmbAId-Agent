@@ -25,6 +25,8 @@ export type DocumentStatus = "pending" | "processing" | "ready" | "failed";
 export type GapStatus = "open" | "draft_ready" | "resolved";
 export type FeedbackValue = "up" | "down";
 
+export type FeedbackReason = "incorrect" | "incomplete" | "outdated" | "irrelevant";
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -78,6 +80,10 @@ export interface Project {
   retrieval_candidates?: number | null;
   retrieval_top_k?: number | null;
   rerank_min_score?: number | null;
+  /** null keeps conversations until they are deleted by hand. */
+  conversation_retention_days?: number | null;
+  /** null sets no limit. */
+  monthly_token_limit?: number | null;
   retrieval_defaults?: { candidates: number; top_k: number; rerank_min_score: number };
   created_at: string;
 }
@@ -108,6 +114,18 @@ export interface ProjectUpdateBody {
   retrieval_candidates?: number | null;
   retrieval_top_k?: number | null;
   rerank_min_score?: number | null;
+  conversation_retention_days?: number | null;
+  monthly_token_limit?: number | null;
+}
+
+/** Tokens used by answers this calendar month, UTC. */
+export interface Usage {
+  month: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  monthly_token_limit: number | null;
+  limit_reached: boolean;
+  resets_at: string;
 }
 
 /** Starter questions the API wrote from the crawled site, offered as drafts. */
@@ -136,6 +154,12 @@ export interface WidgetConfig {
   mascot_size: number;
   window_width: number;
   window_height: number;
+  /** "browser" keeps a visitor's conversation across tabs and visits for a day. */
+  conversation_memory: "tab" | "browser";
+  contact_form_enabled: boolean;
+  /** Empty shows the widget's own sentence. */
+  contact_privacy_notice: string;
+  contact_privacy_url: string | null;
 }
 
 export interface ProjectTemplate {
@@ -231,6 +255,11 @@ export interface DocumentSummary {
   token_count: number;
   is_stale: boolean;
   last_verified_at: string | null;
+  valid_from?: string | null;
+  /** The first moment no longer covered. */
+  valid_until?: string | null;
+  /** False outside the validity period: kept, but not used in answers. */
+  in_effect?: boolean;
   created_at: string;
   tags: string[];
 }
@@ -238,6 +267,8 @@ export interface DocumentSummary {
 export interface DocumentUpdateBody {
   title?: string;
   enabled?: boolean;
+  valid_from?: string | null;
+  valid_until?: string | null;
 }
 
 export interface DocumentChunk {
@@ -290,6 +321,9 @@ export interface ConversationMessage {
   citations: MessageCitations | Record<string, never>;
   confidence_score: number | null;
   feedback: FeedbackValue | null;
+  feedback_reason?: FeedbackReason | null;
+  /** The visitor stopped this answer or left while it was written. */
+  stopped?: boolean;
   prompt_tokens: number;
   completion_tokens: number;
   /** "provider/model" that wrote the answer; absent for refusals and older messages. */
@@ -421,8 +455,90 @@ export interface KnowledgeGap {
   occurrence_count: number;
   draft_answer: string | null;
   status: GapStatus;
+  checked_at: string | null;
+  /** Since when the knowledge base answers it. */
+  answerable_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export type ContactStatus = "open" | "handled";
+
+export interface ContactRequest {
+  id: string;
+  project_id: string;
+  conversation_id: string;
+  message_id: string;
+  channel: string;
+  question_text: string;
+  contact: string;
+  note: string | null;
+  status: ContactStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ContactRequestPage {
+  items: ContactRequest[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export type QualityExpected = "answer" | "refuse";
+
+export interface QualityCase {
+  id: string;
+  project_id: string;
+  question: string;
+  expected: QualityExpected;
+  document_id: string | null;
+  document_title: string | null;
+  created_at: string;
+}
+
+export interface QualityRunSettings {
+  chat_model: string;
+  embedding_model: string;
+  confidence_threshold: number;
+  candidates: number;
+  top_k: number;
+  system_prompt: string;
+  documents: number;
+}
+
+export interface QualityRun {
+  id: string;
+  project_id: string;
+  status: "queued" | "running" | "done" | "failed";
+  error: string | null;
+  settings: Partial<QualityRunSettings>;
+  total: number;
+  passed: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface QualityResult {
+  case_id: string | null;
+  question: string;
+  expected: QualityExpected;
+  expected_title: string | null;
+  passed: boolean;
+  /** "refused", "answered", "wrong_source", "source_missing" or the code of a model failure. */
+  reason: string | null;
+  answer: string;
+  confidence: number | null;
+  sources: { document_id: string; title: string }[];
+  duration_ms: number | null;
+  change: "fixed" | "broken" | "same" | "new" | null;
+  previous_answer: string | null;
+  previous_reason: string | null;
+}
+
+export interface QualityRunDetail extends QualityRun {
+  compared_with: QualityRun | null;
+  results: QualityResult[];
 }
 
 export interface GapDraft {
@@ -458,6 +574,7 @@ export interface Analytics {
   refusal_rate: number;
   thumbs_up: number;
   thumbs_down: number;
+  feedback_reasons?: Partial<Record<FeedbackReason, number>>;
   satisfaction_rate: number | null;
   average_confidence: number | null;
   prompt_tokens: number;

@@ -127,6 +127,9 @@ class PreparedAnswer:
     prompt_tokens: int = 0
     completion_tokens: int = 0
 
+    # Set when this question opened a knowledge gap, and not when it was counted on an open one.
+    new_gap: FlaggedQuestion | None = None
+
     @property
     def needs_model(self) -> bool:
         return self.messages is not None
@@ -154,6 +157,7 @@ async def flag_question(session: AsyncSession, project: Project, question: str) 
     existing = result.scalars().first()
     if existing is not None:
         existing.occurrence_count += 1
+        existing.answerable_at = None
         return existing
 
     flagged = FlaggedQuestion(
@@ -417,6 +421,7 @@ async def prepare(
     on_stage: StageCallback | None = None,
     *,
     conversation_locale: str | None = None,
+    record_gap: bool = True,
 ) -> PreparedAnswer:
     async def stage(name: str, **detail: object) -> None:
         if on_stage is not None:
@@ -569,6 +574,7 @@ async def prepare(
         )
         trace.answered = False
         logged = not overrides_instructions(question)
+        gap: FlaggedQuestion | None = None
         if not logged:
             # Refused the same way, but there is no answer to add, so it is not a gap.
             trace.refusal_reason = "instruction_override"
@@ -576,8 +582,10 @@ async def prepare(
             trace.refusal_reason = "low_confidence"
             # A follow-up such as "那要準備哪些文件？" means nothing on the gaps page; the
             # rewritten query carries the topic it was about (the rewrite only runs on follow-ups).
-            await flag_question(session, project, rewritten.strip() or question)
+            if record_gap:
+                gap = await flag_question(session, project, rewritten.strip() or question)
         return prepared(
+            new_gap=gap if gap is not None and gap.occurrence_count == 1 else None,
             chunks=chunks,
             answer=refusal_text(resolved_locale, logged=logged),
             confidence=reported,

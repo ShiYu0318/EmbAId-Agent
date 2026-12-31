@@ -12,7 +12,14 @@ from ...rag.starters import GENERATED_KEY, generate_starter_questions
 from ...search.factory import get_search_backend
 from ...storage import get_storage
 from .. import validation
-from ..deps import CurrentUser, SessionDep, owned_organization, owned_project
+from ..deps import (
+    CurrentUser,
+    ManagingActor,
+    SessionDep,
+    SignedInActor,
+    owned_organization,
+    owned_project,
+)
 from ..errors import ApiError, ProviderUnavailable
 from ..services.templates import PersonaTemplate, get_template, list_templates, template_keys
 
@@ -32,7 +39,14 @@ class ProjectCreate(BaseModel):
     staleness_days: int | None = Field(default=None, ge=1, le=3650)
 
 
-NULLABLE = {"system_prompt", "retrieval_candidates", "retrieval_top_k", "rerank_min_score"}
+NULLABLE = {
+    "system_prompt",
+    "retrieval_candidates",
+    "retrieval_top_k",
+    "rerank_min_score",
+    "conversation_retention_days",
+    "monthly_token_limit",
+}
 
 
 class RetrievalDefaults(BaseModel):
@@ -54,12 +68,14 @@ class ProjectUpdate(BaseModel):
     retrieval_candidates: int | None = Field(default=None, ge=5, le=100)
     retrieval_top_k: int | None = Field(default=None, ge=1, le=12)
     rerank_min_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    conversation_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    monthly_token_limit: int | None = Field(default=None, ge=1, le=10**12)
 
     @model_validator(mode="before")
     @classmethod
     def _reject_nulls(cls, data: Any) -> Any:
-        # Leaving a field out means "keep it". The system prompt and the retrieval
-        # overrides can be cleared with null (back to the default); the other columns are
+        # Leaving a field out means "keep it". The system prompt, the retrieval overrides and
+        # the limits can be cleared with null (back to the default); the other columns are
         # required, so a null would fail on write.
         if isinstance(data, dict):
             nulls = sorted(
@@ -88,6 +104,8 @@ class ProjectPayload(BaseModel):
     retrieval_top_k: int | None = None
     rerank_min_score: float | None = None
     retrieval_defaults: RetrievalDefaults
+    conversation_retention_days: int | None = None
+    monthly_token_limit: int | None = None
     created_at: datetime
 
 
@@ -111,10 +129,18 @@ class WidgetConfigPayload(BaseModel):
     mascot_size: int = Field(default=120, ge=64, le=240)
     window_width: int = Field(default=400, ge=320, le=720)
     window_height: int = Field(default=640, ge=420, le=900)
+    # "browser" keeps a visitor's conversation across tabs and visits, for a day after the last
+    # message. Not the default, because the next person at a shared computer could read it.
+    conversation_memory: Literal["tab", "browser"] = "tab"
+    # Off until the owner turns it on: it collects personal data the owner answers for.
+    contact_form_enabled: bool = False
+    # Shown above the form's button; empty shows the widget's own sentence.
+    contact_privacy_notice: str = Field(default="", max_length=500)
+    contact_privacy_url: str | None = Field(default=None, max_length=2000)
 
-    @field_validator("bot_avatar_url", "mascot_url")
+    @field_validator("bot_avatar_url", "mascot_url", "contact_privacy_url")
     @classmethod
-    def _image_is_http(cls, value: str | None) -> str | None:
+    def _url_is_http(cls, value: str | None) -> str | None:
         return validation.http_url(value)
 
     @field_validator("accent_color")
@@ -173,6 +199,8 @@ def _project_payload(project: Project) -> ProjectPayload:
         retrieval_top_k=project.retrieval_top_k,
         rerank_min_score=project.rerank_min_score,
         retrieval_defaults=_retrieval_defaults(),
+        conversation_retention_days=project.conversation_retention_days,
+        monthly_token_limit=project.monthly_token_limit,
         created_at=project.created_at,
     )
 
@@ -224,7 +252,7 @@ def _resolve_template(key: str | None) -> PersonaTemplate | None:
 
 
 @router.get("/project-templates", response_model=list[TemplatePayload])
-async def list_project_templates(user: CurrentUser) -> list[TemplatePayload]:
+async def list_project_templates(actor: ManagingActor) -> list[TemplatePayload]:
     return [_template_payload(template) for template in list_templates()]
 
 
@@ -268,27 +296,27 @@ async def create_project(
 
 
 @router.get("/projects", response_model=list[ProjectPayload])
-async def list_projects(user: CurrentUser, session: SessionDep) -> list[ProjectPayload]:
+async def list_projects(actor: ManagingActor, session: SessionDep) -> list[ProjectPayload]:
     result = await session.execute(
         select(Project)
         .join(Organization, Project.org_id == Organization.id)
-        .where(Organization.owner_user_id == user.id)
+        .where(actor.owns_project())
         .order_by(Project.created_at.desc())
     )
     return [_project_payload(project) for project in result.scalars().all()]
 
 
 @router.get("/projects/{project_id}", response_model=ProjectPayload)
-async def get_project(project_id: str, user: CurrentUser, session: SessionDep) -> ProjectPayload:
-    project = await owned_project(session, user, project_id)
+async def get_project(project_id: str, actor: ManagingActor, session: SessionDep) -> ProjectPayload:
+    project = await owned_project(session, actor, project_id)
     return _project_payload(project)
 
 
 @router.patch("/projects/{project_id}", response_model=ProjectPayload)
 async def update_project(
-    project_id: str, payload: ProjectUpdate, user: CurrentUser, session: SessionDep
+    project_id: str, payload: ProjectUpdate, actor: ManagingActor, session: SessionDep
 ) -> ProjectPayload:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     _validate_providers(payload.chat_provider, payload.embedding_provider)
 
     for field, value in payload.model_dump(exclude_unset=True).items():
@@ -299,8 +327,8 @@ async def update_project(
 
 
 @router.delete("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_project(project_id: str, user: CurrentUser, session: SessionDep) -> Response:
-    project = await owned_project(session, user, project_id)
+async def delete_project(project_id: str, actor: SignedInActor, session: SessionDep) -> Response:
+    project = await owned_project(session, actor, project_id)
     # First, so that a failure here leaves the project in place and it can be deleted again.
     await get_search_backend().delete_project(project.id)
     await get_storage().delete_prefix(f"{project.id}/")
@@ -312,17 +340,17 @@ async def delete_project(project_id: str, user: CurrentUser, session: SessionDep
 
 @router.get("/projects/{project_id}/widget-config", response_model=WidgetConfigPayload)
 async def get_widget_config(
-    project_id: str, user: CurrentUser, session: SessionDep
+    project_id: str, actor: ManagingActor, session: SessionDep
 ) -> WidgetConfigPayload:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     return WidgetConfigPayload(**(project.widget_config or {}))
 
 
 @router.put("/projects/{project_id}/widget-config", response_model=WidgetConfigPayload)
 async def replace_widget_config(
-    project_id: str, payload: WidgetConfigPayload, user: CurrentUser, session: SessionDep
+    project_id: str, payload: WidgetConfigPayload, actor: ManagingActor, session: SessionDep
 ) -> WidgetConfigPayload:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     previous = project.widget_config or {}
     config: dict[str, Any] = payload.model_dump()
     # Drafts written from the crawled site are not part of the editable config; keep them.
@@ -350,23 +378,23 @@ def _generated(config: dict[str, Any] | None) -> GeneratedQuestionsPayload:
 
 @router.get("/projects/{project_id}/generated-questions", response_model=GeneratedQuestionsPayload)
 async def get_generated_questions(
-    project_id: str, user: CurrentUser, session: SessionDep
+    project_id: str, actor: ManagingActor, session: SessionDep
 ) -> GeneratedQuestionsPayload:
     """Starter questions written from the crawled site, offered as drafts in Widget Studio."""
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     return _generated(project.widget_config)
 
 
 @router.post("/projects/{project_id}/generated-questions", response_model=GeneratedQuestionsPayload)
 async def regenerate_questions(
-    project_id: str, user: CurrentUser, session: SessionDep
+    project_id: str, actor: ManagingActor, session: SessionDep
 ) -> GeneratedQuestionsPayload:
     """Write the drafts again from the project's current documents."""
-    await owned_project(session, user, project_id)
+    await owned_project(session, actor, project_id)
     try:
         await generate_starter_questions(project_id)
     except ProviderNotConfiguredError as exc:
         raise ProviderUnavailable(str(exc)) from exc
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     await session.refresh(project)
     return _generated(project.widget_config)

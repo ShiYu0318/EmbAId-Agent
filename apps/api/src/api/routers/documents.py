@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Query, Response, status
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import Integer, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,12 +19,11 @@ from ...db.models import (
     Organization,
     Project,
     Tag,
-    User,
 )
 from ...search.factory import get_search_backend
 from ...storage import document_prefix, get_storage
-from ..deps import CurrentUser, SessionDep, owned_project
-from ..errors import Conflict, NotFound
+from ..deps import Actor, ManagingActor, SessionDep, owned_project
+from ..errors import Conflict, InvalidPeriod, NotFound
 
 router = APIRouter(prefix="/v1", tags=["documents"])
 
@@ -50,12 +49,12 @@ def _tag_payload(tag: Tag) -> TagPayload:
     )
 
 
-async def _owned_tag(session: AsyncSession, user: User, tag_id: str) -> Tag:
+async def _owned_tag(session: AsyncSession, actor: Actor, tag_id: str) -> Tag:
     result = await session.execute(
         select(Tag)
         .join(Project, Tag.project_id == Project.id)
         .join(Organization, Project.org_id == Organization.id)
-        .where(Tag.id == tag_id, Organization.owner_user_id == user.id)
+        .where(Tag.id == tag_id, actor.owns_project())
     )
     tag = result.scalars().first()
     if tag is None:
@@ -64,8 +63,8 @@ async def _owned_tag(session: AsyncSession, user: User, tag_id: str) -> Tag:
 
 
 @router.get("/projects/{project_id}/tags", response_model=list[TagPayload])
-async def list_tags(project_id: str, user: CurrentUser, session: SessionDep) -> list[TagPayload]:
-    project = await owned_project(session, user, project_id)
+async def list_tags(project_id: str, actor: ManagingActor, session: SessionDep) -> list[TagPayload]:
+    project = await owned_project(session, actor, project_id)
     result = await session.execute(
         select(Tag).where(Tag.project_id == project.id).order_by(Tag.name)
     )
@@ -76,9 +75,9 @@ async def list_tags(project_id: str, user: CurrentUser, session: SessionDep) -> 
     "/projects/{project_id}/tags", response_model=TagPayload, status_code=status.HTTP_201_CREATED
 )
 async def create_tag(
-    project_id: str, payload: TagCreate, user: CurrentUser, session: SessionDep
+    project_id: str, payload: TagCreate, actor: ManagingActor, session: SessionDep
 ) -> TagPayload:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     tag = Tag(project_id=project.id, name=payload.name)
     session.add(tag)
     try:
@@ -91,9 +90,9 @@ async def create_tag(
 
 @router.patch("/tags/{tag_id}", response_model=TagPayload)
 async def update_tag(
-    tag_id: str, payload: TagUpdate, user: CurrentUser, session: SessionDep
+    tag_id: str, payload: TagUpdate, actor: ManagingActor, session: SessionDep
 ) -> TagPayload:
-    tag = await _owned_tag(session, user, tag_id)
+    tag = await _owned_tag(session, actor, tag_id)
     tag.name = payload.name
     try:
         await session.commit()
@@ -104,8 +103,8 @@ async def update_tag(
 
 
 @router.delete("/tags/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_tag(tag_id: str, user: CurrentUser, session: SessionDep) -> Response:
-    tag = await _owned_tag(session, user, tag_id)
+async def delete_tag(tag_id: str, actor: ManagingActor, session: SessionDep) -> Response:
+    tag = await _owned_tag(session, actor, tag_id)
     await session.delete(tag)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -135,6 +134,10 @@ class DocumentPayload(BaseModel):
     token_count: int
     is_stale: bool
     last_verified_at: datetime | None
+    valid_from: datetime | None = None
+    valid_until: datetime | None = None
+    # False before valid_from and from valid_until on: the document is not used in answers.
+    in_effect: bool = True
     created_at: datetime
     tags: list[str] = Field(default_factory=list)
 
@@ -203,6 +206,11 @@ async def _chunk_stats(session: AsyncSession, document_id: str) -> tuple[int, in
     return int(row[0]), _estimate_tokens(int(row[1]), int(row[2]))
 
 
+def _as_utc(value: datetime | None) -> datetime | None:
+    """SQLite returns the stored UTC time without its zone."""
+    return value.replace(tzinfo=UTC) if value is not None and value.tzinfo is None else value
+
+
 def _document_payload(
     document: Document, chunk_count: int, token_count: int, cutoff: datetime, tags: list[str]
 ) -> DocumentPayload:
@@ -210,6 +218,8 @@ def _document_payload(
     # Older workers persisted raw exception strings, which can contain provider credentials.
     if error and document.ingestion_step is None and re.match(r"^[A-Za-z_]\w*:", error):
         error = "A previous ingestion attempt failed. Retry ingestion for updated details."
+    now = datetime.now(UTC)
+    starts, ends = _as_utc(document.valid_from), _as_utc(document.valid_until)
     return DocumentPayload(
         id=document.id,
         project_id=document.project_id,
@@ -225,17 +235,20 @@ def _document_payload(
         token_count=token_count,
         is_stale=_is_stale(document, cutoff),
         last_verified_at=document.last_verified_at,
+        valid_from=starts,
+        valid_until=ends,
+        in_effect=(starts is None or starts <= now) and (ends is None or ends > now),
         created_at=document.created_at,
         tags=tags,
     )
 
 
-async def _owned_document(session: AsyncSession, user: User, document_id: str) -> Document:
+async def _owned_document(session: AsyncSession, actor: Actor, document_id: str) -> Document:
     result = await session.execute(
         select(Document)
         .join(Project, Document.project_id == Project.id)
         .join(Organization, Project.org_id == Organization.id)
-        .where(Document.id == document_id, Organization.owner_user_id == user.id)
+        .where(Document.id == document_id, actor.owns_project())
     )
     document = result.scalars().first()
     if document is None:
@@ -260,14 +273,14 @@ async def _tags_for(session: AsyncSession, document_ids: list[str]) -> dict[str,
 @router.get("/projects/{project_id}/documents", response_model=list[DocumentPayload])
 async def list_documents(
     project_id: str,
-    user: CurrentUser,
+    actor: ManagingActor,
     session: SessionDep,
     document_status: str | None = Query(default=None, alias="status"),
     stale_only: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> list[DocumentPayload]:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     cutoff = _staleness_cutoff(project)
 
     query = select(Document).where(Document.project_id == project.id)
@@ -311,8 +324,10 @@ async def list_documents(
 
 
 @router.get("/documents/{document_id}", response_model=DocumentDetail)
-async def get_document(document_id: str, user: CurrentUser, session: SessionDep) -> DocumentDetail:
-    document = await _owned_document(session, user, document_id)
+async def get_document(
+    document_id: str, actor: ManagingActor, session: SessionDep
+) -> DocumentDetail:
+    document = await _owned_document(session, actor, document_id)
     project = await session.get(Project, document.project_id)
     if project is None:
         raise NotFound("project not found")
@@ -349,13 +364,16 @@ async def get_document(document_id: str, user: CurrentUser, session: SessionDep)
 class DocumentUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=500)
     enabled: bool | None = None
+    # With a time zone, so the period does not depend on where the server runs. Null clears it.
+    valid_from: AwareDatetime | None = None
+    valid_until: AwareDatetime | None = None
 
 
 @router.patch("/documents/{document_id}", response_model=DocumentPayload)
 async def update_document(
-    document_id: str, payload: DocumentUpdate, user: CurrentUser, session: SessionDep
+    document_id: str, payload: DocumentUpdate, actor: ManagingActor, session: SessionDep
 ) -> DocumentPayload:
-    document = await _owned_document(session, user, document_id)
+    document = await _owned_document(session, actor, document_id)
     project = await session.get(Project, document.project_id)
     if project is None:
         raise NotFound("project not found")
@@ -364,6 +382,12 @@ async def update_document(
         document.title = payload.title
     if payload.enabled is not None:
         document.enabled = payload.enabled
+    for name in {"valid_from", "valid_until"} & payload.model_fields_set:
+        value = getattr(payload, name)
+        setattr(document, name, value.astimezone(UTC) if value else None)
+    starts, ends = _as_utc(document.valid_from), _as_utc(document.valid_until)
+    if starts and ends and starts >= ends:
+        raise InvalidPeriod
     await session.commit()
 
     chunk_count, token_count = await _chunk_stats(session, document.id)
@@ -382,8 +406,8 @@ async def purge_document(session: AsyncSession, document: Document) -> None:
 
 
 @router.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_document(document_id: str, user: CurrentUser, session: SessionDep) -> Response:
-    document = await _owned_document(session, user, document_id)
+async def delete_document(document_id: str, actor: ManagingActor, session: SessionDep) -> Response:
+    document = await _owned_document(session, actor, document_id)
     await purge_document(session, document)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -391,9 +415,9 @@ async def delete_document(document_id: str, user: CurrentUser, session: SessionD
 
 @router.post("/documents/{document_id}/verify", response_model=DocumentPayload)
 async def verify_document(
-    document_id: str, user: CurrentUser, session: SessionDep
+    document_id: str, actor: ManagingActor, session: SessionDep
 ) -> DocumentPayload:
-    document = await _owned_document(session, user, document_id)
+    document = await _owned_document(session, actor, document_id)
     project = await session.get(Project, document.project_id)
     if project is None:
         raise NotFound("project not found")
@@ -414,9 +438,9 @@ class DocumentTagUpdate(BaseModel):
 
 @router.put("/documents/{document_id}/tags", response_model=DocumentPayload)
 async def set_document_tags(
-    document_id: str, payload: DocumentTagUpdate, user: CurrentUser, session: SessionDep
+    document_id: str, payload: DocumentTagUpdate, actor: ManagingActor, session: SessionDep
 ) -> DocumentPayload:
-    document = await _owned_document(session, user, document_id)
+    document = await _owned_document(session, actor, document_id)
     project = await session.get(Project, document.project_id)
     if project is None:
         raise NotFound("project not found")

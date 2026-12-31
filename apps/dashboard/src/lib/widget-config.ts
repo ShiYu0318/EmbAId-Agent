@@ -18,6 +18,10 @@ export const DEFAULT_WIDGET_CONFIG: WidgetConfig = {
   mascot_size: 120,
   window_width: 400,
   window_height: 640,
+  conversation_memory: "tab",
+  contact_form_enabled: false,
+  contact_privacy_notice: "",
+  contact_privacy_url: null,
 };
 
 export function isWidgetCustomized(config: WidgetConfig): boolean {
