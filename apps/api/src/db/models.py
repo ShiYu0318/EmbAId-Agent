@@ -273,6 +273,10 @@ class FlaggedQuestion(Base):
     occurrence_count: Mapped[int] = mapped_column(Integer, default=1)
     draft_answer: Mapped[str | None] = mapped_column(Text, default=None)
     status: Mapped[str] = mapped_column(String(20), default="open")
+    # When the question was last asked again after the content changed, and since when the
+    # knowledge base answers it. A visitor who is declined again clears the second.
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    answerable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = _now_column()
     updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
 

@@ -176,6 +176,9 @@ export function createApi(client: ApiClient) {
       approve: (id: string, body: { answer?: string; title?: string }) =>
         client.post<GapApproved>(`/v1/knowledge-gaps/${id}/approve`, body),
       dismiss: (id: string) => client.delete<void>(`/v1/knowledge-gaps/${id}`),
+      resolve: (id: string) => client.post<KnowledgeGap>(`/v1/knowledge-gaps/${id}/resolve`),
+      recheck: (projectId: string) =>
+        client.post<{ questions: number }>(`/v1/projects/${projectId}/knowledge-gaps/recheck`),
     },
 
     contactRequests: {

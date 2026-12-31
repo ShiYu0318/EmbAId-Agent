@@ -572,7 +572,9 @@ flowchart LR
 2. **起草。** 對話模型用專案的語言起草答案，只使用重排序器認為和問題相關的段落。沒有相關段落時，草稿是一份留空的範本而不是瞎猜，
    也不會呼叫模型。段落沒寫到的事實會標成「【待補充】」（英文為 *[To fill in]*）。
 3. **核准。** 還有任何空格時無法核准，已經解決的缺口也不能再起草或發布。核准的答案會變成一份文件並立即索引，下一位訪客就能得到附引用的回答。
-4. **略過**不該回答的缺口，它會離開佇列。
+4. **重新檢查。** 內容有變動時，被問最多次的未解決問題（`GAP_RECHECK_LIMIT`，預設 20 題）會再走一次檢索和證據判斷，不需要訪客重問。
+   現在答得出來的會加上標示，由你決定是否算解決。
+5. **略過**不該回答的缺口，它會離開佇列。
 
 ---
 
@@ -937,6 +939,7 @@ LANDING_DASHBOARD_URL=https://app.example.com node apps/landing/build.mjs
 | `OCR_PROVIDER`、`OCR_MODEL` | 專案的對話模型 | 模型必須能讀圖；掃描頁會送到該供應商。設為 `OCR_PROVIDER=local` 會改在 API 主機上用 RapidOCR 辨識，需要 `ocr-local` extra。 |
 | `OCR_MAX_PAGES` | 50 | 超過頁數的掃描文件直接失敗，避免費用失控。 |
 | `DOCUMENT_STALENESS_DAYS` | 180 | 文件超過這個天數就降權。 |
+| `GAP_RECHECK_LIMIT` | 20 | 內容變動後重問幾個未解決的知識缺口。每題的成本等於婉拒一次提問；0 表示關閉。 |
 
 ### 訪客模式設定
 
@@ -1191,6 +1194,8 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `GET` | `/v1/projects/{id}/knowledge-gaps` | 依頻率排序的未回答問題 |
 | `POST` | `/v1/knowledge-gaps/{id}/draft-answer` | 根據相關段落起草，段落沒寫到的部分留空 |
 | `POST` | `/v1/knowledge-gaps/{id}/approve` | 把答案發布進知識庫（還有空格或已經解決時會拒絕） |
+| `POST` | `/v1/projects/{id}/knowledge-gaps/recheck` | 立刻重問還沒解決的問題（`202`） |
+| `POST` | `/v1/knowledge-gaps/{id}/resolve` | 標為已解決，不發布文件 |
 | `DELETE` | `/v1/knowledge-gaps/{id}` | 略過 |
 | `GET` | `/v1/projects/{id}/contact-requests` | 希望由真人回覆的訪客，新的在前；可依 `status`（`open`、`handled`）篩選，以 `limit` 和 `offset` 分頁 |
 | `GET` `PATCH` `DELETE` | `/v1/contact-requests/{id}` | 讀取、標為 `open` 或 `handled`，或連同聯絡方式一起刪除 |

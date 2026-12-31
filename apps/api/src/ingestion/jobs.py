@@ -10,7 +10,7 @@ from uuid import uuid4
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .. import events
+from .. import events, gaps
 from ..config import get_settings
 from ..db.models import (
     CrawlIndexJob,
@@ -103,7 +103,10 @@ async def ingest_document(
     ctx: dict[str, Any], document_id: str, force: bool = False, crawl_run_id: str | None = None
 ) -> dict[str, Any]:
     if crawl_run_id is None:
-        return await _ingest_document(ctx, document_id, force)
+        outcome = await _ingest_document(ctx, document_id, force)
+        if outcome.get("status") == "ready" and not force:
+            await _recheck_gaps_after(document_id)
+        return outcome
     if not await crawl_progress.document_pending(crawl_run_id, document_id):
         return {"status": "skipped", "document_id": document_id}
     indexed = False
@@ -318,8 +321,12 @@ async def _index_document(
     )
     await backend.delete_document(project.id, document.id)
 
+    # The database's own clock may have whole seconds only, too coarse to tell whether a
+    # knowledge gap was asked before or after these passages were written.
+    written_at = utcnow()
     rows = [
         DocumentChunk(
+            created_at=written_at,
             document_id=document.id,
             project_id=project.id,
             ordinal=ordinal,
@@ -724,6 +731,8 @@ async def reindex_project(ctx: dict[str, Any], project_id: str) -> dict[str, Any
         outcome = await ingest_document(ctx, document_id, force=True)
         if outcome.get("status") == "ready":
             reindexed += 1
+    if reindexed:
+        await _recheck_gaps(project_id)
 
     return {
         "status": "ready",
@@ -812,6 +821,44 @@ async def _document_done(
             await dispatch_starter_questions(project_id, source_id)
         except Exception:
             logger.warning("could not queue starter questions for %s", project_id, exc_info=True)
+        await _recheck_gaps(project_id)
+
+
+async def _recheck_gaps(project_id: str) -> None:
+    """Indexing is done by now, so nothing that goes wrong here may count as its failure."""
+    try:
+        await dispatch_gap_recheck(project_id)
+    except Exception:
+        logger.warning("could not queue a gap recheck for %s", project_id, exc_info=True)
+
+
+async def _recheck_gaps_after(document_id: str) -> None:
+    """Once per batch: a sitemap or connector run indexes its documents one job at a time."""
+    async with session_scope() as session:
+        project_id = await session.scalar(
+            select(Document.project_id).where(Document.id == document_id)
+        )
+        waiting = await session.scalar(
+            select(Document.id)
+            .where(
+                Document.project_id == project_id,
+                Document.status.in_(("pending", "processing")),
+            )
+            .limit(1)
+        )
+    if project_id is not None and waiting is None:
+        await _recheck_gaps(project_id)
+
+
+async def recheck_gaps(ctx: dict[str, Any], project_id: str, everything: bool = False) -> int:
+    return await gaps.recheck(ctx, project_id, everything=everything)
+
+
+async def dispatch_gap_recheck(project_id: str, *, everything: bool = False) -> None:
+    if not await gaps.waiting(project_id, everything=everything):
+        return
+    if await enqueue("recheck_gaps", project_id, everything) is None:
+        await recheck_gaps({}, project_id, everything)
 
 
 async def generate_starters(ctx: dict[str, Any], project_id: str, source_id: str) -> None:

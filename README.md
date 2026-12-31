@@ -640,7 +640,10 @@ flowchart LR
 3. **Approve.** Approval is refused while any blank remains, and a gap that has already been resolved
    cannot be drafted or published again. The approved answer becomes a document and is indexed
    immediately, so the next visitor gets a cited answer.
-4. **Dismiss** a gap that should not be answered; it leaves the queue.
+4. **Check again.** When content changes, the most asked open questions (`GAP_RECHECK_LIMIT`, 20 by
+   default) go through retrieval and the evidence gate once more, without a visitor. One that can be
+   answered now is marked, and you decide whether that settles it.
+5. **Dismiss** a gap that should not be answered; it leaves the queue.
 
 ---
 
@@ -1046,6 +1049,7 @@ Current defaults live in `apps/api/src/config.py` and `apps/api/.env.example`.
 | `OCR_PROVIDER`, `OCR_MODEL` | project's chat model | The model must accept images; scanned pages are sent to that provider. `OCR_PROVIDER=local` reads them on the API host with RapidOCR instead and needs the `ocr-local` extra. |
 | `OCR_MAX_PAGES` | 50 | Larger scanned documents fail instead of running up costs. |
 | `DOCUMENT_STALENESS_DAYS` | 180 | Age after which a document is down-weighted. |
+| `GAP_RECHECK_LIMIT` | 20 | Open knowledge gaps asked again after the content changed. Each costs what declining a question costs; 0 turns it off. |
 
 ### Guest mode
 
@@ -1316,6 +1320,8 @@ see [Error codes](#error-codes).
 | `GET` | `/v1/projects/{id}/knowledge-gaps` | Unanswered questions by frequency |
 | `POST` | `/v1/knowledge-gaps/{id}/draft-answer` | Draft from relevant passages, with blanks for what they do not state |
 | `POST` | `/v1/knowledge-gaps/{id}/approve` | Publish the answer into the knowledge base (refused while blanks remain or once resolved) |
+| `POST` | `/v1/projects/{id}/knowledge-gaps/recheck` | Ask the open questions again now (`202`) |
+| `POST` | `/v1/knowledge-gaps/{id}/resolve` | Settle a question without publishing a document |
 | `DELETE` | `/v1/knowledge-gaps/{id}` | Dismiss |
 | `GET` | `/v1/projects/{id}/contact-requests` | Visitors who asked for a person, newest first; filter by `status` (`open`, `handled`), page with `limit` and `offset` |
 | `GET` `PATCH` `DELETE` | `/v1/contact-requests/{id}` | Read, mark `open` or `handled`, or delete with the contact details |

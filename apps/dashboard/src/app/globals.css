@@ -1790,6 +1790,14 @@ select {
   margin-bottom: 12px;
 }
 
+.gap-answerable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
 /* An answer already published as a document; read-only. */
 .gap-published {
   margin: 0 0 12px;

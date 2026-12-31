@@ -157,6 +157,7 @@ async def flag_question(session: AsyncSession, project: Project, question: str) 
     existing = result.scalars().first()
     if existing is not None:
         existing.occurrence_count += 1
+        existing.answerable_at = None
         return existing
 
     flagged = FlaggedQuestion(
