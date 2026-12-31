@@ -33,6 +33,11 @@ export function toEmbedConfig(config: WidgetConfig, locale: Locale): Partial<Emb
       width: config.window_width ?? DEFAULT_WIDGET_CONFIG.window_width,
       height: config.window_height ?? DEFAULT_WIDGET_CONFIG.window_height,
     },
+    contactForm: {
+      enabled: config.contact_form_enabled ?? false,
+      privacyNotice: config.contact_privacy_notice ?? "",
+      privacyUrl: config.contact_privacy_url ?? null,
+    },
   };
 }
 

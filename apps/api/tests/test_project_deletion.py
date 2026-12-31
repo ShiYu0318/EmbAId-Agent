@@ -12,6 +12,7 @@ from src.db import session as session_module
 from src.db.models import (
     ApiKey,
     Base,
+    ContactRequest,
     Conversation,
     CrawlIndexJob,
     CrawlProgress,
@@ -32,6 +33,7 @@ from tests.fakes import FakeSearchBackend
 
 OWNED = (
     ApiKey,
+    ContactRequest,
     Conversation,
     CrawlIndexJob,
     CrawlProgress,
@@ -72,7 +74,8 @@ async def _fill(project_id: str, backend: FakeSearchBackend, storage: LocalStora
         session.add_all([source, tag, conversation, endpoint])
         await session.flush()
         document = Document(project_id=project_id, source_id=source.id, title="Guide")
-        session.add(document)
+        message = Message(conversation_id=conversation.id, role="assistant", content="private")
+        session.add_all([document, message])
         await session.flush()
         key = f"{project_id}/{document.id}/guide.txt"
         document.storage_key = key
@@ -86,8 +89,15 @@ async def _fill(project_id: str, backend: FakeSearchBackend, storage: LocalStora
                 DocumentChunk(document_id=document.id, project_id=project_id, content="text"),
                 DocumentTag(document_id=document.id, tag_id=tag.id),
                 FlaggedQuestion(project_id=project_id, question_text="q", normalized_text="q"),
-                Message(conversation_id=conversation.id, role="user", content="private"),
+                message,
                 WebhookDelivery(endpoint_id=endpoint.id, event="e"),
+                ContactRequest(
+                    project_id=project_id,
+                    conversation_id=conversation.id,
+                    message_id=message.id,
+                    question_text="q",
+                    contact="visitor@example.com",
+                ),
             ]
         )
         document_id = document.id

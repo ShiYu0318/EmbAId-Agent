@@ -23,6 +23,7 @@ import {
   IconChevronUp,
   IconFlag,
   IconGap,
+  IconInbox,
   IconGrid,
   IconKey,
   IconLogOut,
@@ -67,6 +68,7 @@ const NAV: { sectionKey: string; items: NavItem[] }[] = [
     sectionKey: "nav.sectionInsight",
     items: [
       { href: "/conversations", labelKey: "nav.conversations", icon: <IconChat size={17} /> },
+      { href: "/contact-requests", labelKey: "nav.contactRequests", icon: <IconInbox size={17} /> },
       { href: "/knowledge-gaps", labelKey: "nav.knowledgeGaps", icon: <IconGap size={17} /> },
       { href: "/analytics", labelKey: "nav.analytics", icon: <IconChart size={17} /> },
     ],

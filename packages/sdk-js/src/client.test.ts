@@ -60,6 +60,28 @@ describe("permission gating", () => {
     expect(String(url)).toBe("https://api.example.com/v1/projects/proj_1/api-keys/key_1");
     expect(init?.method).toBe("DELETE");
   });
+
+  it("lists contact requests by status and marks one handled", async () => {
+    const page = { items: [], total: 0, limit: 50, offset: 0 };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(200, page));
+    const client = new EmbAId({
+      apiKey: "sk_abc",
+      projectId: "proj_1",
+      baseUrl: "https://api.example.com",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(await client.contactRequests.list({ status: "open" })).toEqual(page);
+    await client.contactRequests.setStatus("contact_1", "handled");
+
+    const [listed, updated] = fetchMock.mock.calls;
+    expect(String(listed![0])).toBe(
+      "https://api.example.com/v1/projects/proj_1/contact-requests?status=open",
+    );
+    expect(String(updated![0])).toBe("https://api.example.com/v1/contact-requests/contact_1");
+    expect(updated![1]?.method).toBe("PATCH");
+    expect(JSON.parse(String(updated![1]?.body))).toEqual({ status: "handled" });
+  });
 });
 
 describe("chat.send", () => {

@@ -3,7 +3,8 @@
 One test follows the path every installation depends on. An owner signs up, creates a project,
 uploads a PDF, allows a website and copies the snippet. A visitor on that website asks one question
 the PDF answers, and gets a numbered citation with its page, and one it does not, and is told so.
-The owner then finds the open question and the cited answer in the dashboard.
+They leave a contact address with the second one. The owner then finds the open question, the contact
+request and the cited answer in the dashboard.
 
 Everything is real except the models: `server.py` starts the API with an embedding that hashes
 words and a chat model that answers with the sentence sharing most words with the question. It

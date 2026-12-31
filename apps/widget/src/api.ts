@@ -15,6 +15,7 @@ export const DEFAULT_CONFIG: WidgetConfig = {
   panelBackground: null,
   launcher: { kind: "icon", icon: "chat", emoji: "", color: null, mascotUrl: null, mascotSize: 120 },
   windowSize: { width: 400, height: 640 },
+  contactForm: { enabled: false, privacyNotice: "", privacyUrl: null },
 };
 
 const LAUNCHER_KINDS = new Set(["icon", "emoji", "mascot"]);
@@ -64,6 +65,13 @@ function normalizeConfig(raw: Record<string, unknown>): WidgetConfig {
   config.windowSize = {
     width: size(windowSize.width, DEFAULT_CONFIG.windowSize.width),
     height: size(windowSize.height, DEFAULT_CONFIG.windowSize.height),
+  };
+  const contactForm = (raw.contact_form ?? {}) as Record<string, unknown>;
+  const privacyUrl = text(contactForm.privacy_url);
+  config.contactForm = {
+    enabled: contactForm.enabled === true,
+    privacyNotice: text(contactForm.privacy_notice) ?? "",
+    privacyUrl: privacyUrl && /^https?:\/\//i.test(privacyUrl) ? privacyUrl : null,
   };
   return config;
 }
@@ -118,6 +126,20 @@ export class ApiClient {
       headers: this.headers(),
       body: JSON.stringify({ value }),
     }).catch(() => undefined);
+  }
+
+  /** Whether the request was stored; the visitor is told when it was not. */
+  async sendContact(messageId: string, contact: string, note: string): Promise<boolean> {
+    try {
+      const response = await fetch(`${this.options.apiUrl}/v1/messages/${messageId}/contact-request`, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({ contact, note: note || null }),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
   }
 
   async stream(

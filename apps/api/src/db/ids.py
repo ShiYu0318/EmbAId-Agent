@@ -52,6 +52,10 @@ def flagged_question_id() -> str:
     return generate_id("gap")
 
 
+def contact_request_id() -> str:
+    return generate_id("contact")
+
+
 def webhook_id() -> str:
     return generate_id("wh")
 

@@ -161,6 +161,8 @@ Shadow DOM, so the host site's CSS cannot reach it and its CSS cannot leak out.
 - **Honest refusals.** Below the confidence threshold the agent says the documents do not cover the
   question, in the visitor's language, and logs the gap for the site owner. Attempts to override its
   instructions are declined too, but are kept out of the queue so they never become content to write.
+- **A person when it matters.** If the owner turns the contact form on, a visitor whose question was
+  declined can leave a way to be reached, next to the owner's privacy notice. It is off by default.
 - **Starter and follow-up questions.** Starter questions are generated from the crawled content, in
   the project's language, and each one is checked to be answerable before it is offered. After an answer, up to two follow-ups
   suggest where to go next.
@@ -185,10 +187,11 @@ The dashboard is organized the way the work happens: set up, check the answers, 
 | **Projects** | One card per project with its model, conversation count and refusal rate. Templates (support, sales, technical docs, internal knowledge) seed the prompt, greeting and starter questions. |
 | **Overview** | Suggested next steps computed from gaps, pending drafts, refusal rate, stale documents and key safety; KPIs with sparkline trends. |
 | **Knowledge base** | Sources grouped as folders with their crawled pages. Status, type, chunk count and estimated tokens per document; open one to read the extracted text and chunks. Enable or disable a document for retrieval, tag it, rename it, re-index a source, or delete with confirmation. |
-| **Customization studio** | Name, avatar, greeting, persona, colours, launcher, layout and starter questions, with the real widget as the live preview. Starter questions generated from your site are offered one click away. |
+| **Customization studio** | Name, avatar, greeting, persona, colours, launcher, layout, starter questions and the contact form, with the real widget as the live preview. Starter questions generated from your site are offered one click away. |
 | **Embed** | Publishable keys, the websites allowed to use each key, the snippet, and install verification that turns green when the first conversation arrives from a real website. |
 | **Conversations** | Every transcript with its channel (widget, dashboard, API), answers, confidence and feedback; export to CSV. |
 | **Retrieval trace** | For any answer: the rewritten query, hits from each backend with ranks and scores, fusion and trust weighting, rerank scores, the passages used (named by page title with an excerpt), confidence against the threshold, models and per-stage timings. |
+| **Contact requests** | Visitors who asked for a person after a declined answer: the question, how to reach them and the conversation. Mark each one handled, or delete it with its contact details. Turn the form on in the customization studio. |
 | **Knowledge gaps** | Unanswered questions ranked by how often they were asked. Draft an answer from the relevant passages, fill in anything marked *[To fill in]*, approve it, and it is indexed straight back into the knowledge base. See [the knowledge-gap loop](#the-knowledge-gap-loop). |
 | **Analytics** | Conversations and messages, answered versus declined per day, the confidence distribution against your threshold, channels, satisfaction, token usage and stale documents, over 7, 30 or 90 days with period-over-period deltas and a data-table view for every chart. |
 | **Settings** | Per-project name, language, chat and embedding models, answer behaviour, retrieval tuning and webhooks; account profile, password, organization, theme and language; a danger zone that asks for the project name before deleting. |
@@ -1204,8 +1207,9 @@ await admin.sources.create({
 });
 ```
 
-Project-scoped resources (`sources`, `documents`, `apiKeys`, `tags`, `knowledgeGaps`, `analytics`,
-`webhooks`) read the project from the constructor. Calling any of them with a non-secret key throws
+Project-scoped resources (`sources`, `documents`, `apiKeys`, `tags`, `knowledgeGaps`,
+`contactRequests`, `analytics`, `webhooks`) read the project from the constructor. Calling any of
+them with a non-secret key throws
 `EmbAIdPermissionError` before a request is sent, so a management call never leaks through a
 browser-safe key. Creating and deleting projects and creating keys need a signed-in account, so the
 API answers `403` to those calls. The SDK ships ESM, CJS and type declarations with no runtime dependencies.
@@ -1300,6 +1304,7 @@ see [Error codes](#error-codes).
 | `GET` `DELETE` | `/v1/conversations/{id}` | JWT, `sk_` | Read or delete a transcript |
 | `GET` | `/v1/conversations/export` | JWT, `sk_` | CSV export |
 | `POST` | `/v1/messages/{id}/feedback` | API key | Thumbs up or down |
+| `POST` | `/v1/messages/{id}/contact-request` | API key | Ask for a person after a declined answer: `{ contact, note }`. 403 while the form is off, 409 for an answered question; sending it again corrects the first |
 | `GET` | `/v1/messages/{id}/trace` | JWT, `sk_` | Retrieval trace, with the passages used named by page |
 
 ### Insights, integrations and system
@@ -1311,6 +1316,8 @@ see [Error codes](#error-codes).
 | `POST` | `/v1/knowledge-gaps/{id}/draft-answer` | Draft from relevant passages, with blanks for what they do not state |
 | `POST` | `/v1/knowledge-gaps/{id}/approve` | Publish the answer into the knowledge base (refused while blanks remain or once resolved) |
 | `DELETE` | `/v1/knowledge-gaps/{id}` | Dismiss |
+| `GET` | `/v1/projects/{id}/contact-requests` | Visitors who asked for a person, newest first; filter by `status` (`open`, `handled`), page with `limit` and `offset` |
+| `GET` `PATCH` `DELETE` | `/v1/contact-requests/{id}` | Read, mark `open` or `handled`, or delete with the contact details |
 | `GET` | `/v1/webhook-events` | Subscribable event types |
 | `POST` `GET` | `/v1/projects/{id}/webhooks` | Register and list endpoints |
 | `PATCH` `DELETE` | `/v1/webhooks/{id}` | Update or remove |
@@ -1398,12 +1405,14 @@ erDiagram
     PROJECT ||--o{ TAG : defines
     PROJECT ||--o{ CONVERSATION : serves
     PROJECT ||--o{ FLAGGED_QUESTION : "collects gaps"
+    PROJECT ||--o{ CONTACT_REQUEST : receives
     PROJECT ||--o{ WEBHOOK_ENDPOINT : notifies
 
     INGESTION_SOURCE ||--o{ DOCUMENT : produces
     DOCUMENT ||--o{ DOCUMENT_CHUNK : "split into"
     DOCUMENT }o--o{ TAG : "labelled by"
     CONVERSATION ||--o{ MESSAGE : records
+    MESSAGE ||--o| CONTACT_REQUEST : "declined, then passed on"
     WEBHOOK_ENDPOINT ||--o{ WEBHOOK_DELIVERY : logs
 
     PROJECT {
@@ -1457,6 +1466,13 @@ erDiagram
         string normalized_text
         int occurrence_count
         text draft_answer
+        string status
+    }
+    CONTACT_REQUEST {
+        string id PK
+        text question_text
+        string contact
+        text note
         string status
     }
 ```
@@ -1547,6 +1563,7 @@ test delivery can be sent from the dashboard. Every event carries `project_id`:
 | `source.failed` | A crawl, sitemap or connector run fails, or its worker stops | `source_id`, `type`, `url`, `error` |
 | `conversation.started` | A visitor sends the first message, including tests (`is_sandbox`, or the `dashboard` channel) | `conversation_id`, `channel`, `is_sandbox`, `locale` |
 | `knowledge_gap.created` | A question is declined for the first time. Asking it again only raises its count. | `knowledge_gap_id`, `question`, `conversation_id` |
+| `contact_request.created` | A visitor asks for a person. The contact details are left out, because deliveries are kept; read them with `GET /v1/contact-requests/{id}`. | `contact_request_id`, `question`, `conversation_id` |
 
 The body is the JSON above. The event name is in `X-Embaid-Event`, a delivery id to recognise retries
 in `X-Embaid-Delivery`, and `X-Embaid-Signature` is the hex HMAC-SHA256 of the raw body under the

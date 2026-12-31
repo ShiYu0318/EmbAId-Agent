@@ -7,6 +7,9 @@ import type {
   ApiKeyCreateBody,
   ApiKeyCreated,
   ApiKeyUpdateBody,
+  ContactRequest,
+  ContactRequestPage,
+  ContactStatus,
   ConversationDetail,
   ConversationPage,
   ConversationQuery,
@@ -169,6 +172,14 @@ export function createApi(client: ApiClient) {
       approve: (id: string, body: { answer?: string; title?: string }) =>
         client.post<GapApproved>(`/v1/knowledge-gaps/${id}/approve`, body),
       dismiss: (id: string) => client.delete<void>(`/v1/knowledge-gaps/${id}`),
+    },
+
+    contactRequests: {
+      list: (projectId: string, query: { status?: ContactStatus; limit?: number; offset?: number } = {}) =>
+        client.get<ContactRequestPage>(`/v1/projects/${projectId}/contact-requests`, query),
+      setStatus: (id: string, status: ContactStatus) =>
+        client.patch<ContactRequest>(`/v1/contact-requests/${id}`, { status }),
+      remove: (id: string) => client.delete<void>(`/v1/contact-requests/${id}`),
     },
 
     analytics: {

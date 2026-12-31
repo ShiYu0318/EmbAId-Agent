@@ -61,6 +61,12 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
   const snippet = (await page.locator("pre.code-block").first().textContent()) ?? "";
   expect(snippet).toContain("/widget.js");
 
+  // --- The owner lets visitors ask for a person.
+  await page.goto("/widget");
+  await page.getByRole("switch", { name: "Offer the contact form" }).click();
+  await page.getByRole("button", { name: "Save appearance" }).click();
+  await expect(page.getByText("Appearance saved.")).toBeVisible();
+
   // --- A visitor asks something the handbook answers.
   const visitor = await context.newPage();
   visitor.on("pageerror", (error) => problems.push(error.message));
@@ -100,6 +106,16 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
   await input.press("Enter");
   await expect(visitor.locator(".gap-note")).toBeVisible();
   await expect(visitor.locator(".cite")).toHaveCount(1);
+
+  // --- The visitor leaves a way to be reached, which the owner finds next to the question.
+  await visitor.getByRole("button", { name: "Ask a person to reply" }).click();
+  await expect(visitor.locator(".contact-send")).toBeInViewport({ ratio: 1 });
+  await visitor.getByLabel("How to reach you").fill("visitor@example.com");
+  await visitor.locator(".contact-send").click();
+  await expect(visitor.locator(".contact-sent")).toBeVisible();
+  await page.goto("/contact-requests");
+  await expect(page.getByText(unanswerable)).toBeVisible();
+  await expect(page.getByRole("link", { name: "visitor@example.com" })).toBeVisible();
 
   // --- The owner finds the open question and the cited answer.
   await page.goto("/knowledge-gaps");

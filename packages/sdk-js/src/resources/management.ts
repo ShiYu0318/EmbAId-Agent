@@ -5,6 +5,8 @@ import type {
   ApiKey,
   ApiKeyCreated,
   ApiKeyCreateParams,
+  ContactRequest,
+  ContactRequestPage,
   DocumentSummary,
   KnowledgeGap,
   Project,
@@ -104,6 +106,24 @@ export class ManagementResources {
       ),
     dismiss: (id: string, o?: RequestOptions) =>
       this.http.delete<void>(`/v1/knowledge-gaps/${id}`, o),
+  };
+
+  readonly contactRequests = {
+    list: (
+      query?: { status?: ContactRequest["status"]; limit?: number; offset?: number },
+      o?: RequestOptions,
+    ) =>
+      this.http.get<ContactRequestPage>(
+        `/v1/projects/${this.projectId}/contact-requests`,
+        query,
+        o,
+      ),
+    get: (id: string, o?: RequestOptions) =>
+      this.http.get<ContactRequest>(`/v1/contact-requests/${id}`, undefined, o),
+    setStatus: (id: string, status: ContactRequest["status"], o?: RequestOptions) =>
+      this.http.patch<ContactRequest>(`/v1/contact-requests/${id}`, { status }, o),
+    remove: (id: string, o?: RequestOptions) =>
+      this.http.delete<void>(`/v1/contact-requests/${id}`, o),
   };
 
   readonly analytics = {

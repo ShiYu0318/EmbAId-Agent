@@ -22,6 +22,7 @@ SUPPORTED_EVENTS: tuple[str, ...] = (
     "source.failed",
     "conversation.started",
     "knowledge_gap.created",
+    "contact_request.created",
 )
 
 TEST_EVENT = "webhook.test"

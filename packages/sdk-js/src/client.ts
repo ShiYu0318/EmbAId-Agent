@@ -86,6 +86,10 @@ export class EmbAId {
     return this.requireSecret("knowledgeGaps", this.management.knowledgeGaps);
   }
 
+  get contactRequests() {
+    return this.requireSecret("contactRequests", this.management.contactRequests);
+  }
+
   get analytics() {
     return this.requireSecret("analytics", this.management.analytics);
   }

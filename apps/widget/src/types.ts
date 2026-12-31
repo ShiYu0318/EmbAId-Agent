@@ -31,6 +31,15 @@ export interface WidgetConfig {
   launcher: LauncherConfig;
   /** The owner's default; a visitor's own resize wins. */
   windowSize: { width: number; height: number };
+  /** Lets a visitor ask for a person when an answer was declined. */
+  contactForm: ContactFormConfig;
+}
+
+export interface ContactFormConfig {
+  enabled: boolean;
+  /** Empty shows the widget's own sentence. */
+  privacyNotice: string;
+  privacyUrl: string | null;
 }
 
 export interface DoneInfo {

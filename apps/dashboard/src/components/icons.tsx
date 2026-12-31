@@ -319,3 +319,10 @@ export const IconChevronUp = (p: IconProps) => (
     <path d="m6 15 6-6 6 6" />
   </svg>
 );
+
+export const IconInbox = (p: IconProps) => (
+  <svg {...base(p)}>
+    <path d="M4 13 6.5 5h11L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z" />
+    <path d="M4 13h4.5l1.2 2.5h4.6l1.2-2.5H20" />
+  </svg>
+);

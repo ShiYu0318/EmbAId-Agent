@@ -22,6 +22,8 @@ interface StoredExchange {
   answer: string;
   citations: Citation[];
   messageId: string | null;
+  /** Set on a declined answer: whether the visitor has already asked for a person. */
+  contact?: "offered" | "sent";
 }
 // Each reported stage stays on screen at least this long, so fast pipelines still read as steps.
 const MIN_STEP_MS = 320;
@@ -250,6 +252,17 @@ export class ChatWidget {
     }
   }
 
+  private markContactSent(messageId: string): void {
+    if (!this.persist) return;
+    const transcript = this.readTranscript().map((exchange) =>
+      exchange.messageId === messageId ? { ...exchange, contact: "sent" as const } : exchange);
+    try {
+      this.doc.defaultView?.sessionStorage.setItem(this.transcriptStorageKey(), JSON.stringify(transcript));
+    } catch {
+      // storage unavailable: a reload offers the form again, and sending it again is harmless
+    }
+  }
+
   /** Draw the stored exchanges of the current conversation under the greeting. */
   private replayTranscript(): void {
     const transcript = this.readTranscript();
@@ -270,6 +283,9 @@ export class ChatWidget {
         null,
         exchange.messageId ?? null,
       );
+      if (exchange.contact && exchange.messageId) {
+        this.renderContact(answerRow, exchange.messageId, exchange.contact === "sent");
+      }
     }
     if (transcript.length > 0) {
       // Starters introduce a new conversation; this one is already under way.
@@ -956,6 +972,7 @@ export class ChatWidget {
     if (turn.container && turn.bubble) {
       this.paint(turn, false);
       this.renderFooter(turn.container, turn.citations, turn.done, turn.messageId);
+      if (turn.done?.flagged && turn.messageId) this.renderContact(turn.container, turn.messageId, false);
     }
     const hasReply = Boolean(turn.received.trim());
     if (hasReply && turn.done) {
@@ -964,6 +981,7 @@ export class ChatWidget {
         answer: turn.received,
         citations: turn.citations,
         messageId: turn.messageId,
+        ...(turn.done.flagged ? { contact: "offered" as const } : {}),
       });
     }
     if (hasReply && turn.source !== "clarification") {
@@ -1159,6 +1177,114 @@ export class ChatWidget {
       block.appendChild(chip);
     });
     return block;
+  }
+
+  /** A button that unfolds into a short form, or the thanks once it has been sent. */
+  private renderContact(row: HTMLElement, messageId: string, sent: boolean): void {
+    const settings = this.config.contactForm;
+    if (!settings.enabled) return;
+    const box = this.el("div", "contact");
+    row.appendChild(box);
+
+    const showSent = (): void => {
+      const thanks = this.el("div", "contact-sent");
+      thanks.textContent = this.t("contactSent");
+      box.replaceChildren(thanks);
+    };
+    if (sent) {
+      showSent();
+      return;
+    }
+
+    const open = this.doc.createElement("button");
+    open.type = "button";
+    open.className = "contact-open";
+    open.textContent = this.t("contactOpen");
+    open.addEventListener("click", () => {
+      const form = this.contactForm(messageId, showSent, () => {
+        box.replaceChildren(open);
+        open.focus();
+      });
+      box.replaceChildren(form);
+      form.querySelector("input")?.focus();
+      this.scrollIntoViewIfLast(row);
+    });
+    box.appendChild(open);
+  }
+
+  private contactForm(messageId: string, onSent: () => void, onCancel: () => void): HTMLFormElement {
+    const { privacyNotice, privacyUrl } = this.config.contactForm;
+    const form = this.doc.createElement("form");
+    form.className = "contact-form";
+    form.noValidate = true;
+
+    const labelled = <K extends "input" | "textarea">(tag: K, label: string, limit: number): HTMLElementTagNameMap[K] => {
+      const wrapper = this.doc.createElement("label");
+      const caption = this.el("span", "contact-label");
+      caption.textContent = label;
+      const field = this.doc.createElement(tag);
+      field.maxLength = limit;
+      wrapper.append(caption, field);
+      form.appendChild(wrapper);
+      return field;
+    };
+    const contact = labelled("input", this.t("contactLabel"), 200);
+    contact.type = "text";
+    contact.required = true;
+    contact.placeholder = this.t("contactPlaceholder");
+    contact.setAttribute("autocomplete", "email");
+    const note = labelled("textarea", this.t("contactNoteLabel"), 1000);
+    note.rows = 2;
+
+    const notice = this.el("p", "contact-notice");
+    notice.textContent = privacyNotice || this.t("contactPrivacy");
+    if (privacyUrl) {
+      const link = this.doc.createElement("a");
+      link.href = privacyUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = this.t("contactPrivacyLink");
+      notice.append(" ", link);
+    }
+    const error = this.el("p", "contact-error");
+    error.setAttribute("role", "alert");
+
+    const actions = this.el("div", "contact-actions");
+    const cancel = this.doc.createElement("button");
+    cancel.type = "button";
+    cancel.className = "contact-cancel";
+    cancel.textContent = this.t("contactCancel");
+    cancel.addEventListener("click", onCancel);
+    const send = this.doc.createElement("button");
+    send.type = "submit";
+    send.className = "contact-send";
+    send.textContent = this.t("contactSend");
+    actions.append(cancel, send);
+    form.append(notice, error, actions);
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (send.disabled) return;
+      const value = contact.value.trim();
+      const usable = value.length >= 3;
+      contact.setAttribute("aria-invalid", String(!usable));
+      error.textContent = usable ? "" : this.t("contactInvalid");
+      if (!usable) {
+        contact.focus();
+        return;
+      }
+      send.disabled = cancel.disabled = true;
+      void this.api.sendContact(messageId, value, note.value.trim()).then((stored) => {
+        if (stored) {
+          this.markContactSent(messageId);
+          onSent();
+          return;
+        }
+        send.disabled = cancel.disabled = false;
+        error.textContent = this.t("contactFailed");
+      });
+    });
+    return form;
   }
 
   private feedbackButtons(messageId: string): HTMLElement {
