@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ... import events
+from ... import events, usage
 from ...config import get_settings
 from ...db.models import Conversation, Message, Project
 from ...db.session import session_scope
@@ -191,6 +191,7 @@ async def chat(
     payload: ChatRequest, request: Request, session: SessionDep, context: KeyDep
 ) -> StreamingResponse:
     project = context.project
+    await usage.ensure_available(session, project)
     runtime = _build_runtime(project)
 
     conversation = await _resolve_conversation(
@@ -200,6 +201,7 @@ async def chat(
 
     # Database defaults can give both messages the same timestamp in a transaction.
     sent_at = datetime.now(UTC)
+    conversation.last_message_at = sent_at
     session.add(
         Message(
             conversation_id=conversation.id,
@@ -222,6 +224,7 @@ async def chat(
     conversation_locale = conversation.locale
     chat_provider, chat_model = project.chat_provider, project.chat_model
     project_id = project.id
+    token_limit = project.monthly_token_limit
     started = {
         "project_id": project_id,
         "conversation_id": conversation_id,
@@ -238,6 +241,28 @@ async def chat(
     cited: list[int] = []
     saved = False
 
+    async def count_tokens(database: AsyncSession) -> bool:
+        if ready is None:
+            return False
+        return await usage.record(
+            database, project_id, token_limit, ready.prompt_tokens, ready.completion_tokens
+        )
+
+    async def count_failed() -> None:
+        """The tokens of an answer that failed are spent all the same."""
+        await session.rollback()
+        if saved:
+            return
+        try:
+            reached = await count_tokens(session)
+            await session.commit()
+        except Exception:
+            # The visitor still has to hear that the answer failed.
+            logger.exception("could not count the tokens of a failed answer")
+            return
+        if reached:
+            await usage.announce_limit(project_id, token_limit)
+
     async def keep_partial() -> None:
         """Store what was sent before the visitor stopped the answer or left."""
         if saved:
@@ -245,6 +270,7 @@ async def chat(
         await session.rollback()
         # The request's own session may already be closed when the client is gone.
         async with session_scope() as own:
+            reached = await count_tokens(own)
             stored = await own.get(Message, assistant_id)
             if stored is None:
                 return
@@ -257,6 +283,8 @@ async def chat(
                 stored.citations = {
                     "items": [citation.as_dict() for citation in shown] if stored.content else []
                 }
+        if reached:
+            await usage.announce_limit(project_id, token_limit)
 
     async def event_stream() -> AsyncIterator[str]:
         # A failure after the response has started cannot change the status code, so it
@@ -281,11 +309,11 @@ async def chat(
                 chat_model,
                 conversation_id,
             )
-            await session.rollback()
+            await count_failed()
             yield _frame("error", {"code": failure.code, "message": failure.message})
         except Exception:
             logger.exception("chat stream failed for conversation %s", conversation_id)
-            await session.rollback()
+            await count_failed()
             yield _frame(
                 "error",
                 {
@@ -435,8 +463,11 @@ async def chat(
             stored.prompt_tokens = prepared.prompt_tokens
             stored.completion_tokens = prepared.completion_tokens
 
+        reached = await count_tokens(session)
         await session.commit()
         saved = True
+        if reached:
+            await usage.announce_limit(project_id, token_limit)
 
         yield _frame(
             "done",

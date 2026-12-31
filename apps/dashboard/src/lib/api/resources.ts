@@ -43,6 +43,7 @@ import type {
   WebhookDelivery,
   WebhookUpdateBody,
   WidgetConfig,
+  Usage,
 } from "./types";
 
 export function createApi(client: ApiClient) {
@@ -162,6 +163,11 @@ export function createApi(client: ApiClient) {
         client.get<string>("/v1/conversations/export", { ...query }),
       remove: (id: string) => client.delete<void>(`/v1/conversations/${id}`),
       exportUrl: (query: ConversationQuery) => query,
+      /** Every conversation of one visitor. */
+      removeVisitor: (projectId: string, visitorId: string) =>
+        client.delete<{ conversations: number }>(
+          `/v1/projects/${projectId}/visitors/${encodeURIComponent(visitorId)}`,
+        ),
     },
 
     messages: {
@@ -199,6 +205,10 @@ export function createApi(client: ApiClient) {
       runs: (projectId: string) => client.get<QualityRun[]>(`/v1/projects/${projectId}/quality-runs`),
       start: (projectId: string) => client.post<QualityRun>(`/v1/projects/${projectId}/quality-runs`),
       run: (id: string) => client.get<QualityRunDetail>(`/v1/quality-runs/${id}`),
+    },
+
+    usage: {
+      get: (projectId: string) => client.get<Usage>(`/v1/projects/${projectId}/usage`),
     },
 
     analytics: {

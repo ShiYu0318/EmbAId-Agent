@@ -16,6 +16,10 @@ export interface Project {
   widget_config: WidgetConfig;
   confidence_threshold: number;
   staleness_days: number;
+  /** null keeps conversations until they are deleted by hand. */
+  conversation_retention_days: number | null;
+  /** null sets no limit. */
+  monthly_token_limit: number | null;
   created_at: Timestamp;
 }
 
@@ -32,7 +36,20 @@ export interface ProjectCreateParams {
   system_prompt?: string;
 }
 
-export type ProjectUpdateParams = Partial<Omit<ProjectCreateParams, "template">>;
+export type ProjectUpdateParams = Partial<Omit<ProjectCreateParams, "template">> & {
+  conversation_retention_days?: number | null;
+  monthly_token_limit?: number | null;
+};
+
+/** Tokens used by answers this calendar month, UTC. */
+export interface Usage {
+  month: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  monthly_token_limit: number | null;
+  limit_reached: boolean;
+  resets_at: Timestamp;
+}
 
 export interface WidgetConfig {
   greeting: string;

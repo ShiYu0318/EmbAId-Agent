@@ -5,6 +5,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from ... import usage
 from ...db.models import Conversation, Document, Message
 from ..deps import ManagingActor, SessionDep, owned_project
 
@@ -243,4 +244,31 @@ async def project_analytics(
             for label, count in Counter(c.channel for c in conversations).most_common()
         ],
         previous=_totals(previous_conversations, previous_messages),
+    )
+
+
+class UsagePayload(BaseModel):
+    month: str
+    prompt_tokens: int
+    completion_tokens: int
+    monthly_token_limit: int | None
+    limit_reached: bool
+    resets_at: datetime
+
+
+@router.get("/projects/{project_id}/usage")
+async def project_usage(
+    project_id: str, actor: ManagingActor, session: SessionDep
+) -> UsagePayload:
+    """Tokens used by answers this calendar month (UTC), also of conversations since deleted."""
+    project = await owned_project(session, actor, project_id)
+    prompt, completion = await usage.this_month(session, project.id)
+    limit = project.monthly_token_limit
+    return UsagePayload(
+        month=usage.current_month(),
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        monthly_token_limit=limit,
+        limit_reached=limit is not None and prompt + completion >= limit,
+        resets_at=usage.next_month(),
     )

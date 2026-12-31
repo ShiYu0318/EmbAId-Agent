@@ -90,6 +90,14 @@ export class EmbAId {
     return this.requireSecret("contactRequests", this.management.contactRequests);
   }
 
+  get usage() {
+    return this.requireSecret("usage", this.management.usage);
+  }
+
+  get visitors() {
+    return this.requireSecret("visitors", this.management.visitors);
+  }
+
   get quality() {
     return this.requireSecret("quality", this.management.quality);
   }

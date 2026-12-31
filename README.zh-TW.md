@@ -175,13 +175,13 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 | **知識庫** | 來源以資料夾呈現，裡面是爬到的頁面。每份文件顯示狀態、類型、段落數與估計的 token 數；點開可看擷取出的文字和段落。可以啟用或停用文件的檢索、加標籤、重新命名、重新索引來源，刪除前會先確認。 |
 | **客製化工作室** | 名稱、頭像、招呼語、角色、配色、啟動按鈕、版面、開場問題、對話保留方式和聯絡表單，以真正的 Widget 即時預覽。根據你網站產生的開場問題，一鍵就能採用。 |
 | **嵌入** | 可公開金鑰、允許使用各金鑰的網站、嵌入程式碼，以及安裝驗證：第一個來自真實網站的對話出現時就會變綠。 |
-| **對話** | 每段對話的頻道（Widget、後台、API）、回答、信心分數與回饋；可匯出 CSV。 |
+| **對話** | 每段對話的頻道（Widget、後台、API）、回答、信心分數與回饋；可匯出 CSV，也可以刪除一段，或某位訪客的全部對話。 |
 | **檢索軌跡** | 任何一則回答的改寫後查詢、各後端的命中結果與排名分數、融合與可信度加權、重排序分數、實際使用的段落（以頁面標題加摘錄標示）、信心分數與門檻的比較、使用的模型，以及各階段耗時。 |
 | **聯絡請求** | 問題被婉拒後希望由真人回覆的訪客：原本的問題、聯絡方式和對話。可以標為已處理，或連同聯絡方式一起刪除。表單在客製化工作室開啟。 |
 | **知識缺口** | 依被問次數排序的未回答問題。根據相關段落起草答案，補上標示 *[待補]* 的地方，核准後直接索引回知識庫。詳見[知識缺口循環](#知識缺口循環)。 |
 | **品質測試** | 最多 50 個必須持續答對的問題，各自設定預期結果（回答或婉拒），也可以指定必須引用的文件。更換模型、設定或內容後執行一次：變差的排在最前面，並列出前後兩次的回答和不同的設定。 |
 | **數據分析** | 對話與訊息數、每日回答與婉拒、相對門檻的信心分布、頻道、滿意度、token 用量與過期文件，可看 7、30 或 90 天並附期間比較，每張圖表都有資料表檢視。 |
-| **設定** | 每個專案的名稱、語言、對話與嵌入模型、回答行為、檢索調校和 Webhook；帳號資料、密碼、組織、主題與語言；刪除專案前需要輸入專案名稱的危險區域。 |
+| **設定** | 每個專案的名稱、語言、對話與嵌入模型、回答行為、檢索調校、對話保留天數、每月 token 上限和 Webhook；帳號資料、密碼、組織、主題與語言；刪除專案前需要輸入專案名稱的危險區域。 |
 
 整個後台都有：⌘K 指令面板可搜尋頁面、動作和專案（中英文關鍵字都行）、淺色與深色主題、可收合側邊欄，
 而且每個控制項都有給螢幕閱讀器的名稱。
@@ -1183,6 +1183,7 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `POST` | `/v1/guest/chat` | 裝置權杖 | 針對目前頁面與網站提問；以 SSE 串流回傳 |
 | `GET` | `/v1/conversations` | JWT, `sk_` | 瀏覽對話；可依 `channel`（`widget`、`dashboard`、`api`）篩選 |
 | `GET` `DELETE` | `/v1/conversations/{id}` | JWT, `sk_` | 讀取或刪除一段對話 |
+| `DELETE` | `/v1/projects/{id}/visitors/{visitor_id}` | JWT, `sk_` | 刪除以這個 `visitor_id` 開始的所有對話，並回傳數量 |
 | `GET` | `/v1/conversations/export` | JWT, `sk_` | 匯出 CSV |
 | `POST` | `/v1/messages/{id}/feedback` | API 金鑰 | 讚或倒讚：`{ value, reason }`。`reason` 可省略，只能搭配 `down`：`incorrect`、`incomplete`、`outdated` 或 `irrelevant` |
 | `POST` | `/v1/messages/{id}/contact-request` | API 金鑰 | 問題被婉拒後請真人回覆：`{ contact, note }`。表單關閉時回 403，問題已有回答時回 409；再送一次會更正前一次的內容 |
@@ -1193,6 +1194,7 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | 方法 | 路徑 | 用途 |
 | --- | --- | --- |
 | `GET` | `/v1/projects/{id}/analytics` | 訊息量、每日回答與婉拒、信心分布、頻道、滿意度、token，以及用來算增減的前一期資料 |
+| `GET` | `/v1/projects/{id}/usage` | 本月（UTC）回答用掉的 token、上限，以及何時重新計算 |
 | `GET` | `/v1/projects/{id}/knowledge-gaps` | 依頻率排序的未回答問題 |
 | `POST` | `/v1/knowledge-gaps/{id}/draft-answer` | 根據相關段落起草，段落沒寫到的部分留空 |
 | `POST` | `/v1/knowledge-gaps/{id}/approve` | 把答案發布進知識庫（還有空格或已經解決時會拒絕） |
@@ -1252,6 +1254,7 @@ SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
 | `not_found` | 404 | 你的租戶裡沒有這個資源 |
 | `conflict` | 409 | 資源狀態已改變，例如缺口已經解決 |
 | `rate_limited` | 429 | 達到依金鑰、依位址或訪客的限制；見 `Retry-After` |
+| `usage_limit_reached` | 403 | 專案本月的 token 已用完；新問題要等到下個月，或等上限調高 |
 | `payload_too_large` | 413 | 上傳檔案或頁面文字太大 |
 | `unsupported_document_format`、`unsupported_image` | 415 | 不接受這種檔案類型 |
 | `empty_file` | 400 | 上傳的檔案沒有內容 |
@@ -1293,6 +1296,7 @@ erDiagram
     PROJECT ||--o{ QUALITY_RUN : "asks them again"
     QUALITY_RUN ||--o{ QUALITY_RESULT : records
     PROJECT ||--o{ WEBHOOK_ENDPOINT : notifies
+    PROJECT ||--o{ TOKEN_USAGE : "counts per month"
 
     INGESTION_SOURCE ||--o{ DOCUMENT : produces
     DOCUMENT ||--o{ DOCUMENT_CHUNK : "split into"
@@ -1309,6 +1313,8 @@ erDiagram
         string chat_model
         float confidence_threshold
         int staleness_days
+        int conversation_retention_days
+        int monthly_token_limit
         string system_prompt
         json widget_config
     }
@@ -1404,6 +1410,9 @@ erDiagram
 - `/health` 不透露任何資訊；設定細節需要登入。
 - Webhook 內容以 HMAC-SHA256 簽章。
 - 上傳上限 25 MB，以有上限的區塊讀取並在解析前驗證；檔名縮減成單一安全的路徑片段。頭像圖片會驗證，含 script 的 SVG 會被拒絕。
+- 對話可以逐一刪除、依訪客刪除，或在最後一則訊息超過專案的保留天數後自動刪除（預設關閉，每小時檢查一次）。
+  訊息、聯絡請求，以及引用該對話的 Webhook 推送紀錄會一併刪除。答不出來的問題文字仍會留在知識缺口佇列；
+  你自己的系統透過 Webhook 收到的副本則由你處理。
 - CSV 匯出會中和試算表可能當成公式執行的儲存格。
 - Widget 設定會驗證：http(s) 頭像網址、十六進位色碼、純粹的 `scheme://host[:port]` 來源。
 - 後台在破壞性操作前會先詢問：刪除文件或來源要確認，刪除專案要輸入專案名稱。
@@ -1416,7 +1425,8 @@ erDiagram
 **檢索軌跡。** 每則回答都會儲存改寫後的查詢、各後端的命中與排名分數、融合與可信度加權後的分數、重排序分數、每一輪檢索、
 使用的段落（以頁面標題加摘錄標示）、信心分數與門檻的比較、使用的模型，以及各階段耗時（改寫、嵌入、搜尋、融合、重排序、載入、生成）。
 
-**用量。** 每則訊息記錄所有模型呼叫的 token（路由、改寫、重新表述和回答）、回答用的模型和耗時。
+**用量。** 每則訊息記錄所有模型呼叫的 token（路由、改寫、重新表述和回答）、回答用的模型和耗時。每個專案每個月另外累計所有回答的 token，可以設定每月上限。
+上限在回答開始前檢查，所以進行中的回答會完成，當月用量可能略微超過。索引、情境句、草稿、延伸問題和品質測試不計入。
 
 **數據分析。** 對話與訊息量、每日回答與婉拒、相對門檻的信心分布、頻道、滿意度、婉拒率、過期文件和 token 用量，附期間比較。
 
@@ -1444,6 +1454,7 @@ if (run.status === "failed" || run.passed < run.total) process.exit(1);
 | `conversation.started` | 訪客送出第一則訊息，測試也算（`is_sandbox`，或 `dashboard` 管道） | `conversation_id`、`channel`、`is_sandbox`、`locale` |
 | `knowledge_gap.created` | 問題第一次被婉拒；再問一次只會增加次數 | `knowledge_gap_id`、`question`、`conversation_id` |
 | `contact_request.created` | 訪客希望由真人回覆。推送紀錄會保留，所以不含聯絡方式；請用 `GET /v1/contact-requests/{id}` 讀取 | `contact_request_id`、`question`、`conversation_id` |
+| `usage.limit_reached` | 回答用完了專案本月的 token。每次超過上限時送出一次 | `month`、`monthly_token_limit` |
 
 請求內容就是上述欄位的 JSON。事件名稱在 `X-Embaid-Event`，用來辨認重試的推送編號在 `X-Embaid-Delivery`，
 `X-Embaid-Signature` 是以端點密鑰對原始內容計算的 HMAC-SHA256（十六進位）。請在 15 秒內回應 2xx。

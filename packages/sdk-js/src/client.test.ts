@@ -83,6 +83,22 @@ describe("permission gating", () => {
     expect(JSON.parse(String(updated![1]?.body))).toEqual({ status: "handled" });
   });
 
+  it("deletes a visitor whose id holds a slash", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(200, { conversations: 2 }));
+    const client = new EmbAId({
+      apiKey: "sk_abc",
+      projectId: "proj_1",
+      baseUrl: "https://api.example.com",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(await client.visitors.remove("users/42")).toEqual({ conversations: 2 });
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe("https://api.example.com/v1/projects/proj_1/visitors/users%2F42");
+    expect(init?.method).toBe("DELETE");
+  });
+
   it("sends the reason of a thumbs down in the body", async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(200, {}));
     const client = new EmbAId({

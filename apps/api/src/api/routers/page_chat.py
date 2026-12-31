@@ -8,8 +8,9 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, HttpUrl, StringConstraints, ValidationError
 
+from ... import usage
 from ...providers.registry import build_chat_model
-from ..deps import KeyDep
+from ..deps import KeyDep, SessionDep
 from ..errors import Forbidden
 from ..model_failures import EmptyAnswer, classify_model_failure
 
@@ -66,12 +67,15 @@ async def read_page_request(request: Request) -> PageChatRequest:
         },
     },
 )
-async def page_chat(request: Request, response: Response, context: KeyDep) -> PageChatResponse:
+async def page_chat(
+    request: Request, response: Response, context: KeyDep, session: SessionDep
+) -> PageChatResponse:
     if not context.is_sandbox:
         raise Forbidden("page chat requires a sandbox key")
 
     payload = await read_page_request(request)
     project = context.project
+    await usage.ensure_available(session, project)
     started = time.monotonic()
     try:
         model = build_chat_model(project.chat_provider, project.chat_model, streaming=False)
@@ -85,7 +89,8 @@ async def page_chat(request: Request, response: Response, context: KeyDep) -> Pa
             ),
         ]
         async with asyncio.timeout(MODEL_TIMEOUT_SECONDS):
-            answer = (await model.ainvoke(messages)).text.strip()
+            reply = await model.ainvoke(messages)
+        answer = reply.text.strip()
         if not answer:
             raise EmptyAnswer
     except Exception as exc:
@@ -100,6 +105,19 @@ async def page_chat(request: Request, response: Response, context: KeyDep) -> Pa
             (time.monotonic() - started) * 1000,
         )
         raise failure from None
+
+    spent = getattr(reply, "usage_metadata", None) or {}
+    project_id, limit = project.id, project.monthly_token_limit
+    reached = await usage.record(
+        session,
+        project_id,
+        limit,
+        int(spent.get("input_tokens") or 0),
+        int(spent.get("output_tokens") or 0),
+    )
+    await session.commit()
+    if reached:
+        await usage.announce_limit(project_id, limit)
 
     response.headers["Cache-Control"] = "no-store"
     source_url = HttpUrl.build(

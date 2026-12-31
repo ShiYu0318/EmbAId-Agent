@@ -39,7 +39,14 @@ class ProjectCreate(BaseModel):
     staleness_days: int | None = Field(default=None, ge=1, le=3650)
 
 
-NULLABLE = {"system_prompt", "retrieval_candidates", "retrieval_top_k", "rerank_min_score"}
+NULLABLE = {
+    "system_prompt",
+    "retrieval_candidates",
+    "retrieval_top_k",
+    "rerank_min_score",
+    "conversation_retention_days",
+    "monthly_token_limit",
+}
 
 
 class RetrievalDefaults(BaseModel):
@@ -61,12 +68,14 @@ class ProjectUpdate(BaseModel):
     retrieval_candidates: int | None = Field(default=None, ge=5, le=100)
     retrieval_top_k: int | None = Field(default=None, ge=1, le=12)
     rerank_min_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    conversation_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    monthly_token_limit: int | None = Field(default=None, ge=1, le=10**12)
 
     @model_validator(mode="before")
     @classmethod
     def _reject_nulls(cls, data: Any) -> Any:
-        # Leaving a field out means "keep it". The system prompt and the retrieval
-        # overrides can be cleared with null (back to the default); the other columns are
+        # Leaving a field out means "keep it". The system prompt, the retrieval overrides and
+        # the limits can be cleared with null (back to the default); the other columns are
         # required, so a null would fail on write.
         if isinstance(data, dict):
             nulls = sorted(
@@ -95,6 +104,8 @@ class ProjectPayload(BaseModel):
     retrieval_top_k: int | None = None
     rerank_min_score: float | None = None
     retrieval_defaults: RetrievalDefaults
+    conversation_retention_days: int | None = None
+    monthly_token_limit: int | None = None
     created_at: datetime
 
 
@@ -188,6 +199,8 @@ def _project_payload(project: Project) -> ProjectPayload:
         retrieval_top_k=project.retrieval_top_k,
         rerank_min_score=project.rerank_min_score,
         retrieval_defaults=_retrieval_defaults(),
+        conversation_retention_days=project.conversation_retention_days,
+        monthly_token_limit=project.monthly_token_limit,
         created_at=project.created_at,
     )
 

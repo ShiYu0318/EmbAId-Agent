@@ -13,16 +13,25 @@ const mocks = vi.hoisted(() => ({
   get: vi.fn(),
   exportCsv: vi.fn(),
   trace: vi.fn(),
+  remove: vi.fn(),
+  removeVisitor: vi.fn(),
+  replace: vi.fn(),
 }));
 
-vi.mock("next/navigation", () => ({ useSearchParams: () => mocks.params }));
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => mocks.params,
+  useRouter: () => ({ replace: mocks.replace }),
+}));
 vi.mock("@/lib/project-context", () => ({
   useProjects: () => ({ current: { id: mocks.projectId }, loading: false }),
 }));
 vi.mock("@/lib/auth/context", () => ({
   useAuth: () => ({
     api: {
-      conversations: { list: mocks.list, get: mocks.get, exportCsv: mocks.exportCsv },
+      conversations: {
+        list: mocks.list, get: mocks.get, exportCsv: mocks.exportCsv,
+        remove: mocks.remove, removeVisitor: mocks.removeVisitor,
+      },
       messages: { trace: mocks.trace },
     },
   }),
@@ -73,6 +82,38 @@ afterEach(() => {
 });
 
 describe("conversation operations", () => {
+  it("deletes a visitor's conversations after asking, and reads the list again", async () => {
+    mocks.params = new URLSearchParams("id=convo-1&q=delivery");
+    mocks.get.mockResolvedValue({ ...conversation, visitor_id: "users/42" });
+    mocks.removeVisitor.mockRejectedValueOnce(new Error("Could not delete")).mockResolvedValue({ conversations: 2 });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    renderPage(<ConversationsPage />);
+    const button = await screen.findByRole("button", { name: "Delete all from this visitor" });
+
+    fireEvent.click(button);
+    expect(confirm.mock.calls[0]![0]).toContain("users/42");
+    expect(mocks.removeVisitor).not.toHaveBeenCalled();
+
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not delete");
+    const reads = mocks.list.mock.calls.length;
+
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/conversations?q=delivery"));
+    expect(mocks.removeVisitor).toHaveBeenLastCalledWith("project-1", "users/42");
+    await waitFor(() => expect(mocks.list.mock.calls.length).toBeGreaterThan(reads));
+  });
+
+  it("offers to delete one conversation when the visitor is unknown", async () => {
+    mocks.params = new URLSearchParams("id=convo-1");
+    mocks.remove.mockResolvedValue(undefined);
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderPage(<ConversationsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete conversation" }));
+    await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith("convo-1"));
+    expect(screen.queryByRole("button", { name: "Delete all from this visitor" })).not.toBeInTheDocument();
+  });
+
   it("shows what a visitor thought of an answer and that they stopped it", async () => {
     mocks.params = new URLSearchParams("id=convo-1");
     const [question, answer] = conversation.messages;
