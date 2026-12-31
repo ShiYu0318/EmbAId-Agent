@@ -13,11 +13,11 @@ async def test_lexical_search_overlaps_embedding_and_keeps_fusion():
     started = asyncio.Event()
 
     class Backend(FakeSearchBackend):
-        async def lexical_search(self, project_id, query, limit):
+        async def lexical_search(self, project_id, query, limit, **options):
             started.set()
             return [SearchHit("c", "d", 0.5, 1)]
 
-        async def vector_search(self, project_id, embedding, limit):
+        async def vector_search(self, project_id, embedding, limit, **options):
             assert embedding == [1.0]
             return [SearchHit("c", "d", 1.0, 1)]
 
@@ -39,14 +39,14 @@ async def test_interrupted_search_finishes_lexical_task(failure):
     closed = asyncio.Event()
 
     class Backend(FakeSearchBackend):
-        async def lexical_search(self, project_id, query, limit):
+        async def lexical_search(self, project_id, query, limit, **options):
             started.set()
             try:
                 await asyncio.Event().wait()
             finally:
                 closed.set()
 
-        async def vector_search(self, project_id, embedding, limit):
+        async def vector_search(self, project_id, embedding, limit, **options):
             raise RuntimeError("vector")
 
     class Embeddings(FakeEmbeddings):

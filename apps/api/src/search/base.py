@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
@@ -23,6 +24,8 @@ class SearchHit:
 
 @runtime_checkable
 class SearchBackend(Protocol):
+    """The two searches return the best passages outside the documents in `skip`."""
+
     async def upsert(self, chunks: list[IndexedChunk]) -> None: ...
 
     async def delete_document(self, project_id: str, document_id: str) -> None: ...
@@ -30,7 +33,9 @@ class SearchBackend(Protocol):
     async def delete_project(self, project_id: str) -> None: ...
 
     async def vector_search(
-        self, project_id: str, embedding: list[float], limit: int
+        self, project_id: str, embedding: list[float], limit: int, *, skip: Collection[str] = ()
     ) -> list[SearchHit]: ...
 
-    async def lexical_search(self, project_id: str, query: str, limit: int) -> list[SearchHit]: ...
+    async def lexical_search(
+        self, project_id: str, query: str, limit: int, *, skip: Collection[str] = ()
+    ) -> list[SearchHit]: ...

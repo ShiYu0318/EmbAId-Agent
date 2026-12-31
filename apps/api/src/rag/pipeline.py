@@ -32,6 +32,7 @@ from .text import message_text, normalize
 from .timing import elapsed_ms
 from .types import ChatTurn, Citation, RetrievalTrace, RetrievedChunk
 from .usage import TokenUsage, UsageCountingModel
+from .validity import unusable_documents
 
 MAX_NORMALIZED_CHARS = 500
 # Hard ceiling on retrieval rounds per question, whatever MAX_RETRIEVAL_ROUNDS says.
@@ -480,6 +481,7 @@ async def prepare(
         runtime.search,
         runtime.embeddings,
         candidates=retrieval_params(project).candidates,
+        skip=await unusable_documents(session, project.id),
     )
     searched: tuple[str, list[FusedHit]] | None = None
     if settings.query_routing_enabled:

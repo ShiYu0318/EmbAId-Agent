@@ -7,9 +7,10 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from src.db.models import Document, DocumentChunk
+from src.db.models import Document, DocumentChunk, Project
 from src.db.session import session_scope
 from src.rag.validity import usable
+from src.search.base import IndexedChunk
 from tests.fakes import FakeChatModel, FakeSearchBackend
 from tests.test_chat import (  # noqa: F401
     _project_with_key,
@@ -166,3 +167,42 @@ async def test_a_period_that_ends_before_it_starts_is_refused(
     detail = (await authed_client.get(f"/v1/documents/{document_id}")).json()
     assert detail["valid_until"] is None
     assert detail["title"] != "Changed"
+
+
+async def test_unusable_documents_do_not_take_the_places_of_usable_ones(
+    authed_client: AsyncClient,
+    backend: FakeSearchBackend,  # noqa: F811
+    stub_providers: FakeChatModel,  # noqa: F811
+) -> None:
+    project_id, key = await _project_with_key(authed_client)
+    now = datetime.now(UTC)
+    chunks = []
+    async with session_scope() as session:
+        project = await session.get(Project, project_id)
+        assert project is not None
+        project.retrieval_candidates = 5
+        fields: list[dict[str, Any]] = [
+            *({"enabled": False} for _ in range(5)),
+            *({"valid_until": now - timedelta(days=1)} for _ in range(5)),
+            {},
+        ]
+        for number, field in enumerate(fields):
+            document = Document(
+                project_id=project_id, title=f"Fees {number}", status="ready", **field
+            )
+            session.add(document)
+            await session.flush()
+            chunk = DocumentChunk(
+                document_id=document.id, project_id=project_id, content="學費是一萬元", ordinal=0
+            )
+            session.add(chunk)
+            await session.flush()
+            chunks.append(
+                IndexedChunk(chunk.id, project_id, document.id, chunk.content, [1.0, 0.0])
+            )
+    await backend.upsert(chunks)
+
+    events = await _ask(authed_client, key, "學費是多少？")
+
+    assert events["done"]["answered"] is True
+    assert [item["title"] for item in events["citations"]["items"]] == ["Fees 10"]

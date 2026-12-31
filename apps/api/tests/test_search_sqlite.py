@@ -255,3 +255,20 @@ async def test_sqlite_vec_rolls_back_all_projects_and_persists(tmp_path):
         assert (await backend.vector_search("two", [1.0, 0.0], 1))[0].chunk_id == "b"
     finally:
         await backend.aclose()
+
+
+async def test_skipped_documents_leave_their_places_to_others(backend: SearchBackend) -> None:
+    old = [chunk(f"old{n}", "proj_a", f"doc_old{n}", HOURS, [1.0, 0.0, 0.0]) for n in range(5)]
+    await backend.upsert([*old, chunk("now", "proj_a", "doc_now", HOURS, [0.9, 0.4, 0.0])])
+    skip = frozenset(item.document_id for item in old)
+
+    vector = await backend.vector_search("proj_a", [1.0, 0.0, 0.0], limit=2)
+    assert "now" not in {hit.chunk_id for hit in vector}
+    vector = await backend.vector_search("proj_a", [1.0, 0.0, 0.0], limit=2, skip=skip)
+    lexical = await backend.lexical_search("proj_a", "營業時間", limit=2, skip=skip)
+    assert [hit.chunk_id for hit in vector] == ["now"]
+    assert [hit.chunk_id for hit in lexical] == ["now"]
+
+    everything = skip | {"doc_now"}
+    assert await backend.vector_search("proj_a", [1.0, 0.0, 0.0], limit=2, skip=everything) == []
+    assert await backend.lexical_search("proj_a", "營業時間", limit=2, skip=everything) == []

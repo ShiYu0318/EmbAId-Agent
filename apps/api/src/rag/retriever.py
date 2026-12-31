@@ -1,6 +1,6 @@
 import asyncio
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -104,12 +104,15 @@ class Retriever:
         embeddings: Embeddings,
         *,
         candidates: int,
+        skip: Collection[str] = (),
     ) -> None:
         self.session = session
         self.project = project
         self.search = search
         self.embeddings = embeddings
         self.candidates = candidates
+        # Documents the search leaves out, so that every candidate can be used.
+        self.skip = skip
 
     async def retrieve(
         self,
@@ -135,7 +138,9 @@ class Retriever:
         # embedding and account for overlapped time just once in the trace.
         started = time.perf_counter()
         lexical = asyncio.create_task(
-            self.search.lexical_search(project_id, lexical_query(query), self.candidates)
+            self.search.lexical_search(
+                project_id, lexical_query(query), self.candidates, skip=self.skip
+            )
         )
         try:
             if embedding is None:
@@ -143,7 +148,9 @@ class Retriever:
             trace.timings_ms["embed"] = elapsed_ms(started)
 
             started = time.perf_counter()
-            vector_hits = await self.search.vector_search(project_id, embedding, self.candidates)
+            vector_hits = await self.search.vector_search(
+                project_id, embedding, self.candidates, skip=self.skip
+            )
             lexical_hits = await lexical
             trace.timings_ms["search"] = elapsed_ms(started)
         finally:

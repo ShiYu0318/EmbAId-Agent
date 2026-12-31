@@ -28,7 +28,9 @@ class Search(FakeSearchBackend):
     async def vector_search(self, *args: Any, **kwargs: Any) -> list[SearchHit]:
         return []
 
-    async def lexical_search(self, project_id: str, query: str, limit: int) -> list[SearchHit]:
+    async def lexical_search(
+        self, project_id: str, query: str, limit: int, **options: Any
+    ) -> list[SearchHit]:
         self.asked.append(query)
         words = {word for word in query.lower().replace("?", "").split() if len(word) > 4}
         return [
