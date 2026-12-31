@@ -14,6 +14,7 @@ from ..search.base import SearchBackend, SearchHit
 from .text import lexical_query
 from .timing import elapsed_ms
 from .types import RetrievalTrace, RetrievedChunk, chunk_location
+from .validity import usable
 
 RRF_K = 60
 TRUST_FLOOR = 0.5
@@ -226,7 +227,7 @@ class Retriever:
                 DocumentChunk.id.in_(chunk_ids),
                 DocumentChunk.project_id == self.project.id,
                 Document.project_id == self.project.id,
-                Document.enabled.isnot(False),
+                usable(),
             )
         )
         return {chunk.id: (chunk, document) for chunk, document in result.all()}

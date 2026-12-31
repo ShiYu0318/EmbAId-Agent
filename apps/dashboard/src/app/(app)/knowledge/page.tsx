@@ -36,7 +36,7 @@ import {
 } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import { ApiError } from "@/lib/api/errors";
-import type { DocumentSummary, Source, SourceSchedule, Tag } from "@/lib/api/types";
+import type { DocumentSummary, DocumentUpdateBody, Source, SourceSchedule, Tag } from "@/lib/api/types";
 import { formatDateTime, formatNumber, pageLabel } from "@/lib/format";
 import { errorMessage, useAsyncData, usePoll } from "@/lib/hooks";
 import { useI18n, type Locale, type TranslateFn } from "@/lib/i18n";
@@ -44,6 +44,7 @@ import { LAUNCH_CHANGED_EVENT } from "@/lib/launch";
 import { CrawlProgress, DEFAULT_CRAWL_PAGES, MAX_CRAWL_PAGES, parseCrawlPageLimit } from "./crawl-progress";
 import { SourceStatus } from "./source-status";
 import { UPLOAD_ACCEPT } from "@/lib/setup";
+import { endOf, firstDay, lastDay, startOf } from "@/lib/validity";
 
 
 const UPLOAD_TYPE = "upload";
@@ -90,6 +91,10 @@ function IngestStatus({ status, t }: { status: string; t: TranslateFn }) {
 }
 
 function DocStatus({ doc, t }: { doc: DocumentSummary; t: TranslateFn }) {
+  if (doc.status === "ready" && doc.in_effect === false) {
+    const upcoming = doc.valid_from && new Date(doc.valid_from) > new Date();
+    return <Badge tone="warning">{t(upcoming ? "knowledge.notYetValid" : "knowledge.noLongerValid")}</Badge>;
+  }
   if (doc.status === "ready") {
     return (
       <Badge tone={doc.is_stale ? "warning" : "success"}>
@@ -178,31 +183,53 @@ function ChunkViewer({
   );
 }
 
-function RenameDialog({
-  initialTitle,
-  busy,
+function EditDocumentDialog({
+  doc,
   onSave,
   onClose,
   t,
 }: {
-  initialTitle: string;
-  busy: boolean;
-  onSave: (title: string) => void;
+  doc: DocumentSummary;
+  onSave: (body: DocumentUpdateBody) => Promise<void>;
   onClose: () => void;
   t: TranslateFn;
 }) {
-  const [title, setTitle] = useState(initialTitle);
+  const saved = { from: firstDay(doc.valid_from), through: lastDay(doc.valid_until) };
+  const [title, setTitle] = useState(doc.title);
+  const [from, setFrom] = useState(saved.from);
+  const [through, setThrough] = useState(saved.through);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const trimmed = title.trim();
+  const reversed = Boolean(from && through && from > through);
+  const ready = Boolean(trimmed) && !reversed && !busy;
+
+  async function save() {
+    if (!ready) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onSave({
+        title: trimmed,
+        // A period set through the API can be finer than days: untouched, it stays as it is.
+        ...(from !== saved.from ? { valid_from: startOf(from) } : {}),
+        ...(through !== saved.through ? { valid_until: endOf(through) } : {}),
+      });
+    } catch (err) {
+      setError(errorMessage(t, err));
+      setBusy(false);
+    }
+  }
 
   return (
     <Dialog
-      title={t("knowledge.renameDocTitle")}
+      title={t("knowledge.editDocumentTitle")}
       onClose={onClose}
       closeLabel={t("common.close")}
       footer={
         <>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" loading={busy} disabled={!trimmed} onClick={() => onSave(trimmed)}>
+          <Button variant="primary" loading={busy} disabled={!ready} onClick={() => void save()}>
             {t("common.save")}
           </Button>
         </>
@@ -214,10 +241,21 @@ function RenameDialog({
           autoFocus
           onChange={(e) => setTitle(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && trimmed && !busy) onSave(trimmed);
+            if (e.key === "Enter") void save();
           }}
         />
       </Field>
+      <Field label={t("knowledge.validFrom")}>
+        <Input type="date" value={from} max={through || undefined} onChange={(e) => setFrom(e.target.value)} />
+      </Field>
+      <Field
+        label={t("knowledge.validThrough")}
+        hint={t("knowledge.validityHint")}
+        error={reversed ? t("knowledge.validityReversed") : undefined}
+      >
+        <Input type="date" value={through} min={from || undefined} onChange={(e) => setThrough(e.target.value)} />
+      </Field>
+      {error ? <div role="alert"><InlineNotice>{error}</InlineNotice></div> : null}
     </Dialog>
   );
 }
@@ -653,7 +691,7 @@ function DocRow({
   locale,
   t,
   onView,
-  onRename,
+  onEdit,
   onManageTags,
   onToggle,
   onDelete,
@@ -664,7 +702,7 @@ function DocRow({
   locale: Locale;
   t: TranslateFn;
   onView: () => void;
-  onRename: () => void;
+  onEdit: () => void;
   onManageTags: () => void;
   onToggle: () => void;
   onDelete: () => void;
@@ -736,9 +774,9 @@ function DocRow({
           <button
             type="button"
             className="kb-icon-btn"
-            title={t("knowledge.rename")}
-            aria-label={t("knowledge.rowAction", { action: t("knowledge.rename"), title: doc.title })}
-            onClick={onRename}
+            title={t("knowledge.editDocument")}
+            aria-label={t("knowledge.rowAction", { action: t("knowledge.editDocument"), title: doc.title })}
+            onClick={onEdit}
           >
             <IconPencil size={16} />
           </button>
@@ -934,8 +972,7 @@ function KnowledgeBase({
   const [tagFilter, setTagFilter] = useState("");
   const [typeFilter, setTypeFilter] = useState("");
   const [viewId, setViewId] = useState<string | null>(null);
-  const [renameDoc, setRenameDoc] = useState<DocumentSummary | null>(null);
-  const [renaming, setRenaming] = useState(false);
+  const [editDoc, setEditDoc] = useState<DocumentSummary | null>(null);
   const [tagDoc, setTagDoc] = useState<DocumentSummary | null>(null);
   const [showTagManager, setShowTagManager] = useState(false);
 
@@ -1040,16 +1077,10 @@ function KnowledgeBase({
     });
   }
 
-  async function saveRename(title: string) {
-    if (!renameDoc) return;
-    setRenaming(true);
-    try {
-      await api.documents.update(renameDoc.id, { title });
-      setRenameDoc(null);
-      reload();
-    } finally {
-      setRenaming(false);
-    }
+  async function saveDocument(id: string, body: DocumentUpdateBody) {
+    await api.documents.update(id, body);
+    setEditDoc(null);
+    reload();
   }
 
   // One click away from losing an upload or an approved answer, so ask first (#229).
@@ -1175,7 +1206,7 @@ function KnowledgeBase({
                                   locale={locale}
                                   t={t}
                                   onView={() => setViewId(doc.id)}
-                                  onRename={() => setRenameDoc(doc)}
+                                  onEdit={() => setEditDoc(doc)}
                                   onManageTags={() => setTagDoc(doc)}
                                   onToggle={() =>
                                     void withBusy(doc.id, () =>
@@ -1197,7 +1228,7 @@ function KnowledgeBase({
                           locale={locale}
                           t={t}
                           onView={() => setViewId(doc.id)}
-                          onRename={() => setRenameDoc(doc)}
+                          onEdit={() => setEditDoc(doc)}
                           onManageTags={() => setTagDoc(doc)}
                           onToggle={() =>
                             void withBusy(doc.id, () =>
@@ -1217,12 +1248,12 @@ function KnowledgeBase({
       </Card>
 
       {viewId && <ChunkViewer documentId={viewId} onClose={() => setViewId(null)} t={t} />}
-      {renameDoc && (
-        <RenameDialog
-          initialTitle={renameDoc.title}
-          busy={renaming}
-          onSave={saveRename}
-          onClose={() => setRenameDoc(null)}
+      {editDoc && (
+        <EditDocumentDialog
+          key={editDoc.id}
+          doc={editDoc}
+          onSave={(body) => saveDocument(editDoc.id, body)}
+          onClose={() => setEditDoc(null)}
           t={t}
         />
       )}

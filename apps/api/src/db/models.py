@@ -192,6 +192,9 @@ class Document(Base):
     ingestion_lease: Mapped[str | None] = mapped_column(String(32), default=None)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Outside this period the document is kept but not used in answers. None leaves it open.
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = _now_column()
     updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
 

@@ -24,6 +24,7 @@ from .rag.markers import CitationMarkers
 from .rag.options import OptionsFilter
 from .rag.support import SourceCheck
 from .rag.timing import elapsed_ms
+from .rag.validity import usable
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +113,7 @@ async def snapshot(project: Project) -> dict[str, Any]:
     async with session_scope() as session:
         documents = await session.scalar(
             select(func.count(Document.id)).where(
-                Document.project_id == project.id, Document.enabled.is_(True)
+                Document.project_id == project.id, usable()
             )
         )
     return {

@@ -190,7 +190,7 @@ The dashboard is organized the way the work happens: set up, check the answers, 
 | **Quick setup** | Three steps, each ticked off from real project state: *Add content* (a website address or files), *Try it and style it* (persona, colour, one test question), *Go live* (copy the snippet). Steps can be done in any order, and finishing all three plays a short celebration. |
 | **Projects** | One card per project with its model, conversation count and refusal rate. Templates (support, sales, technical docs, internal knowledge) seed the prompt, greeting and starter questions. |
 | **Overview** | Suggested next steps computed from gaps, pending drafts, refusal rate, stale documents and key safety; KPIs with sparkline trends. |
-| **Knowledge base** | Sources grouped as folders with their crawled pages. Status, type, chunk count and estimated tokens per document; open one to read the extracted text and chunks. Enable or disable a document for retrieval, tag it, rename it, re-index a source, or delete with confirmation. |
+| **Knowledge base** | Sources grouped as folders with their crawled pages. Status, type, chunk count and estimated tokens per document; open one to read the extracted text and chunks. Enable or disable a document for retrieval, set the days it is valid, tag it, rename it, re-index a source, or delete with confirmation. |
 | **Customization studio** | Name, avatar, greeting, persona, colours, launcher, layout, starter questions, how long conversations are kept and the contact form, with the real widget as the live preview. Starter questions generated from your site are offered one click away. |
 | **Embed** | Publishable keys, the websites allowed to use each key, the snippet, and install verification that turns green when the first conversation arrives from a real website. |
 | **Conversations** | Every transcript with its channel (widget, dashboard, API), answers, confidence and feedback; export to CSV, or delete one, or all of a visitor's. |
@@ -226,7 +226,7 @@ English), light and dark themes, a collapsible sidebar, and every control named 
 | **Reasoning you can watch** | The stages the server runs are streamed to the visitor before the first token, and the operator sees the same stages in the trace. |
 | **Your data, your infrastructure** | Documents, vectors and conversations live in stores you run. Nothing leaves your deployment except calls to the model provider you choose, and that can be a local Ollama. |
 | **Swappable everything** | Search backend, chat model, embedding model and reranker sit behind narrow interfaces. Moving from SQLite+FAISS to Postgres+pgvector or Qdrant is one setting. |
-| **Not all content is equal** | Chunks carry a trust score and documents a verification date. Stale and low-trust passages are down-weighted at retrieval time. |
+| **Not all content is equal** | Chunks carry a trust score and documents a verification date. Stale and low-trust passages are down-weighted at retrieval time, and a document outside its validity period is not used at all. |
 | **Customizable end to end** | Name, avatar, greeting, persona, colours, starter questions, system prompt, models and thresholds are per project and editable without a redeploy. |
 | **Multi-tenant from day one** | Organizations, projects, scoped keys, per-key origin allowlists and rate limits are part of the core data model. |
 | **The widget is a guest** | Shadow DOM, zero runtime dependencies: it cannot leak styles into the host page or inherit them. |
@@ -1233,7 +1233,7 @@ token, scoped to one project (`EMBAID_PROJECT_ID`).
 
 | Tool | Access | What it does |
 | --- | --- | --- |
-| `list_documents` | read | Documents with status, chunk counts, enabled and stale flags; paging and `stale_only`. |
+| `list_documents` | read | Documents with status, chunk counts, enabled, stale and in-effect flags; paging and `stale_only`. |
 | `list_tags` | read | The project's tags. |
 | `crawl_status` | read | Recent crawls with status, phase, page and indexing counts. |
 | `start_crawl` | write, opt-in | One bounded crawl (1–25 pages) of a public HTTPS address on a host listed in `EMBAID_CRAWL_HOSTS`. |
@@ -1293,7 +1293,7 @@ see [Error codes](#error-codes).
 | `POST` | `/v1/projects/{id}/reindex` | Re-run every source |
 | `POST` | `/v1/projects/{id}/documents/upload` | Upload a file |
 | `GET` | `/v1/projects/{id}/documents` | List with filters |
-| `GET` `PATCH` `DELETE` | `/v1/documents/{doc_id}` | Detail with chunks; rename, enable or disable; delete |
+| `GET` `PATCH` `DELETE` | `/v1/documents/{doc_id}` | Detail with chunks; rename, enable or disable, set `valid_from` and `valid_until`; delete |
 | `POST` | `/v1/documents/{doc_id}/verify` | Mark verified, clearing staleness |
 | `PUT` | `/v1/documents/{doc_id}/tags` | Assign tags |
 | `POST` `GET` | `/v1/projects/{id}/tags` | Create and list tags |
@@ -1390,6 +1390,7 @@ dashboard and extension translate the codes people can act on.
 | `unsupported_document_format`, `unsupported_image` | 415 | The file type is not accepted |
 | `empty_file` | 400 | The uploaded file has no content |
 | `unsafe_url` | 400 | A crawl address points at this machine or a private network |
+| `invalid_period` | 422 | A document's `valid_until` is not later than its `valid_from` |
 | `invalid_webhook_url` | 400 | A webhook URL is not a public http(s) address, or not https in production |
 | `wrong_password` | 400 | The current password given to change it is wrong |
 | `guest_disabled` | 503 | Guest mode is turned off on this server |
@@ -1467,6 +1468,8 @@ erDiagram
         bool enabled
         string content_hash
         datetime last_verified_at
+        datetime valid_from
+        datetime valid_until
     }
     DOCUMENT_CHUNK {
         string id PK
