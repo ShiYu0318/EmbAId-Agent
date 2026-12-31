@@ -103,7 +103,7 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 | --- | --- |
 | **訪客**，在嵌入 EmbAId 的網站上 | 會顯示處理步驟、引用所用頁面、提供延伸問題，而且不知道時會承認的助理。裝了 Chrome 擴充功能，在任何公開網站上都能用同一個助理，不需要帳號。 |
 | **網站管理者** | 三步驟的快速設定、能看到每個段落的知識庫、即時預覽的客製化工作室、安裝驗證、對話紀錄、檢索軌跡、數據分析，以及把婉拒轉成新內容的知識缺口佇列。 |
-| **開發者** | 一套搭配 Server-Sent Events 的 HTTP API、有型別的 TypeScript SDK、有簽章的 Webhook、給本機 Agent 用的 MCP 伺服器、Widget 內建 WebMCP，而且檢索的每個階段都在可替換的介面後面。 |
+| **開發者** | 一套搭配 Server-Sent Events 的 HTTP API、有型別的 TypeScript 與 Python SDK、有簽章的 Webhook、給本機 Agent 用的 MCP 伺服器、Widget 內建 WebMCP，而且檢索的每個階段都在可替換的介面後面。 |
 | **研究者** | 有上限、全程留下軌跡的 RAG 管線，以及可重現的評估工具：BEIR 消融實驗、爬蟲比較、中英雙語校園測試集、HyDE、圖譜重排序與證據批判實驗。 |
 
 **這個 repo 包含什麼**
@@ -115,6 +115,7 @@ EmbAId Agent 把你手上已有的內容（網站、PDF、Word、Markdown、Noti
 | [Widget](apps/widget) | 嵌入網頁的助理：Shadow DOM、零執行期依賴、即時推理步驟、引用、延伸問題、回饋、WebMCP。 |
 | [Chrome 擴充功能](apps/extension) | 在任何網站上，根據目前頁面和同站最多 20 個爬取頁面提供訪客模式回答。 |
 | [SDK](packages/sdk-js) | `@embaid/sdk-js`，支援串流對話與管理操作的型別化用戶端。 |
+| [Python SDK](packages/sdk-python) | `embaid`，同樣功能的 Python 版，提供同步與 asyncio 兩種用戶端。 |
 | [MCP 伺服器](tools/embaid_mcp) | 讓受信任的本機 MCP host 檢視專案，並在使用者核准後新增筆記或啟動爬取。 |
 | [環境檢查、Bootstrap、安裝精靈與互動式 Launcher](tools/setup_cli) | Doctor 檢查 macOS Apple Silicon、Windows 10/11 x64 與受支援 Linux 部署環境。Bootstrap 與安裝精靈支援 macOS Apple Silicon、原生 Debian 12/13 或 Ubuntu 22.04/24.04 LTS（64 位元 x86_64，排除 WSL），以及原生 Windows 10/11 x64。Launcher 僅支援文件列出的 macOS Apple Silicon 本機設定。 |
 | [評估工具](tools) | 可重現的檢索、爬蟲、切塊、提示壓縮與回答品質實驗。 |
@@ -280,6 +281,7 @@ flowchart TB
 | **Widget**（`apps/widget`） | 嵌入網頁的助理。啟動時用可公開金鑰向 API 讀取設定，所以改外觀不必重新部署。 |
 | **Chrome 擴充功能**（`apps/extension`） | 開啟網站自己的 EmbAId 助理；在其他網站則以訪客模式開啟 Widget。 |
 | **SDK**（`packages/sdk-js`） | 對話與管理介面的型別化用戶端。 |
+| **Python SDK**（`packages/sdk-python`） | 以 Python 使用同樣的介面；測試會把每個呼叫與 API 自己的 schema 比對。 |
 | **MCP 伺服器**（`tools/embaid_mcp`） | stdio 橋接器，把專案工具提供給本機的 MCP host。 |
 | **官網**（`apps/landing`） | 靜態行銷網站，以真正的 Widget 當現場示範。 |
 
@@ -1094,10 +1096,26 @@ await admin.sources.create({
 });
 ```
 
-專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`contactRequests`、`quality`、`analytics`、`webhooks`）從建構子讀取專案。
+專案層級的資源（`sources`、`documents`、`apiKeys`、`tags`、`knowledgeGaps`、`contactRequests`、`quality`、`usage`、`visitors`、`analytics`、`webhooks`）從建構子讀取專案。
 用非私密金鑰呼叫任何一個，都會在送出請求前丟出 `EmbAIdPermissionError`，所以管理操作永遠不會經由可在瀏覽器使用的金鑰外洩。
 建立或刪除專案和建立金鑰需要登入的帳號，因此 API 對這些呼叫會回應 `403`。
 SDK 提供 ESM、CJS 和型別宣告，沒有任何執行期依賴。
+
+### 從 Python 使用
+
+[Python 用戶端](packages/sdk-python/README.md)需要 Python 3.10 以上。目前還沒有發布到 PyPI，請在 clone 下來的
+專案裡用 `pip install ./packages/sdk-python` 安裝：
+
+```python
+from embaid import EmbAId
+
+with EmbAId("pub_…", "proj_…") as client:
+    result = client.ask("退貨期限是多久？")
+    print(result.answer, [c["title"] for c in result.citations])
+```
+
+`client.stream()` 會在事件抵達時逐一產生，`AsyncEmbAId` 是同一個用戶端的 asyncio 版；使用私密金鑰時，
+兩者都能管理專案，包括上傳檔案。
 
 ---
 
@@ -1549,7 +1567,8 @@ EmbAId-Agent/
 │   ├── extension/               Chrome 擴充功能（訪客模式）
 │   └── landing/                 附即時 Widget 的靜態官網
 ├── packages/
-│   └── sdk-js/                  @embaid/sdk-js
+│   ├── sdk-js/                  @embaid/sdk-js
+│   └── sdk-python/              embaid，Python 用戶端
 ├── tools/
 │   ├── setup_cli/               環境診斷工具、安裝精靈與互動式 Launcher
 │   ├── embaid_mcp/              給本機 Agent 的 MCP 伺服器

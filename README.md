@@ -108,7 +108,7 @@ review and publish the missing answer.
 | --- | --- |
 | **A visitor** on a site that embeds EmbAId | An assistant that shows its steps, cites the pages it used, offers follow-up questions and admits when it does not know. With the Chrome extension, the same assistant on any public site, without an account. |
 | **A site owner** | A three-step Quick setup, a knowledge base you can inspect down to each chunk, a live customization studio, install verification, conversations, retrieval traces, analytics and a knowledge-gap queue that turns refusals into new content. |
-| **A developer** | One HTTP API with Server-Sent Events, a typed TypeScript SDK, signed webhooks, an MCP server for local agents, WebMCP in the widget, and every stage of retrieval behind a swappable interface. |
+| **A developer** | One HTTP API with Server-Sent Events, typed TypeScript and Python SDKs, signed webhooks, an MCP server for local agents, WebMCP in the widget, and every stage of retrieval behind a swappable interface. |
 | **A researcher** | A bounded, fully traced RAG pipeline with reproducible evaluation tools: BEIR ablations, crawler comparisons, a bilingual campus test set, HyDE, graph reranking and evidence-criticism experiments. |
 
 **What ships in this repository**
@@ -120,6 +120,7 @@ review and publish the missing answer.
 | [Widget](apps/widget) | The embedded assistant: Shadow DOM, zero runtime dependencies, live reasoning steps, citations, follow-ups, feedback, WebMCP. |
 | [Chrome extension](apps/extension) | Guest answers on any website from the open page and up to 20 crawled pages of the same site. |
 | [SDK](packages/sdk-js) | `@embaid/sdk-js`, a typed client for chat streaming and management calls. |
+| [Python SDK](packages/sdk-python) | `embaid`, the same for Python, with a synchronous and an asyncio client. |
 | [MCP server](tools/embaid_mcp) | Lets a trusted local MCP host inspect a project and, with approval, add notes or start crawls. |
 | [Environment Doctor, Bootstrap, Setup Wizard, and Interactive Launcher](tools/setup_cli) | Doctor checks macOS Apple Silicon, Windows 10/11 x64, and supported Linux deployments. Bootstrap and the Wizard support macOS Apple Silicon, native Debian 12/13 or Ubuntu 22.04/24.04 LTS (64-bit x86_64, non-WSL), and native Windows 10/11 x64. The Launcher supports only the documented macOS Apple Silicon local profile. |
 | [Evaluation tools](tools) | Reproducible retrieval, crawler, chunking, prompt-compression and answer-quality experiments. |
@@ -298,6 +299,7 @@ flowchart TB
 | **Widget** (`apps/widget`) | The embedded assistant. Reads its configuration from the API at boot with a publishable key, so appearance changes need no redeploy. |
 | **Chrome extension** (`apps/extension`) | Opens a site's own EmbAId assistant, or the widget in guest mode on any other site. |
 | **SDK** (`packages/sdk-js`) | Typed client for the chat and management surfaces. |
+| **Python SDK** (`packages/sdk-python`) | The same surfaces from Python; its tests compare every call with the API's own schema. |
 | **MCP server** (`tools/embaid_mcp`) | A stdio bridge that exposes project tools to a local MCP host. |
 | **Landing** (`apps/landing`) | Static marketing site with the real widget as a live demo. |
 
@@ -1217,11 +1219,27 @@ await admin.sources.create({
 ```
 
 Project-scoped resources (`sources`, `documents`, `apiKeys`, `tags`, `knowledgeGaps`,
-`contactRequests`, `quality`, `analytics`, `webhooks`) read the project from the constructor. Calling any of
+`contactRequests`, `quality`, `usage`, `visitors`, `analytics`, `webhooks`) read the project from the constructor. Calling any of
 them with a non-secret key throws
 `EmbAIdPermissionError` before a request is sent, so a management call never leaks through a
 browser-safe key. Creating and deleting projects and creating keys need a signed-in account, so the
 API answers `403` to those calls. The SDK ships ESM, CJS and type declarations with no runtime dependencies.
+
+### From Python
+
+The [Python client](packages/sdk-python/README.md) needs Python 3.10 or later. It is not on PyPI yet, so
+install it from a clone with `pip install ./packages/sdk-python`:
+
+```python
+from embaid import EmbAId
+
+with EmbAId("pub_…", "proj_…") as client:
+    result = client.ask("What is the refund window?")
+    print(result.answer, [c["title"] for c in result.citations])
+```
+
+`client.stream()` yields the events as they arrive, `AsyncEmbAId` is the same client for asyncio, and with
+a secret key both manage the project, file uploads included.
 
 ---
 
@@ -1710,7 +1728,8 @@ EmbAId-Agent/
 │   ├── extension/               Chrome extension (guest mode)
 │   └── landing/                 Static marketing site with the live widget
 ├── packages/
-│   └── sdk-js/                  @embaid/sdk-js
+│   ├── sdk-js/                  @embaid/sdk-js
+│   └── sdk-python/              embaid, the Python client
 ├── tools/
 │   ├── setup_cli/               Environment Doctor, Setup Wizard, and Interactive Launcher
 │   ├── embaid_mcp/              MCP server for local agents
