@@ -10,6 +10,7 @@ from uuid import uuid4
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import events
 from ..config import get_settings
 from ..db.models import (
     CrawlIndexJob,
@@ -257,6 +258,16 @@ async def _ingest_document(ctx: dict[str, Any], document_id: str, force: bool) -
                 document.ingestion_deadline = None
                 document.ingestion_lease = None
                 document.last_verified_at = utcnow()
+                indexed = {
+                    "project_id": document.project_id,
+                    "document_id": document.id,
+                    "source_id": document.source_id,
+                    "title": document.title,
+                    "url": document.url,
+                    "chunks": count,
+                }
+            if not unchanged:
+                await events.publish(project.id, "document.indexed", indexed)
             return {
                 "status": "skipped" if unchanged else "ready",
                 "document_id": document_id,
@@ -365,17 +376,19 @@ async def ingest_source(ctx: dict[str, Any], source_id: str) -> dict[str, Any]:
         if project is None:
             return {"status": "missing", "source_id": source_id}
 
+        failure: Exception | None = None
+        document_ids: list[str] = []
         try:
             document_ids = await _expand_source(ctx, session, source, project)
         except Exception as exc:
-            source.status = "failed"
-            source.last_error = _truncate(format_source_error(exc))
-            source.last_run_at = utcnow()
-            return {"status": "failed", "source_id": source_id, "error": str(exc)}
-
-        source.status = "ready"
-        source.last_error = None
+            failure = exc
+        source.status = "ready" if failure is None else "failed"
+        source.last_error = _truncate(format_source_error(failure)) if failure else None
         source.last_run_at = utcnow()
+
+    if failure is not None:
+        await events.publish_source_failed(source_id)
+        return {"status": "failed", "source_id": source_id, "error": str(failure)}
 
     for document_id in document_ids:
         await dispatch_document(document_id, ctx)
@@ -730,53 +743,52 @@ class _HttpxWebhookClient:
 
 
 async def deliver_webhook(ctx: dict[str, Any], delivery_id: str) -> dict[str, Any]:
+    # No session stays open while the receiver answers or between attempts: that can take most
+    # of a minute, and the connection is needed to answer visitors.
     async with session_scope() as session:
         delivery = await session.get(WebhookDelivery, delivery_id)
         if delivery is None:
             return {"status": "missing", "delivery_id": delivery_id}
-
         endpoint = await session.get(WebhookEndpoint, delivery.endpoint_id)
         if endpoint is None:
             delivery.error = "endpoint no longer exists"
             return {"status": "failed", "delivery_id": delivery_id}
 
-        body = canonical_payload(delivery.payload or {})
-        headers = {
-            "content-type": "application/json",
-            "user-agent": WEBHOOK_USER_AGENT,
-            EVENT_HEADER: delivery.event,
-            DELIVERY_HEADER: delivery.id,
-            SIGNATURE_HEADER: sign_payload(endpoint.secret, body),
-        }
-        client = runtime.webhook_client(ctx) or _HttpxWebhookClient()
+    body = canonical_payload(delivery.payload or {})
+    headers = {
+        "content-type": "application/json",
+        "user-agent": WEBHOOK_USER_AGENT,
+        EVENT_HEADER: delivery.event,
+        DELIVERY_HEADER: delivery.id,
+        SIGNATURE_HEADER: sign_payload(endpoint.secret, body),
+    }
+    client = runtime.webhook_client(ctx) or _HttpxWebhookClient()
 
-        for attempt in range(1, WEBHOOK_MAX_ATTEMPTS + 1):
-            delivery.attempts = attempt
-            try:
-                response = await client.post(endpoint.url, content=body, headers=headers)
-                status_code = int(response.status_code)
-                delivery.status_code = status_code
-                if 200 <= status_code < 300:
-                    delivery.error = None
-                    return {
-                        "status": "delivered",
-                        "delivery_id": delivery_id,
-                        "status_code": status_code,
-                        "attempts": attempt,
-                    }
-                delivery.error = f"http {status_code}"
-            except Exception as exc:
-                delivery.error = _truncate(f"{type(exc).__name__}: {exc}")
+    status_code: int | None = None
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            response = await client.post(endpoint.url, content=body, headers=headers)
+            status_code = int(response.status_code)
+            error = None if 200 <= status_code < 300 else f"http {status_code}"
+        except Exception as exc:
+            error = _truncate(f"{type(exc).__name__}: {exc}")
 
-            if attempt < WEBHOOK_MAX_ATTEMPTS:
-                await asyncio.sleep(WEBHOOK_BACKOFF_SECONDS * 2 ** (attempt - 1))
-
-        return {
-            "status": "failed",
-            "delivery_id": delivery_id,
-            "status_code": delivery.status_code,
-            "attempts": delivery.attempts,
-        }
+        async with session_scope() as session:
+            await session.execute(
+                update(WebhookDelivery)
+                .where(WebhookDelivery.id == delivery_id)
+                .values(attempts=attempt, status_code=status_code, error=error)
+            )
+        if error is None or attempt >= WEBHOOK_MAX_ATTEMPTS:
+            return {
+                "status": "failed" if error else "delivered",
+                "delivery_id": delivery_id,
+                "status_code": status_code,
+                "attempts": attempt,
+            }
+        await asyncio.sleep(WEBHOOK_BACKOFF_SECONDS * 2 ** (attempt - 1))
 
 
 async def _document_done(

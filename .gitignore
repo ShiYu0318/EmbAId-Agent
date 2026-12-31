@@ -35,6 +35,8 @@ data/
 
 # Next.js generated
 next-env.d.ts
+# Agent notes that `next dev` writes; not the AGENTS.md in the root
+apps/dashboard/AGENTS.md
 
 # Cloud-sync conflict copies such as "page 2.tsx". They are stale snapshots that
 # shadow the real module and have broken typecheck and vitest before.

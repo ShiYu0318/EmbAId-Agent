@@ -26,6 +26,7 @@ export class ManagementResources {
     private readonly projectId: string,
   ) {}
 
+  /** Creating and deleting a project need a signed-in account; the API answers 403 to a key. */
   readonly projects = {
     list: (o?: RequestOptions) => this.http.get<Project[]>("/v1/projects", undefined, o),
     get: (id: string, o?: RequestOptions) => this.http.get<Project>(`/v1/projects/${id}`, undefined, o),
@@ -42,12 +43,14 @@ export class ManagementResources {
       this.http.put<WidgetConfig>(`/v1/projects/${id}/widget-config`, config, o),
   };
 
+  /** Creating a key needs a signed-in account; the API answers 403 to a key. */
   readonly apiKeys = {
     list: (o?: RequestOptions) =>
       this.http.get<ApiKey[]>(`/v1/projects/${this.projectId}/api-keys`, undefined, o),
     create: (params: ApiKeyCreateParams, o?: RequestOptions) =>
       this.http.post<ApiKeyCreated>(`/v1/projects/${this.projectId}/api-keys`, params, o),
-    revoke: (keyId: string, o?: RequestOptions) => this.http.delete<void>(`/v1/api-keys/${keyId}`, o),
+    revoke: (keyId: string, o?: RequestOptions) => 
+      this.http.delete<void>(`/v1/projects/${this.projectId}/api-keys/${keyId}`, o),
   };
 
   readonly sources = {

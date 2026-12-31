@@ -4,6 +4,7 @@ from uuid import uuid4
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import events
 from ..db.models import CrawlIndexJob, CrawlProgress, Document, IngestionSource
 from ..db.session import session_scope
 from . import status
@@ -140,6 +141,8 @@ async def fail(
                 )
                 .values(status="failed", error=error)
             )
+    if failed is not None:
+        await events.publish_source_failed(source_id)
 
 
 async def document_pending(run_id: str, document_id: str) -> bool:
@@ -163,6 +166,20 @@ async def document_done(
     Returns (project_id, source_id) when this page finished the crawl with at least one page
     indexed, so the caller can start the work that follows a successful crawl.
     """
+    finished = await _record_document(run_id, document_id, indexed, dispatch_failed)
+    if finished is None:
+        return None
+    project_id, source_id, succeeded = finished
+    if not succeeded:
+        await events.publish_source_failed(source_id)
+        return None
+    return project_id, source_id
+
+
+async def _record_document(
+    run_id: str, document_id: str, indexed: bool, dispatch_failed: bool
+) -> tuple[str, str, bool] | None:
+    """(project_id, source_id, succeeded) once the last page of the crawl is recorded."""
     async with session_scope() as session:
         claimed = await session.execute(
             update(CrawlIndexJob)
@@ -240,9 +257,7 @@ async def document_done(
                 last_run_at=datetime.now(UTC),
             )
         )
-        if not indexed_count:
-            return None
         project_id = await session.scalar(
             select(IngestionSource.project_id).where(IngestionSource.id == source_id)
         )
-        return (project_id, source_id) if project_id else None
+        return (project_id, source_id, indexed_count > 0) if project_id else None

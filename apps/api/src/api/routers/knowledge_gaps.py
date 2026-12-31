@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...config import get_settings
-from ...db.models import Document, FlaggedQuestion, Organization, Project, User
+from ...db.models import Document, FlaggedQuestion, Organization, Project
 from ...ingestion import jobs
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
 from ...rag.evidence import passages_answer
@@ -22,7 +22,7 @@ from ...rag.retriever import Retriever
 from ...rag.types import RetrievalTrace
 from ...search.factory import get_search_backend
 from ...storage import get_storage
-from ..deps import CurrentUser, SessionDep, owned_project
+from ..deps import Actor, ManagingActor, SessionDep, owned_project
 from ..errors import ApiError, Conflict, NotFound, ProviderUnavailable
 
 logger = logging.getLogger(__name__)
@@ -125,12 +125,12 @@ def _payload(gap: FlaggedQuestion) -> GapPayload:
     )
 
 
-async def _owned_gap(session: AsyncSession, user: User, gap_id: str) -> FlaggedQuestion:
+async def _owned_gap(session: AsyncSession, actor: Actor, gap_id: str) -> FlaggedQuestion:
     result = await session.execute(
         select(FlaggedQuestion)
         .join(Project, FlaggedQuestion.project_id == Project.id)
         .join(Organization, Project.org_id == Organization.id)
-        .where(FlaggedQuestion.id == gap_id, Organization.owner_user_id == user.id)
+        .where(FlaggedQuestion.id == gap_id, actor.owns_project())
     )
     gap = result.scalars().first()
     if gap is None:
@@ -141,14 +141,14 @@ async def _owned_gap(session: AsyncSession, user: User, gap_id: str) -> FlaggedQ
 @router.get("/projects/{project_id}/knowledge-gaps", response_model=list[GapPayload])
 async def list_gaps(
     project_id: str,
-    user: CurrentUser,
+    actor: ManagingActor,
     session: SessionDep,
     gap_status: Literal["open", "draft_ready", "resolved"] | None = Query(
         default=None, alias="status"
     ),
     limit: int = Query(default=50, le=200),
 ) -> list[GapPayload]:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
 
     query = select(FlaggedQuestion).where(FlaggedQuestion.project_id == project.id)
     if gap_status:
@@ -223,8 +223,8 @@ def _refuse_resolved(gap: FlaggedQuestion) -> None:
 
 
 @router.post("/knowledge-gaps/{gap_id}/draft-answer", response_model=DraftPayload)
-async def draft_answer(gap_id: str, user: CurrentUser, session: SessionDep) -> DraftPayload:
-    gap = await _owned_gap(session, user, gap_id)
+async def draft_answer(gap_id: str, actor: ManagingActor, session: SessionDep) -> DraftPayload:
+    gap = await _owned_gap(session, actor, gap_id)
     _refuse_resolved(gap)
     project = await session.get(Project, gap.project_id)
     if project is None:
@@ -256,9 +256,9 @@ async def draft_answer(gap_id: str, user: CurrentUser, session: SessionDep) -> D
 
 @router.post("/knowledge-gaps/{gap_id}/approve", response_model=ApprovePayload)
 async def approve_gap(
-    gap_id: str, payload: ApproveRequest, user: CurrentUser, session: SessionDep
+    gap_id: str, payload: ApproveRequest, actor: ManagingActor, session: SessionDep
 ) -> ApprovePayload:
-    gap = await _owned_gap(session, user, gap_id)
+    gap = await _owned_gap(session, actor, gap_id)
     _refuse_resolved(gap)
     answer = (payload.answer or gap.draft_answer or "").strip()
     if not answer:
@@ -286,8 +286,8 @@ async def approve_gap(
 
 
 @router.delete("/knowledge-gaps/{gap_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def dismiss_gap(gap_id: str, user: CurrentUser, session: SessionDep) -> Response:
-    gap = await _owned_gap(session, user, gap_id)
+async def dismiss_gap(gap_id: str, actor: ManagingActor, session: SessionDep) -> Response:
+    gap = await _owned_gap(session, actor, gap_id)
     await session.delete(gap)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from ...db.models import Conversation, Document, Message
-from ..deps import CurrentUser, SessionDep, owned_project
+from ..deps import ManagingActor, SessionDep, owned_project
 
 router = APIRouter(prefix="/v1", tags=["analytics"])
 
@@ -166,12 +166,12 @@ def _histogram(values: list[float]) -> list[int]:
 @router.get("/projects/{project_id}/analytics", response_model=AnalyticsPayload)
 async def project_analytics(
     project_id: str,
-    user: CurrentUser,
+    actor: ManagingActor,
     session: SessionDep,
     days: int = Query(default=30, ge=1, le=365),
     include_sandbox: bool = False,
 ) -> AnalyticsPayload:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     start = datetime.now(UTC) - timedelta(days=days)
 
     conversations, messages = await _window(session, project.id, start, None, include_sandbox)

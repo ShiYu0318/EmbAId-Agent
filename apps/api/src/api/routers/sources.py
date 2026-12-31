@@ -13,7 +13,7 @@ from ...ingestion.schedule import Schedule
 from ...ingestion.web import DEFAULT_MAX_PAGES, crawl_page_limit
 from ...security.outbound import UnsafeUrlError, check_url
 from ...storage import get_storage
-from ..deps import CurrentUser, SessionDep, owned_project
+from ..deps import Actor, ManagingActor, SessionDep, owned_project
 from ..errors import ApiError, Conflict, EmptyFile, NotFound, UnsafeUrl
 from .documents import purge_document
 
@@ -124,12 +124,12 @@ def _validate_config(source_type: str, config: dict[str, Any]) -> None:
         raise ApiError("google_docs sources require document_ids in config")
 
 
-async def _owned_source(session: SessionDep, user: CurrentUser, source_id: str) -> IngestionSource:
+async def _owned_source(session: SessionDep, actor: Actor, source_id: str) -> IngestionSource:
     source = await session.scalar(
         select(IngestionSource)
         .join(Project, IngestionSource.project_id == Project.id)
         .join(Organization, Project.org_id == Organization.id)
-        .where(IngestionSource.id == source_id, Organization.owner_user_id == user.id)
+        .where(IngestionSource.id == source_id, actor.owns_project())
     )
     if source is None:
         raise NotFound("source not found")
@@ -145,10 +145,10 @@ async def create_source(
     project_id: str,
     payload: SourceCreate,
     session: SessionDep,
-    user: CurrentUser,
+    actor: ManagingActor,
     background: BackgroundTasks,
 ) -> SourcePayload:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     if payload.type == "upload":
         raise ApiError("upload sources are created through the file upload endpoint")
 
@@ -171,9 +171,9 @@ async def create_source(
 
 @router.get("/projects/{project_id}/sources", response_model=list[SourcePayload])
 async def list_sources(
-    project_id: str, session: SessionDep, user: CurrentUser
+    project_id: str, session: SessionDep, actor: ManagingActor
 ) -> list[SourcePayload]:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     result = await session.execute(
         select(IngestionSource, CrawlProgress)
         .outerjoin(CrawlProgress, CrawlProgress.source_id == IngestionSource.id)
@@ -184,14 +184,14 @@ async def list_sources(
 
 
 @router.get("/sources/{source_id}", response_model=SourcePayload)
-async def get_source(source_id: str, session: SessionDep, user: CurrentUser) -> SourcePayload:
-    source = await _owned_source(session, user, source_id)
+async def get_source(source_id: str, session: SessionDep, actor: ManagingActor) -> SourcePayload:
+    source = await _owned_source(session, actor, source_id)
     return _payload(source, await session.get(CrawlProgress, source_id))
 
 
 @router.delete("/sources/{source_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_source(source_id: str, session: SessionDep, user: CurrentUser) -> None:
-    source = await _owned_source(session, user, source_id)
+async def delete_source(source_id: str, session: SessionDep, actor: ManagingActor) -> None:
+    source = await _owned_source(session, actor, source_id)
     result = await session.execute(select(Document).where(Document.source_id == source.id))
     for document in result.scalars().all():
         await purge_document(session, document)
@@ -207,9 +207,9 @@ class SourceUpdate(BaseModel):
 
 @router.patch("/sources/{source_id}", response_model=SourcePayload)
 async def update_source(
-    source_id: str, payload: SourceUpdate, session: SessionDep, user: CurrentUser
+    source_id: str, payload: SourceUpdate, session: SessionDep, actor: ManagingActor
 ) -> SourcePayload:
-    source = await _owned_source(session, user, source_id)
+    source = await _owned_source(session, actor, source_id)
     source.schedule = payload.schedule
     await session.commit()
     await session.refresh(source)
@@ -218,9 +218,9 @@ async def update_source(
 
 @router.post("/sources/{source_id}/reindex", response_model=SourcePayload)
 async def reindex_source(
-    source_id: str, session: SessionDep, user: CurrentUser, background: BackgroundTasks
+    source_id: str, session: SessionDep, actor: ManagingActor, background: BackgroundTasks
 ) -> SourcePayload:
-    source = await _owned_source(session, user, source_id)
+    source = await _owned_source(session, actor, source_id)
     if source.type == "url_crawl":
         updated = await session.execute(
             update(IngestionSource)
@@ -262,12 +262,12 @@ async def _read_capped(file: UploadFile) -> bytes:
 async def upload_document(
     project_id: str,
     session: SessionDep,
-    user: CurrentUser,
+    actor: ManagingActor,
     background: BackgroundTasks,
     file: Annotated[UploadFile, File()],
     title: Annotated[str | None, Form()] = None,
 ) -> dict[str, str]:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
 
     data = await _read_capped(file)
     if not data:
@@ -305,8 +305,8 @@ async def upload_document(
 
 @router.post("/projects/{project_id}/reindex")
 async def reindex_project(
-    project_id: str, session: SessionDep, user: CurrentUser, background: BackgroundTasks
+    project_id: str, session: SessionDep, actor: ManagingActor, background: BackgroundTasks
 ) -> dict[str, str]:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
     background.add_task(jobs.dispatch_reindex, project.id)
     return {"project_id": project.id, "status": "queued"}

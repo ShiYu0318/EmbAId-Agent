@@ -739,7 +739,7 @@ const en: LocaleMessages = {
     keyTypeSandbox: "Sandbox",
     keyShownOnceTitle: "Copy your key now",
     keyShownOnce: "This key is shown only once and cannot be retrieved after you close this dialog.",
-    keyWarning: "Secret keys grant full management access. Never ship them to a front-end or commit them.",
+    keyWarning: "Secret keys can manage everything in this project except its keys. Never ship them to a front-end or commit them.",
     copyKey: "Copy key",
     copyPrefix: "Copy prefix",
     copyPrefixHint: "The full key is shown only at creation time; only the prefix can be copied here.",

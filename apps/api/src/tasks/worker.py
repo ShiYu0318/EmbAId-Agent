@@ -2,9 +2,10 @@ from typing import Any
 
 from arq import cron
 
+from .. import events
 from ..db.session import dispose_engine, migrate
 from ..ingestion.status import recover_stale_jobs
-from ..search.factory import prepare_search_backend
+from ..search.factory import close_search_backend, prepare_search_backend
 from .queue import redis_settings
 
 
@@ -14,6 +15,8 @@ async def startup(ctx: dict[str, Any]) -> None:
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
+    await events.finish()
+    await close_search_backend()
     await dispose_engine()
 
 
