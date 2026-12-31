@@ -2,15 +2,16 @@ import logging
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Query, Response, status
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ... import gaps
 from ...config import get_settings
-from ...db.models import Document, FlaggedQuestion, Organization, Project, User
+from ...db.models import Document, FlaggedQuestion, Organization, Project
 from ...ingestion import jobs
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
 from ...rag.evidence import passages_answer
@@ -22,7 +23,7 @@ from ...rag.retriever import Retriever
 from ...rag.types import RetrievalTrace
 from ...search.factory import get_search_backend
 from ...storage import get_storage
-from ..deps import CurrentUser, SessionDep, owned_project
+from ..deps import Actor, ManagingActor, SessionDep, owned_project
 from ..errors import ApiError, Conflict, NotFound, ProviderUnavailable
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,9 @@ class GapPayload(BaseModel):
     occurrence_count: int
     draft_answer: str | None
     status: str
+    checked_at: datetime | None
+    # Since when the knowledge base answers it; the owner decides whether that settles it.
+    answerable_at: datetime | None
     created_at: datetime
     updated_at: datetime
 
@@ -120,17 +124,19 @@ def _payload(gap: FlaggedQuestion) -> GapPayload:
         occurrence_count=gap.occurrence_count,
         draft_answer=gap.draft_answer,
         status=gap.status,
+        checked_at=gap.checked_at,
+        answerable_at=gap.answerable_at,
         created_at=gap.created_at,
         updated_at=gap.updated_at,
     )
 
 
-async def _owned_gap(session: AsyncSession, user: User, gap_id: str) -> FlaggedQuestion:
+async def _owned_gap(session: AsyncSession, actor: Actor, gap_id: str) -> FlaggedQuestion:
     result = await session.execute(
         select(FlaggedQuestion)
         .join(Project, FlaggedQuestion.project_id == Project.id)
         .join(Organization, Project.org_id == Organization.id)
-        .where(FlaggedQuestion.id == gap_id, Organization.owner_user_id == user.id)
+        .where(FlaggedQuestion.id == gap_id, actor.owns_project())
     )
     gap = result.scalars().first()
     if gap is None:
@@ -141,14 +147,14 @@ async def _owned_gap(session: AsyncSession, user: User, gap_id: str) -> FlaggedQ
 @router.get("/projects/{project_id}/knowledge-gaps", response_model=list[GapPayload])
 async def list_gaps(
     project_id: str,
-    user: CurrentUser,
+    actor: ManagingActor,
     session: SessionDep,
     gap_status: Literal["open", "draft_ready", "resolved"] | None = Query(
         default=None, alias="status"
     ),
     limit: int = Query(default=50, le=200),
 ) -> list[GapPayload]:
-    project = await owned_project(session, user, project_id)
+    project = await owned_project(session, actor, project_id)
 
     query = select(FlaggedQuestion).where(FlaggedQuestion.project_id == project.id)
     if gap_status:
@@ -160,6 +166,37 @@ async def list_gaps(
         ).limit(limit)
     )
     return [_payload(gap) for gap in result.scalars().all()]
+
+
+class RecheckPayload(BaseModel):
+    # Questions this check will ask again.
+    questions: int
+
+
+@router.post(
+    "/projects/{project_id}/knowledge-gaps/recheck",
+    response_model=RecheckPayload,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def recheck_gaps(
+    project_id: str, actor: ManagingActor, session: SessionDep, background: BackgroundTasks
+) -> RecheckPayload:
+    """Ask the open questions again now, also those already asked since the last change."""
+    project = await owned_project(session, actor, project_id)
+    questions = len(await gaps.waiting(project.id, everything=True))
+    if questions:
+        background.add_task(jobs.dispatch_gap_recheck, project.id, everything=True)
+    return RecheckPayload(questions=questions)
+
+
+@router.post("/knowledge-gaps/{gap_id}/resolve", response_model=GapPayload)
+async def resolve_gap(gap_id: str, actor: ManagingActor, session: SessionDep) -> GapPayload:
+    """Settle a question the knowledge base answers by now, without publishing another document."""
+    gap = await _owned_gap(session, actor, gap_id)
+    gap.status = "resolved"
+    await session.commit()
+    await session.refresh(gap)
+    return _payload(gap)
 
 
 async def _related_passages(
@@ -223,8 +260,8 @@ def _refuse_resolved(gap: FlaggedQuestion) -> None:
 
 
 @router.post("/knowledge-gaps/{gap_id}/draft-answer", response_model=DraftPayload)
-async def draft_answer(gap_id: str, user: CurrentUser, session: SessionDep) -> DraftPayload:
-    gap = await _owned_gap(session, user, gap_id)
+async def draft_answer(gap_id: str, actor: ManagingActor, session: SessionDep) -> DraftPayload:
+    gap = await _owned_gap(session, actor, gap_id)
     _refuse_resolved(gap)
     project = await session.get(Project, gap.project_id)
     if project is None:
@@ -256,9 +293,13 @@ async def draft_answer(gap_id: str, user: CurrentUser, session: SessionDep) -> D
 
 @router.post("/knowledge-gaps/{gap_id}/approve", response_model=ApprovePayload)
 async def approve_gap(
-    gap_id: str, payload: ApproveRequest, user: CurrentUser, session: SessionDep
+    gap_id: str,
+    payload: ApproveRequest,
+    actor: ManagingActor,
+    session: SessionDep,
+    background: BackgroundTasks,
 ) -> ApprovePayload:
-    gap = await _owned_gap(session, user, gap_id)
+    gap = await _owned_gap(session, actor, gap_id)
     _refuse_resolved(gap)
     answer = (payload.answer or gap.draft_answer or "").strip()
     if not answer:
@@ -281,13 +322,13 @@ async def approve_gap(
     gap.draft_answer = answer
     await session.commit()
 
-    await jobs.dispatch_document(document.id)
+    background.add_task(jobs.dispatch_document, document.id)
     return ApprovePayload(id=gap.id, status=gap.status, document_id=document.id)
 
 
 @router.delete("/knowledge-gaps/{gap_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def dismiss_gap(gap_id: str, user: CurrentUser, session: SessionDep) -> Response:
-    gap = await _owned_gap(session, user, gap_id)
+async def dismiss_gap(gap_id: str, actor: ManagingActor, session: SessionDep) -> Response:
+    gap = await _owned_gap(session, actor, gap_id)
     await session.delete(gap)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

@@ -1,10 +1,11 @@
 from typing import Any
 
-from arq import cron
+from arq import cron, func
 
+from .. import events
 from ..db.session import dispose_engine, migrate
 from ..ingestion.status import recover_stale_jobs
-from ..search.factory import prepare_search_backend
+from ..search.factory import close_search_backend, prepare_search_backend
 from .queue import redis_settings
 
 
@@ -14,10 +15,13 @@ async def startup(ctx: dict[str, Any]) -> None:
 
 
 async def shutdown(ctx: dict[str, Any]) -> None:
+    await events.finish()
+    await close_search_backend()
     await dispose_engine()
 
 
 def _job_functions() -> list[Any]:
+    from .. import quality
     from ..ingestion import jobs
 
     return [
@@ -26,6 +30,8 @@ def _job_functions() -> list[Any]:
         jobs.reindex_project,
         jobs.deliver_webhook,
         jobs.generate_starters,
+        jobs.recheck_gaps,
+        func(quality.run_quality, name="run_quality", timeout=quality.RUN_TIMEOUT_SECONDS),
     ]
 
 

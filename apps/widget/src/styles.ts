@@ -262,6 +262,7 @@ export const STYLES = `
   place-items: center;
   transition: background-color 150ms ease, color 150ms ease;
 }
+.icon-button[hidden] { display: none; }
 .icon-button:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .icon-button:hover { background: var(--paw-surface-alt); color: var(--paw-text); }
@@ -872,6 +873,28 @@ export const STYLES = `
 }
 .confidence[data-level="mid"] .confidence-dot { background: color-mix(in srgb, var(--paw-good) 45%, var(--paw-warn)); }
 .confidence[data-level="low"] .confidence-dot { background: var(--paw-warn); }
+.stopped-note { margin-top: 4px; font-size: 12px; color: var(--paw-muted); }
+.reasons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; animation: paw-fade 200ms ease both; }
+.reasons-label { flex-basis: 100%; font-size: 12px; color: var(--paw-muted); }
+.reasons button {
+  padding: 4px 10px;
+  border: 1px solid var(--paw-border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--paw-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.reasons button[aria-pressed="true"] {
+  border-color: var(--paw-primary);
+  background: color-mix(in srgb, var(--paw-primary) 13%, transparent);
+}
+.reasons button:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  .reasons button:hover { background: var(--paw-surface-alt); }
+}
+
 .gap-note {
   margin-top: 6px;
   padding: 6px 10px;
@@ -881,6 +904,65 @@ export const STYLES = `
   background: color-mix(in srgb, var(--paw-warn) 12%, transparent);
   animation: paw-fade 300ms ease 120ms both;
 }
+
+/* ---------- asking for a person after a declined answer ---------- */
+
+.contact { margin-top: 6px; animation: paw-fade 300ms ease 120ms both; }
+.contact button {
+  padding: 6px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--paw-border-strong);
+  background: transparent;
+  color: var(--paw-text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.contact button:disabled { opacity: 0.6; cursor: wait; }
+.contact button:focus-visible, .contact a:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: 2px; }
+.contact .contact-send {
+  border-color: var(--paw-primary);
+  background: var(--paw-primary);
+  color: var(--paw-on-primary);
+}
+.contact-form {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--paw-border-strong);
+  border-radius: 12px;
+  background: var(--paw-surface-alt);
+}
+.contact-form label { display: grid; gap: 4px; min-width: 0; }
+.contact-label { font-size: 12px; color: var(--paw-muted); }
+.contact-form input, .contact-form textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--paw-border-strong);
+  border-radius: 9px;
+  background: var(--paw-surface);
+  color: var(--paw-text);
+  font: inherit;
+  /* 16px keeps iOS from zooming the page when the field gets focus. */
+  font-size: 16px;
+  resize: vertical;
+}
+@media (hover: hover) and (pointer: fine) {
+  .contact-form input, .contact-form textarea { font-size: 13.5px; }
+}
+.contact-form input:focus-visible, .contact-form textarea:focus-visible {
+  outline: 2px solid var(--paw-primary);
+  outline-offset: 1px;
+}
+.contact-form input::placeholder { color: var(--paw-faint); }
+.contact-notice, .contact-error { margin: 0; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.contact-notice { color: var(--paw-muted); }
+.contact-notice a { color: inherit; text-decoration: underline; }
+.contact-error { color: color-mix(in srgb, var(--paw-warn) 80%, var(--paw-text)); }
+.contact-error:empty { display: none; }
+.contact-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.contact-sent { font-size: 12.5px; color: var(--paw-muted); }
 
 /* ---------- inline mode: fills its container, always open, no launcher ---------- */
 

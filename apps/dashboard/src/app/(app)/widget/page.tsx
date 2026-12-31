@@ -29,6 +29,7 @@ import {
   Select,
   StateBlock,
   Textarea,
+  Toggle,
 } from "@/components/ui";
 import { useAuth } from "@/lib/auth/context";
 import type { GeneratedQuestions, ProjectTemplate, WidgetConfig } from "@/lib/api/types";
@@ -187,16 +188,20 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
   // system_prompt from an applied template, PATCHed onto the project when saved.
   const [appliedSystemPrompt, setAppliedSystemPrompt] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<StudioTab>("content");
   // What the server holds: the save bar compares against it to know when there is work to save.
   const [baseline, setBaseline] = useState<WidgetConfig>(DEFAULT_WIDGET_CONFIG);
+  // Until the saved settings are in the form, an edit would be overwritten by them.
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
     if (!data) return;
     const loaded = { ...DEFAULT_WIDGET_CONFIG, ...data };
     setConfig(loaded);
     setBaseline(loaded);
+    setReady(true);
   }, [data]);
 
   const dirty = appliedSystemPrompt !== null || JSON.stringify(config) !== JSON.stringify(baseline);
@@ -222,7 +227,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
   // The preview is the real widget, inline, answering with a canned reply.
   const previewRef = useRef<HTMLDivElement>(null);
   useChatWidget(
-    loading || error
+    loading || error || !ready
       ? null
       : {
           apiKey: "",
@@ -241,7 +246,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
     previewConfig,
   );
 
-  if (loading) return <LoadingBlock label={t("common.loading")} />;
+  if (loading || (data && !ready)) return <LoadingBlock label={t("common.loading")} />;
   if (error) return <StateBlock tone="error" title={t("common.loadFailed")} text={errorMessage(t, error)} />;
 
   async function uploadAsset(file: File): Promise<string> {
@@ -292,6 +297,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
 
   async function save() {
     setBusy(true);
+    setSaveError(null);
     try {
       await api.projects.putWidgetConfig(projectId, {
         ...config,
@@ -305,6 +311,8 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
       setBaseline(config);
       setSaved(true);
       refreshLaunchStatus(projectId);
+    } catch (err) {
+      setSaveError(errorMessage(t, err));
     } finally {
       setBusy(false);
     }
@@ -456,6 +464,42 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
                 }}
               />
             </StudioGroup>
+            <StudioGroup title={t("widget.groupMemory")} hint={t("widget.groupMemoryHint")}>
+              <Toggle
+                checked={config.conversation_memory === "browser"}
+                onChange={(value) => set("conversation_memory", value ? "browser" : "tab")}
+                label={t("widget.memoryBrowser")}
+              />
+            </StudioGroup>
+            <StudioGroup title={t("widget.groupContact")} hint={t("widget.groupContactHint")}>
+              <Toggle
+                checked={config.contact_form_enabled}
+                onChange={(value) => set("contact_form_enabled", value)}
+                label={t("widget.contactEnabled")}
+              />
+              {config.contact_form_enabled ? (
+                <>
+                  <Field label={t("widget.contactNotice")} hint={t("widget.contactNoticeHint")}>
+                    <Textarea
+                      rows={2}
+                      maxLength={500}
+                      value={config.contact_privacy_notice}
+                      placeholder={t("widget.contactNoticePlaceholder")}
+                      onChange={(e) => set("contact_privacy_notice", e.target.value)}
+                    />
+                  </Field>
+                  <Field label={t("widget.contactPrivacyUrl")}>
+                    <Input
+                      type="url"
+                      maxLength={2000}
+                      value={config.contact_privacy_url ?? ""}
+                      placeholder="https://example.com/privacy"
+                      onChange={(e) => set("contact_privacy_url", e.target.value.trim() || null)}
+                    />
+                  </Field>
+                </>
+              ) : null}
+            </StudioGroup>
           </div>
 
           <div {...panel("style")}>
@@ -515,6 +559,7 @@ function Studio({ projectId, t, locale }: { projectId: string; t: TranslateFn; l
           </div>
         </CardBody>
 
+        {saveError ? <InlineError>{saveError}</InlineError> : null}
         <div className="studio-savebar" data-state={dirty ? "dirty" : saved ? "saved" : "clean"} aria-live="polite">
           <span className="studio-savebar__status">
             <span className="studio-savebar__dot" aria-hidden="true" />

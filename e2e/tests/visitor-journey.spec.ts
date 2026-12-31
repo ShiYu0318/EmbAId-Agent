@@ -61,6 +61,13 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
   const snippet = (await page.locator("pre.code-block").first().textContent()) ?? "";
   expect(snippet).toContain("/widget.js");
 
+  // --- The owner lets visitors ask for a person.
+  await page.goto("/widget");
+  await expect(page.locator("[data-embaid-widget]").first()).toBeVisible();
+  await page.getByRole("switch", { name: "Offer the contact form" }).click();
+  await page.getByRole("button", { name: "Save appearance" }).click();
+  await expect(page.getByText("Appearance saved.")).toBeVisible();
+
   // --- A visitor asks something the handbook answers.
   const visitor = await context.newPage();
   visitor.on("pageerror", (error) => problems.push(error.message));
@@ -94,6 +101,18 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
       .toBeLessThanOrEqual(0);
   }
 
+  // --- The visitor stops an answer half way, says why it did not help, and goes on.
+  await input.fill("Slowly: the library opens at nine in the morning?");
+  await input.press("Enter");
+  const stopped = visitor.locator(".message[data-role=assistant]").last();
+  await expect(stopped).toContainText("The library opens at");
+  await visitor.getByRole("button", { name: "Stop answering" }).click();
+  await expect(stopped.locator(".stopped-note")).toBeVisible();
+  await expect(visitor.getByRole("button", { name: "Send", exact: true })).toBeVisible();
+  await stopped.getByRole("button", { name: "This answer was not helpful" }).click();
+  await stopped.getByRole("button", { name: "Incomplete" }).click();
+  await visitor.screenshot({ path: testInfo.outputPath("stopped.png") });
+
   // --- And something it does not.
   const unanswerable = "How do I bake sourdough bread?";
   await input.fill(unanswerable);
@@ -101,13 +120,36 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
   await expect(visitor.locator(".gap-note")).toBeVisible();
   await expect(visitor.locator(".cite")).toHaveCount(1);
 
+  // --- The visitor leaves a way to be reached, which the owner finds next to the question.
+  await visitor.getByRole("button", { name: "Ask a person to reply" }).click();
+  await expect(visitor.locator(".contact-send")).toBeInViewport({ ratio: 1 });
+  await visitor.getByLabel("How to reach you").fill("visitor@example.com");
+  await visitor.locator(".contact-send").click();
+  await expect(visitor.locator(".contact-sent")).toBeVisible();
+  await page.goto("/contact-requests");
+  await expect(page.getByText(unanswerable)).toBeVisible();
+  await expect(page.getByRole("link", { name: "visitor@example.com" })).toBeVisible();
+
   // --- The owner finds the open question and the cited answer.
   await page.goto("/knowledge-gaps");
   await expect(page.getByText(unanswerable)).toBeVisible();
   await page.goto("/conversations");
   await page.getByRole("link", { name: /late fee/ }).click();
   await expect(page.getByText("5 dollars per day[1]")).toBeVisible();
-  await expect(page.getByText(/pp?\. 1[-–]2/)).toBeVisible();
+  await expect(page.getByText(/pp?\. 1[-–]2/).first()).toBeVisible();
+  await expect(page.getByText("The library opens at", { exact: true })).toBeVisible();
+  await expect(page.getByText("Stopped before it was complete")).toBeVisible();
+  await expect(page.getByText("Negative · Incomplete")).toBeVisible();
+
+  // --- The owner limits how long conversations stay, and deletes this one.
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "Delete conversation" }).click();
+  await expect(page.getByText("No conversations match your filters.")).toBeVisible();
+  await page.goto("/settings#data");
+  page.once("dialog", (dialog) => void dialog.accept());
+  await page.getByLabel("Keep conversations for (days)").fill("30");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
 
   // --- Document names stay readable at every window width.
   await page.goto("/knowledge");

@@ -39,6 +39,15 @@ async def prepare_search_backend() -> None:
         await ensure_schema()
 
 
+async def close_search_backend() -> None:
+    """Close the backend's connections. An open SQLite one keeps the process from exiting."""
+    global _backend
+    backend, _backend = _backend, None
+    close = getattr(backend, "aclose", None)
+    if close is not None:
+        await close()
+
+
 def set_search_backend(backend: SearchBackend | None) -> None:
     global _backend
     _backend = backend

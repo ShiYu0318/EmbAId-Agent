@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -81,9 +82,26 @@ class Project(Base):
     retrieval_candidates: Mapped[int | None] = mapped_column(Integer, default=None)
     retrieval_top_k: Mapped[int | None] = mapped_column(Integer, default=None)
     rerank_min_score: Mapped[float | None] = mapped_column(Float, default=None)
+    # None keeps conversations until they are deleted by hand.
+    conversation_retention_days: Mapped[int | None] = mapped_column(Integer, default=None)
+    # None sets no limit.
+    monthly_token_limit: Mapped[int | None] = mapped_column(BigInteger, default=None)
     created_at: Mapped[datetime] = _now_column()
 
     organization: Mapped[Organization] = relationship(back_populates="projects")
+
+
+class TokenUsage(Base):
+    """Tokens a project's answers used in one calendar month, UTC."""
+
+    __tablename__ = "token_usage"
+
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    month: Mapped[str] = mapped_column(String(7), primary_key=True)
+    prompt_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    completion_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
 
 
 class ApiKey(Base):
@@ -174,6 +192,9 @@ class Document(Base):
     ingestion_lease: Mapped[str | None] = mapped_column(String(32), default=None)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # Outside this period the document is kept but not used in answers. None leaves it open.
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = _now_column()
     updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
 
@@ -254,6 +275,8 @@ class Message(Base):
     confidence_score: Mapped[float | None] = mapped_column(Float, default=None)
     retrieval_trace: Mapped[dict[str, Any]] = mapped_column(default=dict)
     feedback: Mapped[str | None] = mapped_column(String(10), default=None)
+    # Only with a thumbs down, and only when the visitor gave one.
+    feedback_reason: Mapped[str | None] = mapped_column(String(20), default=None)
     prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
     completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = _now_column()
@@ -273,8 +296,106 @@ class FlaggedQuestion(Base):
     occurrence_count: Mapped[int] = mapped_column(Integer, default=1)
     draft_answer: Mapped[str | None] = mapped_column(Text, default=None)
     status: Mapped[str] = mapped_column(String(20), default="open")
+    # When the question was last asked again after the content changed, and since when the
+    # knowledge base answers it. A visitor who is declined again clears the second.
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    answerable_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = _now_column()
     updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
+
+
+class ContactRequest(Base):
+    """A visitor who asked for a person after an answer was declined.
+
+    Deleting the conversation deletes it too, so a visitor's details never outlive the
+    conversation they were left in.
+    """
+
+    __tablename__ = "contact_requests"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=ids.contact_request_id)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    # The declined answer; one request each, so sending the form twice changes the first.
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), unique=True, index=True
+    )
+    question_text: Mapped[str] = mapped_column(Text)
+    contact: Mapped[str] = mapped_column(String(200))
+    note: Mapped[str | None] = mapped_column(Text, default=None)
+    status: Mapped[str] = mapped_column(String(20), default="open")
+    created_at: Mapped[datetime] = _now_column()
+    updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
+
+
+class QualityCase(Base):
+    """A question whose outcome the owner wants to stay the same."""
+
+    __tablename__ = "quality_cases"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=ids.quality_case_id)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    question: Mapped[str] = mapped_column(Text)
+    # "answer" or "refuse"
+    expected: Mapped[str] = mapped_column(String(10), default="answer")
+    # The document the answer has to cite, if any. The title stays when the document is
+    # deleted, so that the case fails instead of quietly asking for less.
+    document_id: Mapped[str | None] = mapped_column(
+        ForeignKey("documents.id", ondelete="SET NULL"), index=True, default=None
+    )
+    document_title: Mapped[str | None] = mapped_column(String(500), default=None)
+    created_at: Mapped[datetime] = _now_column()
+
+
+class QualityRun(Base):
+    """Every case asked once, with the settings it was asked under."""
+
+    __tablename__ = "quality_runs"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=ids.quality_run_id)
+    project_id: Mapped[str] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    # "queued", "running", "done" or "failed"
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    error: Mapped[str | None] = mapped_column(String(60), default=None)
+    settings: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    total: Mapped[int] = mapped_column(Integer, default=0)
+    passed: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = _now_column()
+    # Moves with every finished case, which is how an interrupted run is recognised.
+    updated_at: Mapped[datetime] = _now_column(onupdate=func.now())
+
+
+class QualityResult(Base):
+    __tablename__ = "quality_results"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=ids.quality_result_id)
+    run_id: Mapped[str] = mapped_column(
+        ForeignKey("quality_runs.id", ondelete="CASCADE"), index=True
+    )
+    case_id: Mapped[str | None] = mapped_column(
+        ForeignKey("quality_cases.id", ondelete="SET NULL"), index=True, default=None
+    )
+    ordinal: Mapped[int] = mapped_column(Integer, default=0)
+    question: Mapped[str] = mapped_column(Text)
+    expected: Mapped[str] = mapped_column(String(10))
+    expected_title: Mapped[str | None] = mapped_column(String(500), default=None)
+    passed: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Why it did not pass: "refused", "answered", "wrong_source", "source_missing" or the code
+    # of a model failure.
+    reason: Mapped[str | None] = mapped_column(String(60), default=None)
+    answer: Mapped[str] = mapped_column(Text, default="")
+    confidence: Mapped[float | None] = mapped_column(Float, default=None)
+    sources: Mapped[dict[str, Any]] = mapped_column(default=dict)
+    duration_ms: Mapped[float | None] = mapped_column(Float, default=None)
+    created_at: Mapped[datetime] = _now_column()
 
 
 class WebhookEndpoint(Base):

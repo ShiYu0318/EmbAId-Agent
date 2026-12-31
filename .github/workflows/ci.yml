@@ -110,6 +110,16 @@ jobs:
         run: |
           uv run --locked ruff check .
           uv run --locked pytest -q
+      # The oldest Python the client promises, compared with the routes of the API above.
+      - name: Test the Python SDK against the API
+        working-directory: packages/sdk-python
+        env:
+          UV_PYTHON: "3.10"
+        run: |
+          uv run --locked ruff check .
+          uv run --locked ruff format --check .
+          uv run --locked mypy
+          uv run --locked pytest -q
 
   web:
     needs: scope

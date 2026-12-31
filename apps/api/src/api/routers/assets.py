@@ -8,7 +8,7 @@ from fastapi import APIRouter, File, Response, UploadFile, status
 
 from ...config import get_settings
 from ...storage import StorageKeyError, get_storage
-from ..deps import CurrentUser, SessionDep, owned_project
+from ..deps import ManagingActor, SessionDep, owned_project
 from ..errors import ApiError, EmptyFile, NotFound
 
 router = APIRouter(prefix="/v1", tags=["assets"])
@@ -74,10 +74,10 @@ def _storage_key(name: str) -> str:
 async def upload_asset(
     project_id: str,
     session: SessionDep,
-    user: CurrentUser,
+    actor: ManagingActor,
     file: Annotated[UploadFile, File()],
 ) -> dict[str, str]:
-    await owned_project(session, user, project_id)
+    await owned_project(session, actor, project_id)
     data = await _read_capped(file)
     if not data:
         raise EmptyFile("uploaded file is empty")

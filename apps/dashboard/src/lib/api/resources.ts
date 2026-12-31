@@ -7,6 +7,9 @@ import type {
   ApiKeyCreateBody,
   ApiKeyCreated,
   ApiKeyUpdateBody,
+  ContactRequest,
+  ContactRequestPage,
+  ContactStatus,
   ConversationDetail,
   ConversationPage,
   ConversationQuery,
@@ -22,6 +25,10 @@ import type {
   ProjectCreateBody,
   ProjectTemplate,
   ProjectUpdateBody,
+  QualityCase,
+  QualityExpected,
+  QualityRun,
+  QualityRunDetail,
   SignupBody,
   Source,
   SourceCreateBody,
@@ -36,6 +43,7 @@ import type {
   WebhookDelivery,
   WebhookUpdateBody,
   WidgetConfig,
+  Usage,
 } from "./types";
 
 export function createApi(client: ApiClient) {
@@ -155,6 +163,11 @@ export function createApi(client: ApiClient) {
         client.get<string>("/v1/conversations/export", { ...query }),
       remove: (id: string) => client.delete<void>(`/v1/conversations/${id}`),
       exportUrl: (query: ConversationQuery) => query,
+      /** Every conversation of one visitor. */
+      removeVisitor: (projectId: string, visitorId: string) =>
+        client.delete<{ conversations: number }>(
+          `/v1/projects/${projectId}/visitors/${encodeURIComponent(visitorId)}`,
+        ),
     },
 
     messages: {
@@ -169,6 +182,33 @@ export function createApi(client: ApiClient) {
       approve: (id: string, body: { answer?: string; title?: string }) =>
         client.post<GapApproved>(`/v1/knowledge-gaps/${id}/approve`, body),
       dismiss: (id: string) => client.delete<void>(`/v1/knowledge-gaps/${id}`),
+      resolve: (id: string) => client.post<KnowledgeGap>(`/v1/knowledge-gaps/${id}/resolve`),
+      recheck: (projectId: string) =>
+        client.post<{ questions: number }>(`/v1/projects/${projectId}/knowledge-gaps/recheck`),
+    },
+
+    contactRequests: {
+      list: (projectId: string, query: { status?: ContactStatus; limit?: number; offset?: number } = {}) =>
+        client.get<ContactRequestPage>(`/v1/projects/${projectId}/contact-requests`, query),
+      setStatus: (id: string, status: ContactStatus) =>
+        client.patch<ContactRequest>(`/v1/contact-requests/${id}`, { status }),
+      remove: (id: string) => client.delete<void>(`/v1/contact-requests/${id}`),
+    },
+
+    quality: {
+      cases: (projectId: string) => client.get<QualityCase[]>(`/v1/projects/${projectId}/quality-cases`),
+      addCase: (
+        projectId: string,
+        body: { question: string; expected: QualityExpected; document_id?: string | null },
+      ) => client.post<QualityCase>(`/v1/projects/${projectId}/quality-cases`, body),
+      removeCase: (id: string) => client.delete<void>(`/v1/quality-cases/${id}`),
+      runs: (projectId: string) => client.get<QualityRun[]>(`/v1/projects/${projectId}/quality-runs`),
+      start: (projectId: string) => client.post<QualityRun>(`/v1/projects/${projectId}/quality-runs`),
+      run: (id: string) => client.get<QualityRunDetail>(`/v1/quality-runs/${id}`),
+    },
+
+    usage: {
+      get: (projectId: string) => client.get<Usage>(`/v1/projects/${projectId}/usage`),
     },
 
     analytics: {

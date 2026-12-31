@@ -1790,6 +1790,14 @@ select {
   margin-bottom: 12px;
 }
 
+.gap-answerable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
 /* An answer already published as a document; read-only. */
 .gap-published {
   margin: 0 0 12px;
@@ -1804,6 +1812,41 @@ select {
   font-weight: 550;
   font-size: 15px;
 }
+
+/* Quality tests: saved questions, and what each run made of them. */
+.quality-cases,
+.quality-results {
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+.quality-cases li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.quality-result {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.quality-result .row-actions { flex: none; }
+.quality-result:last-child { border-bottom: none; }
+
+/* What a visitor left with a contact request. */
+.contact-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 0 0 14px;
+  font-size: 14px;
+}
+.contact-details dt { color: var(--text-muted); }
+.contact-details dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 
 /* Tags */
 .tag-list {

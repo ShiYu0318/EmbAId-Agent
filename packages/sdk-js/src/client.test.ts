@@ -44,6 +44,96 @@ describe("permission gating", () => {
     const client = new EmbAId({ apiKey: "sk_abc", projectId: "proj_1" });
     expect(() => client.projects).not.toThrow();
   });
+
+  it("revokes a key under its project, where the API serves it", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(204, null));
+    const client = new EmbAId({
+      apiKey: "sk_abc",
+      projectId: "proj_1",
+      baseUrl: "https://api.example.com",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    await client.apiKeys.revoke("key_1");
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe("https://api.example.com/v1/projects/proj_1/api-keys/key_1");
+    expect(init?.method).toBe("DELETE");
+  });
+
+  it("lists contact requests by status and marks one handled", async () => {
+    const page = { items: [], total: 0, limit: 50, offset: 0 };
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(200, page));
+    const client = new EmbAId({
+      apiKey: "sk_abc",
+      projectId: "proj_1",
+      baseUrl: "https://api.example.com",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(await client.contactRequests.list({ status: "open" })).toEqual(page);
+    await client.contactRequests.setStatus("contact_1", "handled");
+
+    const [listed, updated] = fetchMock.mock.calls;
+    expect(String(listed![0])).toBe(
+      "https://api.example.com/v1/projects/proj_1/contact-requests?status=open",
+    );
+    expect(String(updated![0])).toBe("https://api.example.com/v1/contact-requests/contact_1");
+    expect(updated![1]?.method).toBe("PATCH");
+    expect(JSON.parse(String(updated![1]?.body))).toEqual({ status: "handled" });
+  });
+
+  it("deletes a visitor whose id holds a slash", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(200, { conversations: 2 }));
+    const client = new EmbAId({
+      apiKey: "sk_abc",
+      projectId: "proj_1",
+      baseUrl: "https://api.example.com",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(await client.visitors.remove("users/42")).toEqual({ conversations: 2 });
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe("https://api.example.com/v1/projects/proj_1/visitors/users%2F42");
+    expect(init?.method).toBe("DELETE");
+  });
+
+  it("sends the reason of a thumbs down in the body", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(200, {}));
+    const client = new EmbAId({
+      apiKey: "pub_abc",
+      projectId: "proj_1",
+      baseUrl: "https://api.example.com",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    await client.chat.feedback("msg_1", "down", { reason: "outdated" });
+    await client.chat.feedback("msg_1", "up");
+
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { value: "down", reason: "outdated" },
+      { value: "up" },
+    ]);
+  });
+
+  it("starts a quality run and reads it next to an earlier one", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse(202, { id: "run_2" }));
+    const client = new EmbAId({
+      apiKey: "sk_abc",
+      projectId: "proj_1",
+      baseUrl: "https://api.example.com",
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    const run = await client.quality.start();
+    await client.quality.run(run.id, { compare_to: "run_1" });
+
+    const [started, read] = fetchMock.mock.calls;
+    expect(String(started![0])).toBe("https://api.example.com/v1/projects/proj_1/quality-runs");
+    expect(started![1]?.method).toBe("POST");
+    expect(String(read![0])).toBe("https://api.example.com/v1/quality-runs/run_2?compare_to=run_1");
+  });
 });
 
 describe("chat.send", () => {
@@ -122,5 +212,20 @@ describe("retry behaviour", () => {
     const client = new EmbAId({ apiKey: "sk_abc", projectId: "proj_1", fetch: fetchMock });
 
     await expect(client.projects.get("nope")).rejects.toBeInstanceOf(EmbAIdNotFoundError);
+  });
+});
+
+describe("documents", () => {
+  it("updates only the fields given, and clears a date with null", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(200, { id: "doc_1", in_effect: true }));
+    const client = new EmbAId({ apiKey: "sk_abc", projectId: "proj_1", fetch: fetchMock });
+
+    const updated = await client.documents.update("doc_1", { valid_until: null });
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toMatch(/\/v1\/documents\/doc_1$/);
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body as string)).toEqual({ valid_until: null });
+    expect(updated.in_effect).toBe(true);
   });
 });
