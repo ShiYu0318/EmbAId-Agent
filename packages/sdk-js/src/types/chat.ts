@@ -170,7 +170,11 @@ export interface ChatResult {
 
 export type FeedbackValue = "up" | "down";
 
+/** Why an answer did not help; goes with "down". */
+export type FeedbackReason = "incorrect" | "incomplete" | "outdated" | "irrelevant";
+
 export interface FeedbackResponse {
   message_id: string;
   feedback: FeedbackValue;
+  reason: FeedbackReason | null;
 }

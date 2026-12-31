@@ -51,6 +51,7 @@ class AnalyticsPayload(BaseModel):
     refusal_rate: float
     thumbs_up: int
     thumbs_down: int
+    feedback_reasons: dict[str, int] = {}
     satisfaction_rate: float | None
     average_confidence: float | None
     prompt_tokens: int
@@ -213,6 +214,9 @@ async def project_analytics(
         refusal_rate=_ratio(refusals, len(answers)),
         thumbs_up=thumbs_up,
         thumbs_down=thumbs_down,
+        feedback_reasons=dict(
+            Counter(message.feedback_reason for message in answers if message.feedback_reason)
+        ),
         satisfaction_rate=_ratio(thumbs_up, rated) if rated else None,
         average_confidence=(round(sum(confidences) / len(confidences), 4) if confidences else None),
         prompt_tokens=sum(message.prompt_tokens for message in messages),

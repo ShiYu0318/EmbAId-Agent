@@ -262,6 +262,7 @@ export const STYLES = `
   place-items: center;
   transition: background-color 150ms ease, color 150ms ease;
 }
+.icon-button[hidden] { display: none; }
 .icon-button:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: 2px; }
 @media (hover: hover) and (pointer: fine) {
   .icon-button:hover { background: var(--paw-surface-alt); color: var(--paw-text); }
@@ -872,6 +873,28 @@ export const STYLES = `
 }
 .confidence[data-level="mid"] .confidence-dot { background: color-mix(in srgb, var(--paw-good) 45%, var(--paw-warn)); }
 .confidence[data-level="low"] .confidence-dot { background: var(--paw-warn); }
+.stopped-note { margin-top: 4px; font-size: 12px; color: var(--paw-muted); }
+.reasons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; animation: paw-fade 200ms ease both; }
+.reasons-label { flex-basis: 100%; font-size: 12px; color: var(--paw-muted); }
+.reasons button {
+  padding: 4px 10px;
+  border: 1px solid var(--paw-border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--paw-text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.reasons button[aria-pressed="true"] {
+  border-color: var(--paw-primary);
+  background: color-mix(in srgb, var(--paw-primary) 13%, transparent);
+}
+.reasons button:focus-visible { outline: 2px solid var(--paw-primary); outline-offset: 2px; }
+@media (hover: hover) and (pointer: fine) {
+  .reasons button:hover { background: var(--paw-surface-alt); }
+}
+
 .gap-note {
   margin-top: 6px;
   padding: 6px 10px;

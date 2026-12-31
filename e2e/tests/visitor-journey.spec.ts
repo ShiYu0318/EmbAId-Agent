@@ -100,6 +100,18 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
       .toBeLessThanOrEqual(0);
   }
 
+  // --- The visitor stops an answer half way, says why it did not help, and goes on.
+  await input.fill("Slowly: the library opens at nine in the morning?");
+  await input.press("Enter");
+  const stopped = visitor.locator(".message[data-role=assistant]").last();
+  await expect(stopped).toContainText("The library opens at");
+  await visitor.getByRole("button", { name: "Stop answering" }).click();
+  await expect(stopped.locator(".stopped-note")).toBeVisible();
+  await expect(visitor.getByRole("button", { name: "Send", exact: true })).toBeVisible();
+  await stopped.getByRole("button", { name: "This answer was not helpful" }).click();
+  await stopped.getByRole("button", { name: "Incomplete" }).click();
+  await visitor.screenshot({ path: testInfo.outputPath("stopped.png") });
+
   // --- And something it does not.
   const unanswerable = "How do I bake sourdough bread?";
   await input.fill(unanswerable);
@@ -123,7 +135,10 @@ test("an owner sets up an agent and a visitor gets a cited answer or an honest r
   await page.goto("/conversations");
   await page.getByRole("link", { name: /late fee/ }).click();
   await expect(page.getByText("5 dollars per day[1]")).toBeVisible();
-  await expect(page.getByText(/pp?\. 1[-–]2/)).toBeVisible();
+  await expect(page.getByText(/pp?\. 1[-–]2/).first()).toBeVisible();
+  await expect(page.getByText("The library opens at", { exact: true })).toBeVisible();
+  await expect(page.getByText("Stopped before it was complete")).toBeVisible();
+  await expect(page.getByText("Negative · Incomplete")).toBeVisible();
 
   // --- Document names stay readable at every window width.
   await page.goto("/knowledge");

@@ -41,6 +41,8 @@ export interface WidgetConfig {
   bot_avatar_url: string | null;
   persona: string;
   accent_color: string;
+  /** "browser" keeps a visitor's conversation across tabs and visits for a day. */
+  conversation_memory?: "tab" | "browser";
   contact_form_enabled?: boolean;
   contact_privacy_notice?: string;
   contact_privacy_url?: string | null;
@@ -226,6 +228,8 @@ export interface Analytics {
   refusal_rate: number;
   thumbs_up: number;
   thumbs_down: number;
+  /** How many times each reason was given with a thumbs down. */
+  feedback_reasons: Record<string, number>;
   satisfaction_rate: number | null;
   average_confidence: number | null;
   prompt_tokens: number;

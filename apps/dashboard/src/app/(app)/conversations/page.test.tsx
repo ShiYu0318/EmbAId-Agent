@@ -73,6 +73,19 @@ afterEach(() => {
 });
 
 describe("conversation operations", () => {
+  it("shows what a visitor thought of an answer and that they stopped it", async () => {
+    mocks.params = new URLSearchParams("id=convo-1");
+    const [question, answer] = conversation.messages;
+    mocks.get.mockResolvedValue({
+      ...conversation,
+      messages: [question, { ...answer, stopped: true, feedback: "down", feedback_reason: "outdated" }],
+    });
+    renderPage(<ConversationsPage />);
+
+    expect(await screen.findByText("Negative · Out of date")).toBeInTheDocument();
+    expect(screen.getByText("Stopped before it was complete")).toBeInTheDocument();
+  });
+
   it("exports the applied search and links the matching conversation", async () => {
     mocks.exportCsv.mockRejectedValue(new Error("CSV request failed"));
     renderPage(<ConversationsPage />);

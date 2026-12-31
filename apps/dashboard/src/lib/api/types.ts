@@ -25,6 +25,8 @@ export type DocumentStatus = "pending" | "processing" | "ready" | "failed";
 export type GapStatus = "open" | "draft_ready" | "resolved";
 export type FeedbackValue = "up" | "down";
 
+export type FeedbackReason = "incorrect" | "incomplete" | "outdated" | "irrelevant";
+
 export interface AuthUser {
   id: string;
   email: string;
@@ -136,6 +138,8 @@ export interface WidgetConfig {
   mascot_size: number;
   window_width: number;
   window_height: number;
+  /** "browser" keeps a visitor's conversation across tabs and visits for a day. */
+  conversation_memory: "tab" | "browser";
   contact_form_enabled: boolean;
   /** Empty shows the widget's own sentence. */
   contact_privacy_notice: string;
@@ -294,6 +298,9 @@ export interface ConversationMessage {
   citations: MessageCitations | Record<string, never>;
   confidence_score: number | null;
   feedback: FeedbackValue | null;
+  feedback_reason?: FeedbackReason | null;
+  /** The visitor stopped this answer or left while it was written. */
+  stopped?: boolean;
   prompt_tokens: number;
   completion_tokens: number;
   /** "provider/model" that wrote the answer; absent for refusals and older messages. */
@@ -544,6 +551,7 @@ export interface Analytics {
   refusal_rate: number;
   thumbs_up: number;
   thumbs_down: number;
+  feedback_reasons?: Partial<Record<FeedbackReason, number>>;
   satisfaction_rate: number | null;
   average_confidence: number | null;
   prompt_tokens: number;

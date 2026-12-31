@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ... import events
 from ...config import get_settings
 from ...db.models import Conversation, Message, Project
+from ...db.session import session_scope
 from ...providers.registry import ProviderNotConfiguredError, build_chat_model, build_embeddings
 from ...rag import pipeline
 from ...rag.fallback import MAX_PASSAGES, passages_reply
@@ -65,6 +66,7 @@ async def public_widget_config(context: KeyDep) -> dict[str, object]:
             "width": config.get("window_width") or 400,
             "height": config.get("window_height") or 640,
         },
+        "conversation_memory": config.get("conversation_memory") or "tab",
         "contact_form": {
             "enabled": bool(config.get("contact_form_enabled")),
             "privacy_notice": config.get("contact_privacy_notice") or "",
@@ -231,6 +233,31 @@ async def chat(
     if payload.conversation_id is None:
         await events.publish(project_id, "conversation.started", started)
 
+    collected: list[str] = []
+    ready: pipeline.PreparedAnswer | None = None
+    cited: list[int] = []
+    saved = False
+
+    async def keep_partial() -> None:
+        """Store what was sent before the visitor stopped the answer or left."""
+        if saved:
+            return
+        await session.rollback()
+        # The request's own session may already be closed when the client is gone.
+        async with session_scope() as own:
+            stored = await own.get(Message, assistant_id)
+            if stored is None:
+                return
+            stored.content = "".join(collected).rstrip()
+            stored.retrieval_trace = (ready.trace.as_dict() if ready else {}) | {"stopped": True}
+            if ready is not None:
+                stored.prompt_tokens = ready.prompt_tokens
+                stored.completion_tokens = ready.completion_tokens
+                shown = [ready.citations[position] for position in cited] or ready.citations
+                stored.citations = {
+                    "items": [citation.as_dict() for citation in shown] if stored.content else []
+                }
+
     async def event_stream() -> AsyncIterator[str]:
         # A failure after the response has started cannot change the status code, so it
         # is reported in-band and the client can tell it from a normal end of stream.
@@ -238,7 +265,12 @@ async def chat(
             async with aclosing(answer_stream()) as frames:
                 async for frame in frames:
                     yield frame
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, GeneratorExit):
+            with CancelScope(shield=True):
+                try:
+                    await keep_partial()
+                except Exception:
+                    logger.exception("could not store a stopped answer: %s", conversation_id)
             raise
         except ModelFailure as failure:
             # Only the cause is logged: a provider's message can quote the visitor's text.
@@ -263,6 +295,7 @@ async def chat(
             )
 
     async def answer_stream() -> AsyncGenerator[str]:
+        nonlocal ready, cited, saved
         yield _frame(
             "conversation",
             {"conversation_id": conversation_id, "message_id": assistant_id},
@@ -296,7 +329,7 @@ async def chat(
                 name, detail = stage
                 yield _frame("status", {"stage": name, **detail})
             try:
-                prepared = task.result()
+                prepared = ready = task.result()
             except Exception as exc:
                 if is_provider_error(exc):
                     raise classify_model_failure(exc) from None
@@ -325,13 +358,13 @@ async def chat(
                 },
             )
 
-        collected: list[str] = []
         choices = OptionsFilter()
         markers = CitationMarkers(
             len(prepared.citations),
             inline=get_settings().inline_citations_enabled,
             check=SourceCheck([chunk.content for chunk in prepared.chunks]),
         )
+        cited = markers.cited
         options: list[str] = []
         failure: ModelFailure | None = None
         try:
@@ -403,6 +436,7 @@ async def chat(
             stored.completion_tokens = prepared.completion_tokens
 
         await session.commit()
+        saved = True
 
         yield _frame(
             "done",
